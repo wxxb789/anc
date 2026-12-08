@@ -58,6 +58,9 @@ export function parseDelimitedTable(
   let field = '';
   let afterQuote = false;
   let inQuotes = false;
+  // Reset by each line break: a row that consumed nothing is the synthetic row
+  // a trailing break opens, never an empty record the author wrote.
+  let rowConsumed = false;
   let row = 0;
   let column = 0;
   let index = 0;
@@ -71,6 +74,7 @@ export function parseDelimitedTable(
 
   while (index < text.length) {
     const character = text[index]!;
+    rowConsumed = true;
     if (inQuotes) {
       if (character === '"') {
         if (text[index + 1] === '"') {
@@ -106,6 +110,7 @@ export function parseDelimitedTable(
       row += 1;
       column = 0;
       rows.push([]);
+      rowConsumed = false;
       index += 1;
       continue;
     }
@@ -117,7 +122,7 @@ export function parseDelimitedTable(
   endField();
 
   const last = rows.at(-1);
-  if (last !== undefined && last.length === 1 && last[0] === '') rows.pop();
+  if (!rowConsumed && last !== undefined && last.length === 1 && last[0] === '') rows.pop();
 
   const columns = rows.reduce((widest, cells) => Math.max(widest, cells.length), 0);
   const normalized = rows.map((cells) => {

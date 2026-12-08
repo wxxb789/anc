@@ -15,6 +15,7 @@ import { test } from 'vitest';
 
 import { renderMarkdown } from '../src/lib/markdown.ts';
 import { renderMath } from '../src/lib/math.ts';
+import { parseDelimitedTable } from '../src/lib/table-data.ts';
 import { translate } from '../src/lib/translations.ts';
 import { scanResidue } from '../scripts/scan-residue.ts';
 
@@ -97,6 +98,20 @@ test('tsv uses tabs, and both delimiters escape markup as text', async () => {
   assert.match(html, /<th scope="col">key<\/th><th scope="col">value<\/th>/);
   assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
   assert.doesNotMatch(html, /<img\b/);
+});
+
+test('a final explicitly quoted empty record survives, and a trailing line break adds no row', () => {
+  const single = parseDelimitedTable('name\n""', ',');
+  assert.deepEqual(single?.header, ['name']);
+  assert.deepEqual(single?.rows, [['']], 'a final quoted empty record was dropped');
+
+  const double = parseDelimitedTable('name\n""\n""', ',');
+  assert.deepEqual(double?.rows, [[''], ['']], 'a quoted empty record after a quoted record was dropped');
+
+  const terminated = parseDelimitedTable('name\n""\n', ',');
+  assert.deepEqual(terminated?.rows, [['']], 'the trailing line break invented a phantom row');
+
+  assert.equal(parseDelimitedTable('""', ','), undefined, 'a lone quoted empty cell became a table');
 });
 
 test('an empty delimited block stays an ordinary code block', async () => {

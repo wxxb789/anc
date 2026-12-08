@@ -123,7 +123,11 @@ if (article !== null) {
     });
     dialog.addEventListener('close', restore);
     window.addEventListener('beforeprint', () => {
-      if (dialog.open) dialog.close();
+      if (!dialog.open) return;
+      // `close` is queued, so the print snapshot needs the restore now rather
+      // than when the event fires.
+      dialog.close();
+      restore();
     });
     document.body.append(dialog);
     parts = { dialog, body };

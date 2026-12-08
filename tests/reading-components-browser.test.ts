@@ -301,12 +301,23 @@ test('the table reader moves the real node, sorts, filters, and restores it', as
   );
 
   await page.locator('.table-expand').click();
-  await page.evaluate(() => window.dispatchEvent(new Event('beforeprint')));
-  assert.equal(await page.evaluate(() => document.querySelector<HTMLDialogElement>('dialog.table-dialog')?.open), false);
-  await page.waitForFunction(() => {
-    const wrapper = document.querySelector('.table-scroll');
-    return wrapper?.querySelector(':scope > table') !== null && document.querySelector('.table-stand-in') === null;
+  // The print snapshot is taken before the queued `close` event runs, so the
+  // table has to be back in the article by the time `beforeprint` returns.
+  const print = await page.evaluate(() => {
+    window.dispatchEvent(new Event('beforeprint'));
+    const dialog = document.querySelector<HTMLDialogElement>('dialog.table-dialog');
+    const scroll = document.querySelector('.table-scroll');
+    return {
+      open: dialog === null ? null : dialog.open,
+      tableInScroll: scroll !== null && scroll.querySelector(':scope > table') !== null,
+      tableInDialog: dialog !== null && dialog.querySelector('table') !== null,
+      standIn: document.querySelector('.table-stand-in') !== null,
+    };
   });
+  assert.equal(print.open, false, 'beforeprint left the table viewer open');
+  assert.equal(print.tableInScroll, true, 'the table was not back in its wrapper inside the beforeprint dispatch');
+  assert.equal(print.tableInDialog, false, 'the table stayed inside the dialog inside the beforeprint dispatch');
+  assert.equal(print.standIn, false, 'the placeholder survived the beforeprint dispatch');
   assert.equal(await wrapper.locator('> table').count(), 1);
 
   await page.locator('.table-expand').click();

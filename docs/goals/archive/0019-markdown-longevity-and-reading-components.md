@@ -230,13 +230,13 @@ Implementation: branch `wxxb789/anc-0019`.
 Linux x64 (WSL Ubuntu 24.04 on ext4), Node v24.18.1, pnpm 11.18.0, Gitleaks
 8.30.1.
 
-- `pnpm run verify`: **110 files / 1,481 passed / 38 skipped**, exit 0.
+- `pnpm run verify`: **110 files / 1,482 passed / 38 skipped**, exit 0.
   `oxlint` reported 0 warnings and 0 errors over 287 files; `astro check`
   reported 0 errors, 0 warnings and 2 hints over 288 files; the published build
   wrote `search index ok: 10 pages indexed`, `output inventory ok: 57 files`,
   `secret scan ok: 57 files, 0 findings` and `residue scan ok: 37 files, 0
   findings`.
-- `pnpm run build:fixture`: **110 files / 1,514 passed / 5 skipped**, exit 0.
+- `pnpm run build:fixture`: **110 files / 1,515 passed / 5 skipped**, exit 0.
   The 32-note fixture build reported `search index ok: 56 pages indexed`,
   `output inventory ok: 143 files`, `secret scan ok: 143 files, 0 findings`
   and `fixture build ok`; the published build was then restored (10 pages, 57
