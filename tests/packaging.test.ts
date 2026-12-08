@@ -819,6 +819,26 @@ test('the tarball ships compiled JavaScript and no TypeScript, source maps, or d
         `about a file that has changed:\n  ${decayed.map(([literal, reason]) => `${literal} — ${reason}`).join('\n  ')}`,
     );
     assert.deepEqual(stale, [], `these specifiers still name a .ts file the tarball does not carry:\n  ${stale.join('\n  ')}`);
+
+    // The published post-deploy checker ships outside `bin/anc.mjs`'s trace, so
+    // invoke its compiled entrypoint directly in the staged package (which has
+    // no `node_modules` / `devDependencies`) to prove neither sibling helper
+    // eagerly loads `playwright` or dev-only modules before parsing arguments.
+    const deployedCheck = spawnSync(
+      process.execPath,
+      [join(staging, 'scripts', 'check-deployed-site.js'), '--help'],
+      { cwd: staging, encoding: 'utf8' },
+    );
+    assert.equal(
+      deployedCheck.status,
+      0,
+      `compiled check-deployed-site.js --help failed in staged package:\n${deployedCheck.stdout}${deployedCheck.stderr}`,
+    );
+    assert.match(
+      deployedCheck.stdout,
+      /Usage: node scripts\/check-deployed-site\.(?:ts|js) --origin <url>/,
+      `compiled check-deployed-site.js --help printed unexpected output:\n${deployedCheck.stdout}`,
+    );
   } finally {
     rmSync(staging, { recursive: true, force: true });
   }

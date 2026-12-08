@@ -31,21 +31,15 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
-import { serveDist, workerScriptPath } from '../tests/support/browser-site.ts';
 import { openSnapshot, snapshotMembers } from '../tests/support/snapshot.ts';
 import { R2Fake } from '../tests/support/r2-fake.ts';
 import { spawnNpm } from './npm-command.ts';
 import {
   assertSmoke as assert,
-  checkAbsoluteImages,
-  checkGraph,
-  checkImages,
-  checkReadingAndPreview,
   checkShippedPreview,
-  checkStaticFallback,
-  checkTagEnumeration,
-  launchSmokeBrowser,
   seedForeignCorpus,
+  verifyR2BrowserPhase,
+  verifySameOriginBrowserPhase,
 } from './smoke-tarball-browser.ts';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -349,14 +343,7 @@ async function verifyPackagedR2Phase(binary: string, scratch: string): Promise<v
     );
     assert(mediaFake.objects.size === 8, 'the repeated build created another object');
 
-    const r2Server = await serveDist(r2Dist, { headersFile: join(r2Dist, '_headers') });
-    const r2Browser = await launchSmokeBrowser();
-    try {
-      await checkAbsoluteImages(r2Browser, r2Server, mediaFake.objects);
-    } finally {
-      await r2Browser.close();
-      await r2Server.close();
-    }
+    await verifyR2BrowserPhase(r2Dist, mediaFake.objects);
   } finally {
     await mediaFake.close();
   }
@@ -452,19 +439,7 @@ async function main(): Promise<number> {
     const { welcome, assetFiles, publicNotes, secondTitle, reportPath } = verifyBuiltArtifact(scratch, dist);
 
     // --- Real browser: the foreign artifact's own Worker, WASM, and snapshot ---
-    const server = await serveDist(dist, { headersFile: join(dist, '_headers') });
-    const workerChunk = workerScriptPath(dist);
-    const browser = await launchSmokeBrowser();
-    try {
-      await checkImages(browser, server, assetFiles);
-      await checkReadingAndPreview(browser, server, workerChunk, secondTitle);
-      await checkTagEnumeration(browser, server, publicNotes);
-      await checkGraph(browser, server);
-      await checkStaticFallback(browser, server);
-    } finally {
-      await browser.close();
-      await server.close();
-    }
+    await verifySameOriginBrowserPhase({ dist, assetFiles, publicNotes, secondTitle });
 
     // --- The shipped preview accepts this exact output, and only on loopback ---
     await checkShippedPreview(binary, scratch);

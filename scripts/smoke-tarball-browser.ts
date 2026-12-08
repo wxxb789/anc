@@ -14,7 +14,13 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { chromium, type Browser } from 'playwright';
-import { sqliteAssetRequests, tabTo, type ServedSite } from '../tests/support/browser-site.ts';
+import {
+  serveDist,
+  sqliteAssetRequests,
+  tabTo,
+  workerScriptPath,
+  type ServedSite,
+} from '../tests/support/browser-site.ts';
 import {
   GIF_ANIMATED,
   JPEG,
@@ -29,7 +35,7 @@ export function assertSmoke(condition: unknown, message: string): asserts condit
 }
 
 /** Launch Chromium, naming the install command when it is missing. */
-export async function launchSmokeBrowser(): Promise<Browser> {
+async function launchSmokeBrowser(): Promise<Browser> {
   try {
     return await chromium.launch();
   } catch (error) {
@@ -183,7 +189,7 @@ export async function seedForeignCorpus(scratch: string): Promise<void> {
 }
 
 /** Verify ordinary reading loads no SQLite assets and hover preview loads the built Worker/WASM/DB. */
-export async function checkReadingAndPreview(
+async function checkReadingAndPreview(
   browser: Browser,
   server: ServedSite,
   workerChunk: string,
@@ -244,7 +250,7 @@ export async function checkReadingAndPreview(
 }
 
 /** Verify the tag browser enumerates both published note titles from the snapshot. */
-export async function checkTagEnumeration(
+async function checkTagEnumeration(
   browser: Browser,
   server: ServedSite,
   publicNotes: readonly { slug: string; title: string }[],
@@ -271,7 +277,7 @@ export async function checkTagEnumeration(
 }
 
 /** Verify keyboard-activated local graph rendering and its accessible table. */
-export async function checkGraph(browser: Browser, server: ServedSite): Promise<void> {
+async function checkGraph(browser: Browser, server: ServedSite): Promise<void> {
   const graphPage = await browser.newPage();
   try {
     await graphPage.goto(`${server.origin}/notes/welcome/`, { waitUntil: 'load' });
@@ -317,7 +323,7 @@ export async function checkGraph(browser: Browser, server: ServedSite): Promise<
 }
 
 /** Verify a blocked snapshot leaves static article text and links intact without a preview panel. */
-export async function checkStaticFallback(browser: Browser, server: ServedSite): Promise<void> {
+async function checkStaticFallback(browser: Browser, server: ServedSite): Promise<void> {
   const fallbackPage = await browser.newPage();
   try {
     await fallbackPage.route('**/data/site.*', (route) => route.abort());
@@ -397,7 +403,7 @@ export async function checkShippedPreview(binary: string, scratch: string): Prom
 }
 
 /** Verify the packaged R2 page decodes all absolute custom-domain images with JS disabled. */
-export async function checkAbsoluteImages(
+async function checkAbsoluteImages(
   browser: Browser,
   server: ServedSite,
   objects: ReadonlyMap<string, { readonly bytes: Buffer; readonly contentType: string }>,
@@ -451,7 +457,7 @@ export async function checkAbsoluteImages(
 }
 
 /** Verify same-origin images decode with JS disabled, carry dimensions/captions, and match their digests. */
-export async function checkImages(
+async function checkImages(
   browser: Browser,
   server: ServedSite,
   expectedFiles: readonly string[],
@@ -565,5 +571,57 @@ export async function checkImages(
     }
   } finally {
     await context.close();
+  }
+}
+
+/**
+ * Serve `dist` under its generated `_headers`, launch Chromium, and run all
+ * same-origin browser checks (images, lazy reading + preview, tag enumeration,
+ * local graph, static fallback), guaranteeing server teardown even if browser
+ * launch throws.
+ */
+export async function verifySameOriginBrowserPhase(options: {
+  dist: string;
+  assetFiles: readonly string[];
+  publicNotes: readonly { slug: string; title: string }[];
+  secondTitle: string;
+}): Promise<void> {
+  const server = await serveDist(options.dist, { headersFile: join(options.dist, '_headers') });
+  try {
+    const workerChunk = workerScriptPath(options.dist);
+    const browser = await launchSmokeBrowser();
+    try {
+      await checkImages(browser, server, options.assetFiles);
+      await checkReadingAndPreview(browser, server, workerChunk, options.secondTitle);
+      await checkTagEnumeration(browser, server, options.publicNotes);
+      await checkGraph(browser, server);
+      await checkStaticFallback(browser, server);
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    await server.close();
+  }
+}
+
+/**
+ * Serve the packaged R2 `dist` under its generated `_headers`, launch Chromium,
+ * and verify absolute custom-domain image decoding against `objects`,
+ * guaranteeing server teardown even if browser launch throws.
+ */
+export async function verifyR2BrowserPhase(
+  r2Dist: string,
+  objects: ReadonlyMap<string, { readonly bytes: Buffer; readonly contentType: string }>,
+): Promise<void> {
+  const server = await serveDist(r2Dist, { headersFile: join(r2Dist, '_headers') });
+  try {
+    const browser = await launchSmokeBrowser();
+    try {
+      await checkAbsoluteImages(browser, server, objects);
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    await server.close();
   }
 }
