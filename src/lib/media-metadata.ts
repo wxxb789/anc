@@ -495,19 +495,22 @@ function parseInfe(bytes: Buffer, box: IsoBox): InfeEntry | undefined {
     cursor += 4;
     const name = readCString();
     if (name === undefined) return undefined;
-    // For a `mime` item the MIME type is the item name; some writers leave the
-    // name empty and carry the content type as a following C-string. Read the
-    // rest of the box as a final C-string candidate and match every field.
+    // Only the declared type selects metadata: an image item may legitimately
+    // carry any name (a primary item called `birdflight` contains `rdf`), so a
+    // name is consulted only for a `mime` item. Some writers leave that name
+    // empty and carry the content type as a following C-string; a few put the
+    // MIME type in the name. Match every field of a `mime` item.
     const contentType = cursor < end ? readCString() : '';
     const trailing = bytes.toString('latin1', Math.min(cursor, end), end);
     return {
       itemId,
       raw: bytes.subarray(box.start, box.end),
       metadata:
-        /exif|xmp|rdf/i.test(itemType) ||
-        /xmp|rdf/i.test(name) ||
-        /xmp|rdf/i.test(contentType ?? '') ||
-        /xmp|rdf/i.test(trailing),
+        itemType === 'Exif' ||
+        (itemType === 'mime' &&
+          (/xmp|rdf/i.test(name) ||
+            /xmp|rdf/i.test(contentType ?? '') ||
+            /xmp|rdf/i.test(trailing))),
     };
   }
 
