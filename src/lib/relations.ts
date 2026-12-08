@@ -195,8 +195,7 @@ function relatedFacetsFor(corpus: RelatedCorpus, facets: readonly Facet[]): Rela
   const count = corpus.ordered.length;
   const tagFreq = new Int32Array(facets.length);
   const postings: Int32Array[] = [];
-  const tagsByRank: number[][] = Array.from({ length: count }, () => []);
-  const tagsBySlug = new Map<string, number[]>();
+  const tagIdsBySlug = new Map<string, number[]>();
   // Size order is the traversal order: every tag discovered later groups at
   // least as many notes, which is what makes the rarest-tag cutoff monotone.
   const order = facets.map((_, at) => at).sort((left, right) => {
@@ -213,23 +212,24 @@ function relatedFacetsFor(corpus: RelatedCorpus, facets: readonly Facet[]): Rela
       const rank = corpus.rankByEntry.get(candidate) ?? corpus.rankBySlug.get(candidate.slug);
       if (!slugsSeen.has(candidate.slug)) {
         slugsSeen.add(candidate.slug);
-        const tags = tagsBySlug.get(candidate.slug);
-        if (tags === undefined) tagsBySlug.set(candidate.slug, [tag]);
+        const tags = tagIdsBySlug.get(candidate.slug);
+        if (tags === undefined) tagIdsBySlug.set(candidate.slug, [tag]);
         else tags.push(tag);
       }
       if (rank === undefined || ranksSeen.has(rank)) continue;
       ranksSeen.add(rank);
       ranks.push(rank);
-      tagsByRank[rank]!.push(tag);
     }
     ranks.sort((left, right) => left - right);
     postings[tag] = Int32Array.from(ranks);
   }
-  const noteTags = tagsByRank.map((tags) => {
+  const tagsBySlug = new Map<string, Int32Array>();
+  for (const [slug, tags] of tagIdsBySlug) {
     tags.sort((left, right) => left - right);
-    return Int32Array.from(tags);
-  });
-  for (const tags of tagsBySlug.values()) tags.sort((left, right) => left - right);
+    tagsBySlug.set(slug, Int32Array.from(tags));
+  }
+  // A note's tag list is its slug's list: both lookups share one read-only array.
+  const noteTags = corpus.ordered.map((entry) => tagsBySlug.get(entry.slug) ?? EMPTY_RANKS);
   const megaByCollection = new Map<number, Map<number, Int32Array>>();
   for (let tag = 0; tag < facets.length; tag += 1) {
     if (tagFreq[tag]! <= RELATED_MEGA_TAG) continue;
@@ -249,7 +249,7 @@ function relatedFacetsFor(corpus: RelatedCorpus, facets: readonly Facet[]): Rela
     tagFreq,
     postings,
     noteTags,
-    tagsBySlug: new Map([...tagsBySlug].map(([slug, tags]) => [slug, Int32Array.from(tags)])),
+    tagsBySlug,
     megaByCollection,
     candidates: new Int32Array(count),
     candidateRarest: new Int32Array(count),
@@ -278,10 +278,10 @@ function megaTierFor(
   tierStart: number,
   tierEnd: number,
 ): MegaTier {
-  const key = subjectTags.subarray(tierStart).join(',');
+  const suffix = subjectTags.subarray(tierStart);
+  const key = suffix.join(',');
   const cached = index.megaTiers.get(key);
   if (cached !== undefined) return cached;
-  const suffix = subjectTags.subarray(tierStart);
   const members: number[] = [];
   for (let at = tierStart; at < tierEnd; at += 1) {
     for (const rank of index.postings[subjectTags[at]!]!) members.push(rank);
@@ -504,13 +504,12 @@ export function relatedNotes(
 
   if (candidateCount === 0) return [];
   const cutoff = topCount < RELATED_LIMIT ? Number.POSITIVE_INFINITY : topRarest[RELATED_LIMIT - 1]!;
-  const collectionRank = (rank: number): number =>
-    subjectCollection >= 0 && corpus.colId[rank] === subjectCollection ? 1 : 0;
   const ranksBefore = (left: number, right: number): boolean => {
     if (rarest[left] !== rarest[right]) return rarest[left]! < rarest[right]!;
     if (shared[left] !== shared[right]) return shared[left]! > shared[right]!;
-    const collection = collectionRank(left) - collectionRank(right);
-    if (collection !== 0) return collection > 0;
+    const leftInCollection = subjectCollection >= 0 && corpus.colId[left] === subjectCollection;
+    const rightInCollection = subjectCollection >= 0 && corpus.colId[right] === subjectCollection;
+    if (leftInCollection !== rightInCollection) return leftInCollection;
     return left < right;
   };
 

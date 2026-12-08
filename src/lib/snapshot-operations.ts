@@ -54,6 +54,26 @@ function boundaryOf(db: SnapshotDb, cursor: string): number | undefined {
   return row === undefined ? undefined : Number(row['id']);
 }
 
+/**
+ * The rows of one cursor page, or `undefined` when the cursor is past the end.
+ *
+ * Both paginated operations bind `subjectId`, then the optional boundary, then
+ * the lookahead limit, so the branch lives here rather than once per operation.
+ */
+function pageRows(
+  db: SnapshotDb,
+  first: string,
+  after: string,
+  subjectId: number,
+  cursor: string | null | undefined,
+  size: number,
+): Record<string, unknown>[] | undefined {
+  if (cursor === undefined || cursor === null) return db.select(first, [subjectId, size + 1]);
+  const boundary = boundaryOf(db, cursor);
+  if (boundary === undefined) return undefined;
+  return db.select(after, [subjectId, boundary, size + 1]);
+}
+
 /** Preview one published note, or `null` for an unknown or withheld slug. */
 export function preview(db: SnapshotDb, slug: string): NotePreview | null {
   const node = db.select(SNAPSHOT_QUERIES.previewNode, [slug])[0];
@@ -83,14 +103,8 @@ export function edgePage(
   const size = normalizePageSize(pageSize);
   const first = direction === 'outgoing' ? SNAPSHOT_QUERIES.outgoingFirst : SNAPSHOT_QUERIES.backlinksFirst;
   const after = direction === 'outgoing' ? SNAPSHOT_QUERIES.outgoingAfter : SNAPSHOT_QUERIES.backlinksAfter;
-  let rows: Record<string, unknown>[];
-  if (cursor === undefined || cursor === null) {
-    rows = db.select(first, [id, size + 1]);
-  } else {
-    const boundary = boundaryOf(db, cursor);
-    if (boundary === undefined) return { known: true, page: { notes: [], nextCursor: null } };
-    rows = db.select(after, [id, boundary, size + 1]);
-  }
+  const rows = pageRows(db, first, after, id, cursor, size);
+  if (rows === undefined) return { known: true, page: { notes: [], nextCursor: null } };
   const { items, nextCursor } = pageOf(rows.map(summary), size);
   return { known: true, page: { notes: items, nextCursor } };
 }
@@ -106,30 +120,12 @@ export function tagPage(
   if (tag === undefined) return { known: false };
   const tagId = Number(tag['id']);
   const size = normalizePageSize(pageSize);
-  let rows: Record<string, unknown>[];
-  if (cursor === undefined || cursor === null) {
-    rows = db.select(SNAPSHOT_QUERIES.byTagFirst, [tagId, size + 1]);
-  } else {
-    const boundary = boundaryOf(db, cursor);
-    if (boundary === undefined) {
-      return {
-        known: true,
-        tag: { key: String(tag['key']), label: String(tag['label']) },
-        total: Number(tag['total']),
-        notes: [],
-        nextCursor: null,
-      };
-    }
-    rows = db.select(SNAPSHOT_QUERIES.byTagAfter, [tagId, boundary, size + 1]);
-  }
+  const identity = { key: String(tag['key']), label: String(tag['label']) };
+  const total = Number(tag['total']);
+  const rows = pageRows(db, SNAPSHOT_QUERIES.byTagFirst, SNAPSHOT_QUERIES.byTagAfter, tagId, cursor, size);
+  if (rows === undefined) return { known: true, tag: identity, total, notes: [], nextCursor: null };
   const { items, nextCursor } = pageOf(rows.map(summary), size);
-  return {
-    known: true,
-    tag: { key: String(tag['key']), label: String(tag['label']) },
-    total: Number(tag['total']),
-    notes: items,
-    nextCursor,
-  };
+  return { known: true, tag: identity, total, notes: items, nextCursor };
 }
 
 /** One node as the shared selection contract sees it. */
