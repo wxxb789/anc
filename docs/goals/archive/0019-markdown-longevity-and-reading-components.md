@@ -1,6 +1,6 @@
 # 0019 — Markdown longevity and the reading components
 
-Status: in progress. Created: 2026-12-09. Source: the `v0.0.5` reading
+Status: completed 2026-12-09. Created: 2026-12-09. Source: the `v0.0.5` reading
 experience review, which asked for richer reading surfaces that do not turn a
 note into a framework artifact.
 
@@ -28,9 +28,9 @@ work extends; both completed on 2026-12-08.
 
 ## Material scope and constraints
 
-- Governed by [`docs/core-design/README.md`](../core-design/README.md),
-  [`architecture.md`](../core-design/architecture.md) and
-  [`content-semantics.md`](../core-design/content-semantics.md). The
+- Governed by [`docs/core-design/README.md`](../../core-design/README.md),
+  [`architecture.md`](../../core-design/architecture.md) and
+  [`content-semantics.md`](../../core-design/content-semantics.md). The
   Markdown Longevity and Built-in Components Constitution is recorded there.
 - `style-src 'self'` and `script-src 'self' 'wasm-unsafe-eval'` stay unchanged.
   No inline `<style>`, no inline `<script>`, no `style="…"` attribute, and no
