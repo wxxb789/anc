@@ -105,14 +105,25 @@ Each capability has a control that fails when the property is removed:
   reads the computed `::details-content` visibility under
   `emulateMedia({ media: 'print' })`.
 - The image control asserts the marked set exactly, then exercises click,
-  Enter, Escape, backdrop and `beforeprint`, and restores focus to the trigger;
-  a click on the viewer's own padding must not dismiss it.
+  Enter, Space, Escape, backdrop and `beforeprint`, and restores focus to the
+  trigger; a click on the viewer's own padding must not dismiss it, and an
+  image whose scheme the sanitizer strips must not opt the page in.
 - The table control compares the `<table>` element identity across the move,
   verifies `aria-sort` on all three states, reads the filtered row count and
-  the status sentence, and requires the placeholder to disappear on restore;
-  a header-only table gains no controls.
-- The timeline control counts items and requires at least two distinct theme
-  border colours across the seven presets.
+  the status sentence, requires the placeholder to disappear on restore, and
+  keeps the header's inline `<code>`/`<strong>` inside the sort button. A real
+  backdrop click dismisses the reader while a click inside its own box does
+  not, and a header-only table gains no controls and no `<dialog>`.
+- The timeline control counts items, requires at least two distinct theme
+  border colours across the seven presets, and rejects duplicate aliases,
+  non-scalar fields and impossible calendar dates.
+- The sanitizer control feeds raw HTML: an arbitrary `role="alert"`, a
+  5,000-character `aria-label`, an invalid `data-callout`, an orphan
+  `<summary>`, and formula attributes on a non-formula `<figure>` must not
+  reach the page as authored.
+- The residue control renders a `math` and a `chem` card whose TeX contains
+  `[[` and requires zero findings, then requires a finding for prose `[[`, a
+  `javascript:` attribute, and the same attribute on a non-formula figure.
 - The formula control reads the copied clipboard value against the card's
   `data-formula-tex`, and asserts every MathML root carries
   `data-pagefind-ignore` and no `style` attribute.
@@ -139,12 +150,14 @@ Each capability has a control that fails when the property is removed:
 
 1. Unit gates in `tests/reading-components.test.ts` over authored Markdown
    fixtures: callouts, CSV/TSV parsing and malformed input, timeline parsing,
-   formula cards, the mhchem corpus, and image-zoom eligibility.
+   formula cards, the mhchem corpus, image-zoom eligibility, raw-HTML
+   sanitizer negatives, and the residue scan over formula cards.
 2. A real-Chromium gate in `tests/reading-components-browser.test.ts` over one
    generated corpus: CSP violations, native disclosures and print, image
    dialog behavior, table move/sort/filter/restore, timeline and formula theme
-   tokens, clipboard, the JavaScript-disabled reading path, request accounting
-   for a plain note, and the gzip CSS budget.
+   tokens, clipboard, the JavaScript-disabled reading path, `zh-CN` control
+   labels, header formatting and column alignment in the expanded reader,
+   request accounting for a plain note, and the gzip CSS budget.
 3. The repository gates: `pnpm run verify` (lint, check, locked build with
    secret scan, full suite), `pnpm run build:fixture`, and
    `pnpm run smoke:tarball`.
@@ -217,13 +230,13 @@ Implementation: branch `wxxb789/anc-0019`.
 Linux x64 (WSL Ubuntu 24.04 on ext4), Node v24.18.1, pnpm 11.18.0, Gitleaks
 8.30.1.
 
-- `pnpm run verify`: **110 files / 1,471 passed / 38 skipped**, exit 0.
+- `pnpm run verify`: **110 files / 1,481 passed / 38 skipped**, exit 0.
   `oxlint` reported 0 warnings and 0 errors over 287 files; `astro check`
   reported 0 errors, 0 warnings and 2 hints over 288 files; the published build
   wrote `search index ok: 10 pages indexed`, `output inventory ok: 57 files`,
   `secret scan ok: 57 files, 0 findings` and `residue scan ok: 37 files, 0
   findings`.
-- `pnpm run build:fixture`: **110 files / 1,504 passed / 5 skipped**, exit 0.
+- `pnpm run build:fixture`: **110 files / 1,514 passed / 5 skipped**, exit 0.
   The 32-note fixture build reported `search index ok: 56 pages indexed`,
   `output inventory ok: 143 files`, `secret scan ok: 143 files, 0 findings`
   and `fixture build ok`; the published build was then restored (10 pages, 57
@@ -254,12 +267,12 @@ Measured with `gzipSync` over every `dist/_astro/*.css` file from that build
 | `graph.*.css` | 706 |
 | `math.*.css` | 1,713 |
 | `zoom.*.css` | 422 |
-| `table.*.css` | 661 |
+| `table.*.css` | 699 |
 | `timeline.*.css` | 398 |
 | `formula.*.css` | 398 |
-| **Total** | **12,210** |
+| **Total** | **12,248** |
 
-The four feature sheets add 1,879 B gzip in total and are linked only by a note
+The four feature sheets add 1,917 B gzip in total and are linked only by a note
 that carries their construct. The browser gate sums the same population over
 the component corpus and fails at 40 KB; the measured total is 30% of the
 budget.
@@ -275,5 +288,6 @@ budget.
   for the `open` flag.
 - The zoom eligibility rule is implemented twice by necessity — once over HAST
   at build time to decide whether a page opts in, once over the DOM to mark the
-  actual images. Both are stated in the same terms; the browser gate covers the
-  runtime half and the unit gate covers the build half.
+  actual images. The build half calls the sanitizer's own
+  `imageSourceSurvivesPolicy`, so the scheme decision has one owner; the
+  browser gate covers the runtime half and the unit gate the build half.

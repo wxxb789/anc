@@ -40,6 +40,11 @@ interface TableState {
   placeholder?: HTMLDivElement;
 }
 
+interface DialogParts {
+  readonly dialog: HTMLDialogElement;
+  readonly body: HTMLDivElement;
+}
+
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const DECIMAL = /^[+-]?\d+(?:\.\d+)?$/;
 
@@ -68,6 +73,62 @@ function readLabels(article: HTMLElement): Labels {
 
 if (article !== null) {
   const labels = readLabels(article);
+  let active: TableState | undefined;
+  let parts: DialogParts | undefined;
+
+  const restore = (): void => {
+    const state = active;
+    active = undefined;
+    if (state === undefined) return;
+    const placeholder = state.placeholder;
+    if (placeholder !== undefined) {
+      state.wrapper.insertBefore(state.toolbar, placeholder);
+      state.wrapper.insertBefore(state.table, placeholder);
+      placeholder.remove();
+      state.placeholder = undefined;
+    }
+    state.expand.textContent = labels.expand;
+    state.expand.focus();
+  };
+
+  // Created on the first expand, so a page whose tables are all header-only
+  // adds no dead dialog and no print listener.
+  const ensureDialog = (): DialogParts => {
+    if (parts !== undefined) return parts;
+    const dialog = document.createElement('dialog');
+    dialog.className = 'table-dialog';
+    dialog.setAttribute('aria-label', labels.dialog);
+    const form = document.createElement('form');
+    form.method = 'dialog';
+    form.className = 'table-dialog-close';
+    const close = document.createElement('button');
+    close.type = 'submit';
+    close.className = 'table-close';
+    close.textContent = labels.close;
+    form.append(close);
+    const body = document.createElement('div');
+    body.className = 'table-dialog-body';
+    dialog.append(form, body);
+    dialog.addEventListener('click', (event) => {
+      // The dialog's own border, padding and scrollbar report the dialog as the
+      // target too, so only the click point decides what the backdrop is.
+      if (event.target !== dialog) return;
+      const box = dialog.getBoundingClientRect();
+      const onBackdrop =
+        event.clientX < box.left ||
+        event.clientX > box.right ||
+        event.clientY < box.top ||
+        event.clientY > box.bottom;
+      if (onBackdrop) dialog.close();
+    });
+    dialog.addEventListener('close', restore);
+    window.addEventListener('beforeprint', () => {
+      if (dialog.open) dialog.close();
+    });
+    document.body.append(dialog);
+    parts = { dialog, body };
+    return parts;
+  };
 
   for (const wrapper of article.querySelectorAll<HTMLElement>('.table-scroll')) {
     const table = wrapper.querySelector<HTMLTableElement>(':scope > table');
@@ -132,12 +193,11 @@ if (article !== null) {
     for (const [column, header] of [...(table.tHead?.rows[0]?.cells ?? [])].entries()) {
       if (header === undefined) continue;
       const text = header.textContent?.trim() ?? '';
-      header.textContent = '';
       header.setAttribute('aria-sort', 'none');
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'table-sort';
-      button.textContent = text;
+      button.append(...header.childNodes);
       button.setAttribute('aria-label', labels.sort.replace('{column}', text));
       button.addEventListener('click', () => {
         if (body === null) return;
@@ -161,6 +221,7 @@ if (article !== null) {
     }
 
     expand.addEventListener('click', () => {
+      const { dialog, body: dialogBody } = ensureDialog();
       if (dialog.open && active === state) {
         dialog.close();
         return;
@@ -180,47 +241,4 @@ if (article !== null) {
 
     updateStatus();
   }
-
-  const dialog = document.createElement('dialog');
-  dialog.className = 'table-dialog';
-  dialog.setAttribute('aria-label', labels.dialog);
-  const form = document.createElement('form');
-  form.method = 'dialog';
-  form.className = 'table-dialog-close';
-  const close = document.createElement('button');
-  close.type = 'submit';
-  close.className = 'table-close';
-  close.textContent = labels.close;
-  form.append(close);
-  const dialogBody = document.createElement('div');
-  dialogBody.className = 'table-dialog-body';
-  dialog.append(form, dialogBody);
-  document.body.append(dialog);
-
-  let active: TableState | undefined;
-
-  const restore = (): void => {
-    const state = active;
-    active = undefined;
-    if (state === undefined) return;
-    const placeholder = state.placeholder;
-    if (placeholder !== undefined) {
-      state.wrapper.insertBefore(state.toolbar, placeholder);
-      state.wrapper.insertBefore(state.table, placeholder);
-      placeholder.remove();
-      state.placeholder = undefined;
-    }
-    state.expand.textContent = labels.expand;
-    state.expand.focus();
-  };
-
-  dialog.addEventListener('click', (event) => {
-    if (event.target === dialog) dialog.close();
-  });
-  dialog.addEventListener('close', restore);
-  window.addEventListener('beforeprint', () => {
-    if (!dialog.open) return;
-    dialog.close();
-    restore();
-  });
 }

@@ -68,8 +68,31 @@ const COMPONENTS = [
 const CORPUS = {
   'components.md': COMPONENTS,
   'plain.md': '# Plain\n\nOnly prose here, no components.\n',
-  'gfm-table.md': '# GFM table\n\n| key | value |\n| --- | --- |\n| b | 2 |\n| a | 1 |\n',
+  'gfm-table.md': '# GFM table\n\n| **key** | `value` |\n| :--- | ---: |\n| b | 2 |\n| a | 1 |\n',
   'header-only.md': '# Header only\n\n| key | value |\n| --- | --- |\n',
+  'zh.md': [
+    '---',
+    'language: zh-CN',
+    '---',
+    '',
+    '# 中文组件',
+    '',
+    '> [!warning]-',
+    '> 正文。',
+    '',
+    '```csv',
+    'name,qty',
+    '甲,1',
+    '乙,2',
+    '```',
+    '',
+    '```math title="欧拉" label="(1)"',
+    'e^{i\\pi}+1=0',
+    '```',
+    '',
+    '![本地图](assets/diagram.png "图注")',
+    '',
+  ].join('\n'),
 };
 
 let built: BuiltSite;
@@ -189,6 +212,16 @@ test('only standalone described images zoom, in a native dialog, with keyboard a
   await local.focus();
   await page.keyboard.press('Enter');
   assert.equal(await dialog.evaluate((node) => (node as HTMLDialogElement).open), true);
+  await page.keyboard.press('Escape');
+  assert.equal(await dialog.evaluate((node) => (node as HTMLDialogElement).open), false);
+
+  await local.focus();
+  await page.keyboard.press('Space');
+  assert.equal(
+    await dialog.evaluate((node) => (node as HTMLDialogElement).open),
+    true,
+    'the Space key did not open the viewer',
+  );
   await dialog.locator('.image-zoom-close').click();
   assert.equal(await dialog.evaluate((node) => (node as HTMLDialogElement).open), false);
 
@@ -277,7 +310,26 @@ test('the table reader moves the real node, sorts, filters, and restores it', as
   assert.equal(await wrapper.locator('> table').count(), 1);
 
   await page.locator('.table-expand').click();
-  await page.evaluate(() => document.querySelector<HTMLDialogElement>('dialog.table-dialog')?.click());
+  assert.equal(
+    await page.evaluate(() => document.querySelector<HTMLDialogElement>('dialog.table-dialog')?.open),
+    true,
+  );
+  const box = await page.locator('dialog.table-dialog').boundingBox();
+  assert.ok(box !== null, 'the table dialog has no box');
+  await page.evaluate(
+    ({ x, y }) => {
+      document
+        .querySelector<HTMLDialogElement>('dialog.table-dialog')
+        ?.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: x, clientY: y }));
+    },
+    { x: box.x + 2, y: box.y + 2 },
+  );
+  assert.equal(
+    await page.evaluate(() => document.querySelector<HTMLDialogElement>('dialog.table-dialog')?.open),
+    true,
+    'a click inside the dialog box closed the reader',
+  );
+  await page.mouse.click(2, 2);
   assert.equal(await page.evaluate(() => document.querySelector<HTMLDialogElement>('dialog.table-dialog')?.open), false);
   await page.waitForFunction(() => {
     const wrapper = document.querySelector('.table-scroll');
@@ -407,22 +459,73 @@ test('a component page requests its exact feature assets and GFM tables are enha
   }
 
   const gfm = await context.newPage();
+  const gfmRequests: string[] = [];
+  gfm.on('request', (request) => gfmRequests.push(new URL(request.url()).pathname));
   await gfm.goto(`${server.origin}/notes/gfm-table/`, { waitUntil: 'load' });
   await gfm.waitForSelector('.table-toolbar');
   assert.equal(await gfm.locator('.table-scroll > table').count(), 1);
+
+  const sortButtons = gfm.locator('.table-scroll th .table-sort');
+  assert.equal(await gfm.locator('.table-scroll th .table-sort strong').count(), 1, 'the header lost its bold markup');
+  assert.equal(await gfm.locator('.table-scroll th .table-sort code').count(), 1, 'the header lost its code markup');
+  assert.equal(await sortButtons.first().getAttribute('aria-label'), 'Sort by key');
+  const articleAlign = await sortButtons.evaluateAll((nodes) =>
+    nodes.map((node) => getComputedStyle(node).textAlign),
+  );
+  assert.deepEqual(articleAlign, ['left', 'right'], 'column alignment was lost in the article');
+
+  await gfm.locator('.table-expand').click();
+  await gfm.waitForFunction(() => document.querySelector<HTMLDialogElement>('dialog.table-dialog')?.open === true);
+  const readerAlign = await gfm
+    .locator('dialog.table-dialog th .table-sort')
+    .evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).textAlign));
+  assert.deepEqual(readerAlign, ['left', 'right'], 'column alignment was lost in the reader');
+  await gfm.keyboard.press('Escape');
+  assert.ok(gfmRequests.some((path) => path.includes('/table-enhance.')), 'the page requested no table module');
   await gfm.close();
   await page.close();
 });
 
 test('a table with no body rows keeps the plain readable surface', async () => {
   const page = await context.newPage();
-  await page.goto(`${server.origin}/notes/header-only/`, { waitUntil: 'load' });
-  await page.waitForFunction(() => document.querySelector('dialog.table-dialog') !== null);
+  const requested: string[] = [];
+  page.on('request', (request) => requested.push(new URL(request.url()).pathname));
+  await page.goto(`${server.origin}/notes/header-only/`, { waitUntil: 'networkidle' });
+  assert.ok(
+    requested.some((path) => path.includes('/table-enhance.')),
+    'the page never requested the table module, so the absence below would prove nothing',
+  );
 
   assert.equal(await page.locator('.table-scroll > table').count(), 1);
+  assert.equal(await page.locator('dialog.table-dialog').count(), 0, 'a header-only table created a dead dialog');
   assert.equal(await page.locator('.table-sort').count(), 0, 'a header-only table gained a sort control');
   assert.equal(await page.locator('.table-filter').count(), 0, 'a header-only table gained a filter');
   assert.equal(await page.locator('.table-expand').count(), 0, 'a header-only table gained an expand control');
+  await page.close();
+});
+
+test('a zh-CN note carries its own control labels', async () => {
+  const page = await context.newPage();
+  await page.goto(`${server.origin}/notes/zh/`, { waitUntil: 'load' });
+  await page.waitForSelector('img[data-zoomable]');
+  await page.waitForSelector('.table-toolbar');
+  await page.waitForSelector('.formula-copy');
+
+  assert.equal(await page.locator('img[data-zoomable]').getAttribute('aria-label'), '放大图片：本地图');
+  assert.equal(await page.locator('details.callout-warning summary').textContent(), '警告');
+  assert.equal(await page.locator('.table-expand').textContent(), '展开表格');
+  assert.equal(await page.locator('.table-filter').getAttribute('aria-label'), '筛选行');
+  assert.equal(await page.locator('.formula-copy').textContent(), '复制 TeX');
+
+  await page.locator('.table-expand').click();
+  await page.waitForFunction(() => document.querySelector<HTMLDialogElement>('dialog.table-dialog')?.open === true);
+  assert.equal(await page.locator('dialog.table-dialog').getAttribute('aria-label'), '已展开的表格');
+  assert.equal(await page.locator('dialog.table-dialog .table-close').textContent(), '关闭表格');
+  const sortLabel = await page.locator('dialog.table-dialog th .table-sort').first().getAttribute('aria-label');
+  assert.equal(sortLabel, '按 name 排序');
+  await page.locator('dialog.table-dialog .table-sort').first().click();
+  assert.equal(await page.locator('dialog.table-dialog .table-status').textContent(), '显示 2 / 2 行');
+  assert.deepEqual(await violations(page), []);
   await page.close();
 });
 

@@ -119,6 +119,18 @@ th[aria-sort='descending'] .table-sort::after {
   text-align: left;
 }
 
+/* `tablePlugin` moves `text-align` to `data-align`, so the authored alignment
+   has to be restated for both the in-article and the expanded table. */
+.prose [data-align='center'],
+.table-dialog [data-align='center'] {
+  text-align: center;
+}
+
+.prose [data-align='right'],
+.table-dialog [data-align='right'] {
+  text-align: right;
+}
+
 @media print {
   .table-toolbar,
   .table-stand-in,

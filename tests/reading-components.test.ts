@@ -7,12 +7,16 @@
  * plus an isotope, rendered through the same `renderMath` the build uses.
  */
 
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
 import { renderMarkdown } from '../src/lib/markdown.ts';
 import { renderMath } from '../src/lib/math.ts';
 import { translate } from '../src/lib/translations.ts';
+import { scanResidue } from '../scripts/scan-residue.ts';
 
 // --- Collapsible callouts ----------------------------------------------------
 
@@ -47,6 +51,16 @@ test('a collapsible callout with no title gets a title from its kind, in the doc
       `${language}: the summary is not "${expected}"`,
     );
   }
+});
+
+test('a collapsible callout keeps inline formatting in its title', async () => {
+  const bold = await renderMarkdown('> [!note]- **Bold** title\n> Body\n');
+  assert.match(bold.html, /<summary class="callout-title"><strong>Bold<\/strong> title<\/summary>/);
+  assert.match(bold.html, /<p>Body<\/p>/);
+
+  const code = await renderMarkdown('> [!note]- Using `code` in title\n> Body\n');
+  assert.match(code.html, /<summary class="callout-title">Using <code>code<\/code> in title<\/summary>/);
+  assert.match(code.html, /<p>Body<\/p>/);
 });
 
 // --- Delimited data tables ---------------------------------------------------
@@ -165,6 +179,44 @@ test('timeline text is escaped, not interpreted', async () => {
   assert.doesNotMatch(html, /<script/);
 });
 
+test('a timeline rejects duplicate aliases and non-scalar fields', async () => {
+  await assert.rejects(
+    renderMarkdown('```timeline\n- date: 2024-01\n  title: T\n  tag: a\n  status: b\n```\n'),
+    /uses both "tag" and "status"/,
+  );
+  await assert.rejects(
+    renderMarkdown('```timeline\n- date: 2024-01\n  title: T\n  description: { a: 1 }\n```\n'),
+    /non-scalar "description"/,
+  );
+  await assert.rejects(
+    renderMarkdown('```timeline\n- date: 2024-01\n  title: T\n  tag: [a, b]\n```\n'),
+    /non-scalar "tag"/,
+  );
+  await assert.rejects(
+    renderMarkdown('```timeline\n- date: 2024-01\n  title: T\n  status: { b: 2 }\n```\n'),
+    /non-scalar "status"/,
+  );
+});
+
+test('a timeline emits datetime only for a real calendar date', async () => {
+  const cases = [
+    ['2024', ' datetime="2024"'],
+    ['2024-02', ' datetime="2024-02"'],
+    ['2024-02-29', ' datetime="2024-02-29"'],
+    ['2023-02-29', ''],
+    ['2024-99-99', ''],
+    ['2024-04-31', ''],
+    ['2024-01-01T99:99', ''],
+    ['Spring 2024', ''],
+  ] as const;
+  for (const [date, attribute] of cases) {
+    const { html } = await renderMarkdown(`\`\`\`timeline\n- date: "${date}"\n  title: T\n\`\`\`\n`);
+    const time = /<time class="vertical-timeline-date"([^>]*)>/.exec(html);
+    assert.ok(time !== null, `${date}: no <time> element`);
+    assert.match(time[1]!, new RegExp(`^${attribute}$`), `${date}: wrong datetime attribute ${JSON.stringify(time[1])}`);
+  }
+});
+
 test('an empty timeline stays an ordinary code block', async () => {
   const { html, hasTimeline } = await renderMarkdown('```timeline\n\n```\n');
   assert.ok(!hasTimeline);
@@ -192,6 +244,32 @@ test('percent comment lines carry the title and do not reach the page', async ()
   assert.ok(hasFormulaCard);
   assert.match(html, /<figcaption class="formula-card-header">Maxwell<span class="formula-card-label">\(2\)<\/span>/);
   assert.doesNotMatch(html, /% title|% label/);
+});
+
+test('only leading percent comments are directives; a later one stays in the TeX', async () => {
+  const { html, hasFormulaCard } = await renderMarkdown('```math\nx = 1\n% title: NotLeading\n```\n');
+  assert.ok(hasFormulaCard);
+  assert.doesNotMatch(html, /figcaption/, 'a non-leading directive became the card header');
+  assert.match(html, /data-formula-tex="x = 1\n% title: NotLeading"/);
+});
+
+test('a formula fence with no expression left stays a literal code block', async () => {
+  for (const language of ['math', 'chem']) {
+    const { html, hasMath, hasCode, hasFormulaCard } = await renderMarkdown(
+      `\`\`\`${language}\n% title: Only a header\n\`\`\`\n`,
+    );
+    assert.equal(hasFormulaCard, false, `${language}: an empty card claimed the formula capability`);
+    assert.equal(hasMath, false, `${language}: an empty card claimed the math capability`);
+    assert.equal(hasCode, true, `${language}: the fallback is not a code block`);
+    assert.match(html, new RegExp(`<figure class="code-block" data-code-language="${language}">`));
+    assert.match(html, /% title: Only a header/);
+    assert.doesNotMatch(html, /formula-card/);
+  }
+
+  const blank = await renderMarkdown('```math\n\n```\n');
+  assert.equal(blank.hasFormulaCard, false);
+  assert.match(blank.html, /<figure class="code-block" data-code-language="math">/);
+  assert.doesNotMatch(blank.html, /<math\b/);
 });
 
 test('chem wraps raw chemistry in ce, and keeps authored mhchem commands', async () => {
@@ -249,4 +327,96 @@ test('the zoom capability matches standalone described images only', async () =>
     assert.equal(hasZoomableImage, expected, `${source.trim()}: wrong zoom capability`);
     assert.doesNotMatch(html, /data-zoomable/, 'the build must leave image markup unchanged for runtime marking');
   }
+});
+
+test('an image the sanitizer strips never opts a page into the zoom assets', async () => {
+  const cases = [
+    '![Evil](javascript:alert(1))\n',
+    '![Svg](data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=)\n',
+  ] as const;
+  for (const source of cases) {
+    const { hasZoomableImage, html } = await renderMarkdown(source);
+    assert.equal(hasZoomableImage, false, `${source.trim()}: a rejected src claimed the zoom capability`);
+    assert.match(html, /<img\b/, `${source.trim()}: no image element, so the check would prove nothing`);
+  }
+});
+
+// --- Residue scan over component markup --------------------------------------
+
+/** Write one page into a scratch site and return what the residue scan reports. */
+function residueFor(html: string): string[] {
+  const root = mkdtempSync(join(tmpdir(), 'anc-residue-'));
+  try {
+    writeFileSync(
+      join(root, 'index.html'),
+      `<!doctype html><html lang="en"><body>${html}</body></html>`,
+      'utf8',
+    );
+    return scanResidue(root).findings;
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  }
+}
+
+test("a formula card's TeX may contain [[ without tripping the residue scan", async () => {
+  const cases = [
+    ['```math\n[[1, 2], [3, 4]]\n```\n', '[[1, 2], [3, 4]]'],
+    ['```chem\n[[Co(NH3)6]]^{3+}\n```\n', '[[Co(NH3)6]]'],
+  ] as const;
+  for (const [source, marker] of cases) {
+    const { html, hasFormulaCard } = await renderMarkdown(source);
+    assert.ok(hasFormulaCard, `${source.trim()}: no formula card`);
+    assert.ok(html.includes(marker), `${source.trim()}: the TeX marker never reached the page`);
+    assert.deepEqual(residueFor(html), [], `${source.trim()}: the card's own source was read as a wikilink`);
+  }
+});
+
+test('the residue scan still reads prose, attributes, and non-formula figures', () => {
+  assert.deepEqual(residueFor('<p>[[stray]]</p>'), ['index.html: contains unresolved [[wikilink]]']);
+  assert.deepEqual(residueFor('<div data-x="javascript:alert(1)">x</div>'), [
+    'index.html: contains javascript: URL',
+  ]);
+  assert.deepEqual(
+    residueFor('<figure class="image-figure" data-formula-tex="[[x]]"></figure>'),
+    ['index.html: contains unresolved [[wikilink]]'],
+    'only a formula-card figure may carry bracketed TeX',
+  );
+});
+
+// --- Raw-HTML sanitizer negatives --------------------------------------------
+
+test('raw HTML cannot spoof the table region, callout, summary or formula attributes', async () => {
+  const role = await renderMarkdown('<div class="table-scroll" role="alert" aria-label="Fake Alert">text</div>\n');
+  assert.doesNotMatch(role.html, /role="alert"/);
+  assert.doesNotMatch(role.html, /role=/, 'an arbitrary role survived on the table region');
+  assert.match(role.html, /aria-label="Fake Alert"/, 'the bound label was dropped rather than bounded');
+
+  const longLabel = await renderMarkdown(
+    `<div class="table-scroll" role="region" aria-label="${'A'.repeat(5000)}">x</div>\n`,
+  );
+  const label = /aria-label="([^"]*)"/.exec(longLabel.html)?.[1] ?? '';
+  assert.ok(label.length > 0 && label.length <= 121, `an unbounded label survived (${label.length} characters)`);
+  assert.match(longLabel.html, /role="region"/, 'an explicit region role was dropped');
+
+  const callout = await renderMarkdown(
+    '<details class="callout" open="evil" data-callout="javascript:alert(1)">' +
+      '<summary class="callout-title">x</summary>y</details>\n',
+  );
+  assert.doesNotMatch(callout.html, /javascript:/);
+  assert.doesNotMatch(callout.html, /data-callout=/, 'an invalid callout kind survived');
+  assert.doesNotMatch(callout.html, /open="evil"/);
+  assert.match(callout.html, /<details[^>]*\sopen(?:="")?\s*>/, 'the boolean open attribute was not normalised');
+
+  const orphan = await renderMarkdown('<summary class="callout-title">Loose</summary>\n');
+  assert.doesNotMatch(orphan.html, /<summary/, 'an orphan summary survived outside a details element');
+  assert.match(orphan.html, /Loose/);
+
+  const forged = await renderMarkdown(
+    '<figure class="image-figure" data-formula-kind="math" data-formula-tex="x">' +
+      '<img src="https://example.test/x.png" alt="x"></figure>\n',
+  );
+  assert.doesNotMatch(forged.html, /data-formula-kind|data-formula-tex/);
+
+  const kind = await renderMarkdown('<figure class="formula-card" data-formula-kind="evil">x</figure>\n');
+  assert.doesNotMatch(kind.html, /data-formula-kind/, 'an invalid formula kind survived');
 });

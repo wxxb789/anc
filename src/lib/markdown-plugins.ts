@@ -9,7 +9,7 @@ import Slugger from 'github-slugger';
 import { runHighlighterWithAstro } from '@astrojs/prism/dist/highlighter';
 import prismComponents from 'prismjs/components.json' with { type: 'json' };
 import type { Translation } from './translations.ts';
-import { boundLabel, extractRawHtmlIds } from './markdown-sanitize.ts';
+import { boundLabel, extractRawHtmlIds, imageSourceSurvivesPolicy } from './markdown-sanitize.ts';
 import { delimitedTableNode, parseDelimitedTable } from './table-data.ts';
 import { parseTimeline, timelineNode } from './timeline.ts';
 
@@ -208,20 +208,25 @@ function fenceAttributes(meta: string | undefined): { title?: string; label?: st
  * Split leading `% title:` / `% label:` comment lines off a TeX body.
  *
  * A percent comment is ordinary TeX, so this syntax is readable by any TeX
- * engine and by Obsidian's math block; only the two named keys are consumed.
- * Every other comment line stays in the expression.
+ * engine and by Obsidian's math block; only the two named keys are consumed,
+ * and only until the expression itself starts. A directive after the first
+ * TeX line is a comment inside the expression, not a card header.
  */
 function formulaSource(source: string): { title?: string; label?: string; body: string } {
   const found: { title?: string; label?: string } = {};
   const body: string[] = [];
+  let leading = true;
   for (const line of source.split('\n')) {
-    const match = /^\s*%\s*(title|label)\s*:\s*(.*?)\s*$/.exec(line);
-    if (match === null) {
-      body.push(line);
-      continue;
+    if (leading) {
+      const match = /^\s*%\s*(title|label)\s*:\s*(.*?)\s*$/.exec(line);
+      if (match !== null) {
+        const value = match[2]!;
+        if (value !== '') found[match[1] as 'title' | 'label'] = value;
+        continue;
+      }
+      if (line.trim() !== '') leading = false;
     }
-    const value = match[2]!;
-    if (value !== '') found[match[1] as 'title' | 'label'] = value;
+    body.push(line);
   }
   return { ...found, body: body.join('\n').trim() };
 }
@@ -304,7 +309,9 @@ function hasOnlyContent(children: readonly unknown[], image: unknown, captions: 
 
 function zoomableImage(node: { properties?: Record<string, unknown> }, parent: unknown): boolean {
   const alt = node.properties?.['alt'];
+  const source = node.properties?.['src'];
   if (typeof alt !== 'string' || alt.trim() === '') return false;
+  if (typeof source !== 'string' || !imageSourceSurvivesPolicy(source)) return false;
   const holder = parent as
     | { type: string; tagName?: string; properties?: Record<string, unknown>; children?: unknown[] }
     | undefined;
@@ -520,24 +527,43 @@ export function calloutPlugin(calloutTitle: Translation['calloutTitle']): HastPl
         const paragraph = index === -1 ? undefined : children[index];
         if (!paragraph || paragraph.type !== 'element') return;
 
-        const [lead, ...rest] = paragraph.children ?? [];
+        const inline = [...(paragraph.children ?? [])];
+        const lead = inline[0];
         if (!lead || lead.type !== 'text') return;
         const marker = /^\[!([A-Za-z][A-Za-z0-9-]{0,23})\]([+-]?)[ \t]*/.exec(lead.value);
         if (!marker) return;
 
         const kind = marker[1]!.toLowerCase();
         const collapsible = marker[2] !== '';
-        const remainder = lead.value.slice(marker[0].length);
-        const breakAt = remainder.indexOf('\n');
-        const title = breakAt === -1 ? remainder : remainder.slice(0, breakAt);
-        const body = breakAt === -1 ? '' : remainder.slice(breakAt + 1);
+        const titleNodes: typeof inline = [];
+        const bodyNodes: typeof inline = [];
+        let inTitle = true;
+        for (const child of [{ ...lead, value: lead.value.slice(marker[0].length) }, ...inline.slice(1)]) {
+          if (!inTitle) {
+            bodyNodes.push(child);
+            continue;
+          }
+          if (child.type !== 'text') {
+            titleNodes.push(child);
+            continue;
+          }
+          const breakAt = child.value.indexOf('\n');
+          if (breakAt === -1) {
+            titleNodes.push(child);
+            continue;
+          }
+          const head = child.value.slice(0, breakAt);
+          if (head !== '') titleNodes.push({ ...child, value: head });
+          const tail = child.value.slice(breakAt + 1);
+          if (tail !== '') bodyNodes.push({ ...child, value: tail });
+          inTitle = false;
+        }
+        const titleIsBlank = titleNodes.every(
+          (child) => child.type === 'text' && child.value.trim() === '',
+        );
         const calloutProperties = { className: ['callout', `callout-${kind}`], 'data-callout': kind };
 
         if (collapsible) {
-          const bodyChildren = [
-            ...(body ? [{ type: 'text' as const, value: body }] : []),
-            ...rest,
-          ];
           return {
             type: 'element',
             tagName: 'details',
@@ -550,16 +576,18 @@ export function calloutPlugin(calloutTitle: Translation['calloutTitle']): HastPl
                 type: 'element',
                 tagName: 'summary',
                 properties: { className: ['callout-title'] },
-                children: [{ type: 'text', value: title.trim() === '' ? calloutTitle(kind) : title }],
+                children: titleIsBlank
+                  ? [{ type: 'text', value: calloutTitle(kind) }]
+                  : titleNodes,
               },
-              ...(bodyChildren.length === 0
+              ...(bodyNodes.length === 0
                 ? []
                 : [
                     {
                       type: 'element' as const,
                       tagName: 'p',
                       properties: {},
-                      children: bodyChildren,
+                      children: bodyNodes,
                     },
                   ]),
               ...children.slice(index + 1),
@@ -572,19 +600,18 @@ export function calloutPlugin(calloutTitle: Translation['calloutTitle']): HastPl
           tagName: 'p',
           properties: {},
           children: [
-            ...(title
-              ? [
+            ...(titleIsBlank
+              ? []
+              : [
                   {
                     type: 'element' as const,
                     tagName: 'strong',
                     properties: { className: ['callout-title'] },
-                    children: [{ type: 'text' as const, value: title }],
+                    children: titleNodes,
                   },
                   { type: 'text' as const, value: '\n' },
-                ]
-              : []),
-            ...(body ? [{ type: 'text' as const, value: body }] : []),
-            ...rest,
+                ]),
+            ...bodyNodes,
           ],
         };
 
@@ -596,6 +623,30 @@ export function calloutPlugin(calloutTitle: Translation['calloutTitle']): HastPl
         };
       },
     },
+  };
+}
+
+/** One rendered fence: `figure.code-block > pre > code`, with the highlighted HTML inside. */
+function codeBlockFigure(language: string, highlighted: string): HastNode {
+  return {
+    type: 'element',
+    tagName: 'figure',
+    properties: { className: ['code-block'], 'data-code-language': language },
+    children: [
+      {
+        type: 'element',
+        tagName: 'pre',
+        properties: {},
+        children: [
+          {
+            type: 'element',
+            tagName: 'code',
+            properties: { className: [`language-${language}`] },
+            children: [{ type: 'raw', value: highlighted }],
+          },
+        ],
+      },
+    ],
   };
 }
 
@@ -614,6 +665,16 @@ export function codePlugin(
           const code = node.children?.find((child) => child.type === 'element' && child.tagName === 'code');
           if (!code || code.type !== 'element') return;
           if (asClassList(code.properties?.['className']).includes(`language-${MATH_LANGUAGE}`)) return;
+          const holder = ctx.parent(node);
+          if (
+            holder?.type === 'element' &&
+            holder.tagName === 'figure' &&
+            asClassList(holder.properties?.['className']).includes('code-block')
+          ) {
+            // `mathPlugin` renders an empty formula fence with this same figure;
+            // re-wrapping its `pre` would nest a second block inside it.
+            return;
+          }
 
           const language = fenceLanguage(code.data) ?? 'plaintext';
           const source = ctx.textContent(code).replace(/\n$/, '');
@@ -635,29 +696,7 @@ export function codePlugin(
           }
           collected.hasCode = true;
 
-          return {
-            type: 'element',
-            tagName: 'figure',
-            properties: {
-              className: ['code-block'],
-              'data-code-language': language,
-            },
-            children: [
-              {
-                type: 'element',
-                tagName: 'pre',
-                properties: {},
-                children: [
-                  {
-                    type: 'element',
-                    tagName: 'code',
-                    properties: { className: [`language-${language}`] },
-                    children: [{ type: 'raw', value: await highlight(source, language) }],
-                  },
-                ],
-              },
-            ],
-          };
+          return codeBlockFigure(language, await highlight(source, language));
         },
       },
     ],
@@ -672,31 +711,42 @@ export function codePlugin(
  * whose header carries an optional title and label, and whose body is the
  * build-time MathML. `$$…$$` keeps the display span it has always had, and
  * inline math stays inline. `chem` wraps raw chemistry in `\ce{…}` unless the
- * author already wrote `\ce` or `\pu`.
+ * author already wrote `\ce` or `\pu`. A fence with no expression left after
+ * its leading directives stays a literal code block, so an author's comment
+ * line is shown rather than replaced by an empty card.
  */
 export function mathPlugin(collected: CollectedNoteMetadata, maths: MathRequest[]): HastPluginDefinition {
   return {
     name: 'anc-math',
     element: {
       filter: ['code'],
-      visit(node, ctx) {
+      async visit(node, ctx) {
         const classes = asClassList(node.properties?.['className']);
         const language = fenceLanguage(node.data);
-        const fenced = language === MATH_LANGUAGE || language === CHEM_LANGUAGE;
-        if (!fenced && !classes.includes(`language-${MATH_LANGUAGE}`)) return;
-        collected.hasMath = true;
+        const fencedLanguage =
+          language === CHEM_LANGUAGE ? CHEM_LANGUAGE : language === MATH_LANGUAGE ? MATH_LANGUAGE : undefined;
+        if (fencedLanguage === undefined && !classes.includes(`language-${MATH_LANGUAGE}`)) return;
 
-        if (fenced) {
-          const parsed = formulaSource(ctx.textContent(node).replace(/\n$/, ''));
+        if (fencedLanguage !== undefined) {
+          const source = ctx.textContent(node).replace(/\n$/, '');
+          const parsed = formulaSource(source);
+          const parent = ctx.parent(node);
+          const target = parent?.type === 'element' && parent.tagName === 'pre' ? parent : node;
+          if (parsed.body === '') {
+            // No expression left after the leading directives: an empty card
+            // would render `<math></math>` and hide the author's comment line.
+            collected.hasCode = true;
+            ctx.replaceNode(target, codeBlockFigure(fencedLanguage, await highlight(source, fencedLanguage)));
+            return;
+          }
+          collected.hasMath = true;
           const attributes = fenceAttributes(fenceMeta(node.data));
-          const kind = language === CHEM_LANGUAGE ? 'chem' : 'math';
+          const kind = fencedLanguage === CHEM_LANGUAGE ? 'chem' : 'math';
           const tex =
             kind === 'chem' && !MHCHEM_COMMAND.test(parsed.body)
               ? `\\ce{${parsed.body.replace(/\s*\n\s*/g, ' ')}}`
               : parsed.body;
           collected.hasFormulaCard = true;
-          const parent = ctx.parent(node);
-          const target = parent?.type === 'element' && parent.tagName === 'pre' ? parent : node;
           ctx.replaceNode(
             target,
             formulaCard(kind, tex, attributes.title ?? parsed.title, attributes.label ?? parsed.label, maths),
@@ -704,6 +754,7 @@ export function mathPlugin(collected: CollectedNoteMetadata, maths: MathRequest[
           return;
         }
 
+        collected.hasMath = true;
         const isDisplay = classes.includes('math-display');
         const parent = ctx.parent(node);
         const target = parent?.type === 'element' && parent.tagName === 'pre' ? parent : node;

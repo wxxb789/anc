@@ -54,10 +54,11 @@ export interface TimelineEntry {
   readonly tag?: string;
 }
 
-function scalar(value: unknown): string | undefined {
+function scalar(value: unknown, key: string, index: number): string | undefined {
+  if (value === undefined) return undefined;
   if (typeof value === 'string') return value.trim() === '' ? undefined : value;
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  return undefined;
+  throw new TimelineError(`carries a non-scalar "${key}"`, index);
 }
 
 function structuredEntry(item: Record<string, unknown>, index: number): TimelineEntry {
@@ -66,15 +67,22 @@ function structuredEntry(item: Record<string, unknown>, index: number): Timeline
       throw new TimelineError(`carries unknown field "${key}"`, index);
     }
   }
-  const date = scalar(item['date']);
-  const title = scalar(item['title']);
+  const date = scalar(item['date'], 'date', index);
+  const title = scalar(item['title'], 'title', index);
   if (date === undefined) throw new TimelineError('has no "date"', index);
   if (title === undefined) throw new TimelineError('has no "title"', index);
   if (item['description'] !== undefined && item['body'] !== undefined) {
     throw new TimelineError('uses both "description" and "body"; keep one', index);
   }
-  const body = scalar(item['description'] ?? item['body']);
-  const tag = scalar(item['tag'] ?? item['status']);
+  if (item['tag'] !== undefined && item['status'] !== undefined) {
+    throw new TimelineError('uses both "tag" and "status"; keep one', index);
+  }
+  const body =
+    item['description'] === undefined
+      ? scalar(item['body'], 'body', index)
+      : scalar(item['description'], 'description', index);
+  const tag =
+    item['tag'] === undefined ? scalar(item['status'], 'status', index) : scalar(item['tag'], 'tag', index);
   return {
     date,
     title,
@@ -89,7 +97,7 @@ function plainEntry(item: Record<string, unknown>, index: number): TimelineEntry
     throw new TimelineError('is not a "date: title" pair or a structured item', index);
   }
   const date = keys[0]!;
-  const title = scalar(item[date]);
+  const title = scalar(item[date], date, index);
   if (date.trim() === '') throw new TimelineError('has an empty "date"', index);
   if (title === undefined) throw new TimelineError(`carries no title after "${date}"`, index);
   return { date, title };
@@ -126,7 +134,31 @@ export function parseTimeline(source: string): TimelineEntry[] | undefined {
   });
 }
 
-const ISO_DATE = /^\d{4}-\d{2}(?:-\d{2})?(?:[T ][0-9:.+-]+Z?)?$/;
+/**
+ * HTML `<time datetime>` shapes this renderer emits, validated against the
+ * calendar rather than the digits: `2024-99-99` is a string that looks like a
+ * date, and emitting it would hand assistive technology an impossible instant.
+ */
+const ISO_DATE =
+  /^(\d{4})(?:-(\d{2})(?:-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?)?)?$/;
+
+const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+function calendarDate(value: string): boolean {
+  const match = ISO_DATE.exec(value);
+  if (match === null) return false;
+  const [, year, month = '01', day, hour, minute, second] = match;
+  const monthIndex = Number(month);
+  if (monthIndex < 1 || monthIndex > 12) return false;
+  if (day !== undefined) {
+    const leap = Number(year) % 4 === 0 && (Number(year) % 100 !== 0 || Number(year) % 400 === 0);
+    const longest = MONTH_DAYS[monthIndex - 1]! + (monthIndex === 2 && leap ? 1 : 0);
+    if (Number(day) < 1 || Number(day) > longest) return false;
+  }
+  if (hour !== undefined && (Number(hour) > 23 || Number(minute) > 59)) return false;
+  if (second !== undefined && Number(second) > 59) return false;
+  return true;
+}
 
 function titleNode(entry: TimelineEntry): ElementNode {
   return {
@@ -144,7 +176,7 @@ function entryNode(entry: TimelineEntry): ElementNode {
       tagName: 'time',
       properties: {
         className: ['vertical-timeline-date'],
-        ...(ISO_DATE.test(entry.date) ? { datetime: entry.date } : {}),
+        ...(calendarDate(entry.date) ? { datetime: entry.date } : {}),
       },
       children: [{ type: 'text', value: entry.date }],
     },
