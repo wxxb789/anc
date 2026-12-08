@@ -102,20 +102,21 @@ literal quote, and a quoted field may contain newlines; CRLF and LF are read
 identically. The first row is the header. Ragged rows are padded with empty
 cells to the widest row, so the rendered table is one rectangle. An unterminated
 quote, or content after a closing quote other than a delimiter or line break,
-fails the build rather than publishing a truncated table. An empty fence stays
-an ordinary code block. Every value is a text node and reaches the sanitizer as
-text.
+fails the build rather than publishing a truncated table. An empty fence, or
+one whose every cell is empty, stays an ordinary code block. Every value is a
+text node and reaches the sanitizer as text.
 
 GFM tables and `csv`/`tsv` tables share one `<div class="table-scroll"
 role="region" tabindex="0" aria-label="Table <n>">` wrapper, so both are
 keyboard-scrollable scroll regions with an accessible name. A page carrying any
 table sets `hasTable`; a capability-gated module adds expand, sort and filter
-controls. Expanding moves the real `<table>` node into a native `<dialog>` over
-a `.table-stand-in` placeholder; close, Escape, backdrop and `beforeprint`
-return that same node to its wrapper. Sorting cycles ascending, descending and
-original order through `aria-sort`; filtering hides body rows with the `hidden`
-attribute and announces the visible count. Scripting off leaves the semantic
-table and no controls.
+controls to each table that has body rows, while a header-only table keeps the
+plain surface because it has nothing to sort or filter. Expanding moves the real
+`<table>` node into a native `<dialog>` over a `.table-stand-in` placeholder;
+close, Escape, backdrop and `beforeprint` return that same node to its wrapper.
+Sorting cycles ascending, descending and original order through `aria-sort`;
+filtering hides body rows with the `hidden` attribute and announces the visible
+count. Scripting off leaves the semantic table and no controls.
 
 ### Timelines
 

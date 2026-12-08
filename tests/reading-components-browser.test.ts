@@ -69,6 +69,7 @@ const CORPUS = {
   'components.md': COMPONENTS,
   'plain.md': '# Plain\n\nOnly prose here, no components.\n',
   'gfm-table.md': '# GFM table\n\n| key | value |\n| --- | --- |\n| b | 2 |\n| a | 1 |\n',
+  'header-only.md': '# Header only\n\n| key | value |\n| --- | --- |\n',
 };
 
 let built: BuiltSite;
@@ -199,7 +200,16 @@ test('only standalone described images zoom, in a native dialog, with keyboard a
   await external.click();
   assert.equal(await dialog.evaluate((node) => (node as HTMLDialogElement).open), true);
   assert.equal(await dialog.locator('.image-zoom-caption').textContent(), 'External chart');
-  await page.evaluate(() => document.querySelector<HTMLDialogElement>('dialog.image-zoom-dialog')?.click());
+
+  // The dialog's own padding is not the backdrop: a click there must leave the
+  // viewer open, and only a point outside its box dismisses it.
+  await dialog.click({ position: { x: 4, y: 4 } });
+  assert.equal(
+    await dialog.evaluate((node) => (node as HTMLDialogElement).open),
+    true,
+    'a click on the dialog padding closed the viewer',
+  );
+  await page.mouse.click(2, 2);
   assert.equal(await dialog.evaluate((node) => (node as HTMLDialogElement).open), false, 'a backdrop click left the viewer open');
   assert.deepEqual(await violations(page), []);
   await page.close();
@@ -401,6 +411,18 @@ test('a component page requests its exact feature assets and GFM tables are enha
   await gfm.waitForSelector('.table-toolbar');
   assert.equal(await gfm.locator('.table-scroll > table').count(), 1);
   await gfm.close();
+  await page.close();
+});
+
+test('a table with no body rows keeps the plain readable surface', async () => {
+  const page = await context.newPage();
+  await page.goto(`${server.origin}/notes/header-only/`, { waitUntil: 'load' });
+  await page.waitForFunction(() => document.querySelector('dialog.table-dialog') !== null);
+
+  assert.equal(await page.locator('.table-scroll > table').count(), 1);
+  assert.equal(await page.locator('.table-sort').count(), 0, 'a header-only table gained a sort control');
+  assert.equal(await page.locator('.table-filter').count(), 0, 'a header-only table gained a filter');
+  assert.equal(await page.locator('.table-expand').count(), 0, 'a header-only table gained an expand control');
   await page.close();
 });
 

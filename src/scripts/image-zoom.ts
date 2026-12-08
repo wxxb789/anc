@@ -79,7 +79,17 @@ if (article !== null) {
     document.body.append(dialog);
 
     dialog.addEventListener('click', (event) => {
-      if (event.target === dialog) dialog.close();
+      // A click on the dialog element is either the backdrop (outside its box)
+      // or the dialog's own padding; only the backdrop dismisses, so the click
+      // point decides rather than the target.
+      if (event.target !== dialog) return;
+      const box = dialog.getBoundingClientRect();
+      const onBackdrop =
+        event.clientX < box.left ||
+        event.clientX > box.right ||
+        event.clientY < box.top ||
+        event.clientY > box.bottom;
+      if (onBackdrop) dialog.close();
     });
     dialog.addEventListener('close', () => {
       const trigger = returnFocus;

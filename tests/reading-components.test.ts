@@ -91,6 +91,21 @@ test('an empty delimited block stays an ordinary code block', async () => {
   assert.match(html, /<figure class="code-block" data-code-language="csv">/);
 });
 
+test('a delimited block whose every cell is empty stays an ordinary code block', async () => {
+  // The lone `""` is the case that used to reach the table builder with no
+  // header row at all and fail with a TypeError instead of a readable fence.
+  for (const source of ['```csv\n""\n```\n', '```csv\n,\n```\n', '```csv\n""\n""\n```\n']) {
+    const { html, hasTable } = await renderMarkdown(source);
+    assert.ok(!hasTable, `${JSON.stringify(source)}: an empty table claimed the capability`);
+    assert.match(html, /<figure class="code-block" data-code-language="csv">/);
+  }
+
+  const kept = await renderMarkdown('```csv\nname,\nAda,\n```\n');
+  assert.ok(kept.hasTable, 'a table with one non-empty cell was treated as empty');
+  assert.match(kept.html, /<th scope="col">name<\/th><th scope="col"><\/th>/);
+  assert.match(kept.html, /<td>Ada<\/td><td><\/td>/);
+});
+
 test('an unterminated quoted field fails the build', async () => {
   await assert.rejects(
     renderMarkdown('```csv\na,b\n"open,2\n```\n'),

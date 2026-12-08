@@ -68,13 +68,15 @@ function readLabels(article: HTMLElement): Labels {
 
 if (article !== null) {
   const labels = readLabels(article);
-  const tables: TableState[] = [];
 
   for (const wrapper of article.querySelectorAll<HTMLElement>('.table-scroll')) {
     const table = wrapper.querySelector<HTMLTableElement>(':scope > table');
     if (table === null) continue;
     const body = table.tBodies[0] ?? null;
     const rows = body === null ? [] : [...body.rows];
+    // A table with no body rows has nothing to sort, filter or expand, and a
+    // button that cannot change anything is a dead control; leave it plain.
+    if (rows.length === 0) continue;
     const order = new Map(rows.map((row, index) => [row, index]));
 
     const toolbar = document.createElement('div');
@@ -111,7 +113,6 @@ if (article !== null) {
       status,
       expand,
     };
-    tables.push(state);
 
     const updateStatus = (): void => {
       const visible = rows.filter((row) => !row.hidden).length;

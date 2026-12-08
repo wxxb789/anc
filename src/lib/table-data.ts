@@ -43,7 +43,9 @@ export interface DelimitedTable {
 /**
  * Parse one delimited block, or return `undefined` for a block carrying no
  * content. A writer who leaves a fence empty gets the ordinary code block back
- * rather than an empty table with no header.
+ * rather than an empty table with no header; a block whose every cell is empty
+ * (a lone `""`, a lone delimiter) is the same case, because a table with no
+ * readable cell is not data.
  */
 export function parseDelimitedTable(
   source: string,
@@ -123,6 +125,10 @@ export function parseDelimitedTable(
     while (padded.length < columns) padded.push('');
     return padded;
   });
+  // The trailing-newline row above can be the only row (`""`), which would leave
+  // `header` undefined; `.every` is vacuously true for that empty rectangle, so
+  // an all-empty block is no table either way.
+  if (normalized.every((cells) => cells.every((value) => value === ''))) return undefined;
 
   return {
     header: normalized[0]!,

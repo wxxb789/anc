@@ -105,10 +105,12 @@ Each capability has a control that fails when the property is removed:
   reads the computed `::details-content` visibility under
   `emulateMedia({ media: 'print' })`.
 - The image control asserts the marked set exactly, then exercises click,
-  Enter, Escape, backdrop and `beforeprint`, and restores focus to the trigger.
+  Enter, Escape, backdrop and `beforeprint`, and restores focus to the trigger;
+  a click on the viewer's own padding must not dismiss it.
 - The table control compares the `<table>` element identity across the move,
   verifies `aria-sort` on all three states, reads the filtered row count and
-  the status sentence, and requires the placeholder to disappear on restore.
+  the status sentence, and requires the placeholder to disappear on restore;
+  a header-only table gains no controls.
 - The timeline control counts items and requires at least two distinct theme
   border colours across the seven presets.
 - The formula control reads the copied clipboard value against the card's
@@ -184,7 +186,8 @@ Implementation: branch `wxxb789/anc-0019`.
 
 - `src/lib/table-data.ts` — RFC 4180 CSV/TSV parser and semantic table
   builder; quoted delimiters, escaped quotes, embedded newlines, CRLF, ragged
-  padding, and fail-closed quoting.
+  padding, fail-closed quoting, and an all-empty block kept as an ordinary
+  code block.
 - `src/lib/timeline.ts` — YAML-sequence timeline parser (structured or
   `date: title` items) and ordered-list builder.
 - `src/lib/markdown-plugins.ts` — collapsible callout marker,
@@ -201,7 +204,8 @@ Implementation: branch `wxxb789/anc-0019`.
   stylesheets and capability-gated feature modules.
 - `src/scripts/image-zoom.ts`, `src/scripts/table-enhance.ts`,
   `src/scripts/formula-copy.ts` — client enhancements with no locale table and
-  no inline style.
+  no inline style; only a click outside the image viewer dismisses it, and a
+  header-only table is left unenhanced.
 - `src/styles/zoom.css`, `src/styles/table.css`, `src/styles/timeline.css`,
   `src/styles/formula.css`, `src/styles/global.css` — token-based component
   styles and print rules.
@@ -213,13 +217,13 @@ Implementation: branch `wxxb789/anc-0019`.
 Linux x64 (WSL Ubuntu 24.04 on ext4), Node v24.18.1, pnpm 11.18.0, Gitleaks
 8.30.1.
 
-- `pnpm run verify`: **110 files / 1,469 passed / 38 skipped**, exit 0.
+- `pnpm run verify`: **110 files / 1,471 passed / 38 skipped**, exit 0.
   `oxlint` reported 0 warnings and 0 errors over 287 files; `astro check`
   reported 0 errors, 0 warnings and 2 hints over 288 files; the published build
   wrote `search index ok: 10 pages indexed`, `output inventory ok: 57 files`,
   `secret scan ok: 57 files, 0 findings` and `residue scan ok: 37 files, 0
   findings`.
-- `pnpm run build:fixture`: **110 files / 1,502 passed / 5 skipped**, exit 0.
+- `pnpm run build:fixture`: **110 files / 1,504 passed / 5 skipped**, exit 0.
   The 32-note fixture build reported `search index ok: 56 pages indexed`,
   `output inventory ok: 143 files`, `secret scan ok: 143 files, 0 findings`
   and `fixture build ok`; the published build was then restored (10 pages, 57
