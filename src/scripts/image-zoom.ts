@@ -41,20 +41,23 @@ function eligible(image: HTMLImageElement): boolean {
   return images === 1;
 }
 
+interface Viewer {
+  readonly dialog: HTMLDialogElement;
+  readonly image: HTMLImageElement;
+  readonly caption: HTMLParagraphElement;
+  readonly close: HTMLButtonElement;
+}
+
 if (article !== null) {
   const labels = article.dataset;
   const dialogLabel = labels['imageZoomDialog'] ?? '';
   const closeLabel = labels['imageZoomClose'] ?? '';
   const zoomLabel = labels['imageZoomLabel'] ?? '{alt}';
 
-  let viewer: HTMLDialogElement | undefined;
-  let viewerImage: HTMLImageElement | undefined;
-  let viewerCaption: HTMLParagraphElement | undefined;
-  let closeButton: HTMLButtonElement | undefined;
+  let viewer: Viewer | undefined;
   let returnFocus: HTMLImageElement | undefined;
 
-  function ensureViewer(): boolean {
-    if (viewer !== undefined) return true;
+  function createViewer(): Viewer {
     const dialog = document.createElement('dialog');
     dialog.className = 'image-zoom-dialog';
     dialog.setAttribute('aria-label', dialogLabel);
@@ -62,10 +65,10 @@ if (article !== null) {
     const form = document.createElement('form');
     form.method = 'dialog';
     form.className = 'image-zoom-close-form';
-    closeButton = document.createElement('button');
-    closeButton.className = 'image-zoom-close';
-    closeButton.textContent = closeLabel;
-    form.append(closeButton);
+    const close = document.createElement('button');
+    close.className = 'image-zoom-close';
+    close.textContent = closeLabel;
+    form.append(close);
 
     const image = document.createElement('img');
     image.className = 'image-zoom-image';
@@ -87,24 +90,19 @@ if (article !== null) {
       trigger?.focus();
     });
 
-    viewer = dialog;
-    viewerImage = image;
-    viewerCaption = caption;
-    return true;
+    return { dialog, image, caption, close };
   }
 
   function openViewer(trigger: HTMLImageElement): void {
-    if (!ensureViewer() || viewer === undefined || viewerImage === undefined || viewerCaption === undefined) {
-      return;
-    }
-    if (viewer.open) return;
+    const current = (viewer ??= createViewer());
+    if (current.dialog.open) return;
     const caption = trigger.closest('figure')?.querySelector('figcaption')?.textContent?.trim();
     returnFocus = trigger;
-    viewerImage.src = trigger.currentSrc || trigger.src;
-    viewerImage.alt = trigger.alt;
-    viewerCaption.textContent = caption !== undefined && caption !== '' ? caption : trigger.alt;
-    viewer.showModal();
-    closeButton?.focus();
+    current.image.src = trigger.currentSrc || trigger.src;
+    current.image.alt = trigger.alt;
+    current.caption.textContent = caption !== undefined && caption !== '' ? caption : trigger.alt;
+    current.dialog.showModal();
+    current.close.focus();
   }
 
   for (const image of article.querySelectorAll<HTMLImageElement>('img')) {
@@ -137,6 +135,6 @@ if (article !== null) {
   });
 
   window.addEventListener('beforeprint', () => {
-    if (viewer?.open === true) viewer.close();
+    if (viewer?.dialog.open === true) viewer.dialog.close();
   });
 }

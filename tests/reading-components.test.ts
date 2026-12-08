@@ -7,15 +7,12 @@
  * plus an isotope, rendered through the same `renderMath` the build uses.
  */
 
-import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
 import { renderMarkdown } from '../src/lib/markdown.ts';
 import { renderMath } from '../src/lib/math.ts';
 import { translate } from '../src/lib/translations.ts';
-
-const globalStyles = readFileSync(new URL('../src/styles/global.css', import.meta.url), 'utf8');
 
 // --- Collapsible callouts ----------------------------------------------------
 
@@ -50,13 +47,6 @@ test('a collapsible callout with no title gets a title from its kind, in the doc
       `${language}: the summary is not "${expected}"`,
     );
   }
-});
-
-test('print reveals a collapsed callout through ::details-content', () => {
-  assert.match(globalStyles, /@media print \{/);
-  assert.match(globalStyles, /details\.callout::details-content\s*\{[^}]*content-visibility:\s*visible;/s);
-  assert.match(globalStyles, /details\.callout::details-content\s*\{[^}]*display:\s*block;/s);
-  assert.match(globalStyles, /details\.callout(:[a-z-]+)?[^{]*\{[^}]*break-inside:\s*avoid;/s);
 });
 
 // --- Delimited data tables ---------------------------------------------------

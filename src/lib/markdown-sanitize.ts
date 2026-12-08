@@ -268,7 +268,7 @@ export function sanitizeRenderedHtml(
         // `onOpenTag` already pushed `'figcaption'` at `length - 1`, so `length - 2` is its parent.
         const parent = openTags[openTags.length - 2];
         return parent === 'figure'
-          ? { tagName, attribs: attribs }
+          ? { tagName, attribs }
           : { tagName: 'span', attribs: {} };
       },
       input: (tagName, attribs) => {

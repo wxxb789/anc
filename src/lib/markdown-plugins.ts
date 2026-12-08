@@ -212,7 +212,7 @@ function fenceAttributes(meta: string | undefined): { title?: string; label?: st
  * Every other comment line stays in the expression.
  */
 function formulaSource(source: string): { title?: string; label?: string; body: string } {
-  const found: { title?: string; label?: string; body: string } = { body: '' };
+  const found: { title?: string; label?: string } = {};
   const body: string[] = [];
   for (const line of source.split('\n')) {
     const match = /^\s*%\s*(title|label)\s*:\s*(.*?)\s*$/.exec(line);
@@ -223,8 +223,7 @@ function formulaSource(source: string): { title?: string; label?: string; body: 
     const value = match[2]!;
     if (value !== '') found[match[1] as 'title' | 'label'] = value;
   }
-  found.body = body.join('\n').trim();
-  return found;
+  return { ...found, body: body.join('\n').trim() };
 }
 
 const MHCHEM_COMMAND = /\\(?:ce|pu)(?![A-Za-z])/;
@@ -532,6 +531,7 @@ export function calloutPlugin(calloutTitle: Translation['calloutTitle']): HastPl
         const breakAt = remainder.indexOf('\n');
         const title = breakAt === -1 ? remainder : remainder.slice(0, breakAt);
         const body = breakAt === -1 ? '' : remainder.slice(breakAt + 1);
+        const calloutProperties = { className: ['callout', `callout-${kind}`], 'data-callout': kind };
 
         if (collapsible) {
           const bodyChildren = [
@@ -542,8 +542,7 @@ export function calloutPlugin(calloutTitle: Translation['calloutTitle']): HastPl
             type: 'element',
             tagName: 'details',
             properties: {
-              className: ['callout', `callout-${kind}`],
-              'data-callout': kind,
+              ...calloutProperties,
               ...(marker[2] === '+' ? { open: true } : {}),
             },
             children: [
@@ -592,7 +591,7 @@ export function calloutPlugin(calloutTitle: Translation['calloutTitle']): HastPl
         return {
           type: 'element',
           tagName: 'blockquote',
-          properties: { className: ['callout', `callout-${kind}`], 'data-callout': kind },
+          properties: calloutProperties,
           children,
         };
       },

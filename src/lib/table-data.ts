@@ -19,7 +19,6 @@
 import type { HastNode } from 'satteri';
 
 type ElementNode = Extract<HastNode, { type: 'element' }>;
-type TextNode = Extract<HastNode, { type: 'text' }>;
 
 /** A malformed delimited block, with the row and column it was detected at. */
 export class TableDataError extends Error {
@@ -90,7 +89,7 @@ export function parseDelimitedTable(
     if (afterQuote && character !== delimiter && character !== '\n') {
       throw new TableDataError('a closing quote must be followed by a delimiter or a line break', row, column);
     }
-    if (character === '"' && field === '' && !afterQuote) {
+    if (character === '"' && field === '') {
       inQuotes = true;
       index += 1;
       continue;
@@ -117,10 +116,8 @@ export function parseDelimitedTable(
 
   const last = rows.at(-1);
   if (last !== undefined && last.length === 1 && last[0] === '') rows.pop();
-  if (rows.length === 0) return undefined;
 
   const columns = rows.reduce((widest, cells) => Math.max(widest, cells.length), 0);
-  if (columns === 0) return undefined;
   const normalized = rows.map((cells) => {
     const padded = [...cells];
     while (padded.length < columns) padded.push('');
@@ -134,10 +131,6 @@ export function parseDelimitedTable(
   };
 }
 
-function cellText(value: string): TextNode {
-  return { type: 'text', value };
-}
-
 function rowNode(cells: readonly string[], header: boolean): ElementNode {
   return {
     type: 'element',
@@ -147,7 +140,7 @@ function rowNode(cells: readonly string[], header: boolean): ElementNode {
       type: 'element',
       tagName: header ? 'th' : 'td',
       properties: header ? { scope: 'col' } : {},
-      children: [cellText(value)],
+      children: [{ type: 'text', value }],
     })),
   };
 }

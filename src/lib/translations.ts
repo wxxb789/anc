@@ -491,6 +491,27 @@ const EN = {
     'publication, and this address will say the same thing whenever you return to it.',
 } as const satisfies Translation;
 
+/** Chinese titles for the callout kinds Obsidian documents, keyed by marker. */
+const ZH_CALLOUT_TITLES: Readonly<Record<string, string>> = {
+  note: '注意',
+  tip: '提示',
+  warning: '警告',
+  danger: '危险',
+  info: '信息',
+  success: '完成',
+  question: '问题',
+  quote: '引用',
+  example: '示例',
+  abstract: '摘要',
+  summary: '摘要',
+  todo: '待办',
+  failure: '失败',
+  bug: '缺陷',
+  caution: '小心',
+  important: '重要',
+  attention: '关注',
+};
+
 /** Simplified Chinese (measure-word counts without plurals, full-width punctuation, modifier-before-head). */
 const ZH_CN = {
   skipToContent: '跳到正文',
@@ -613,28 +634,7 @@ const ZH_CN = {
   footnotesHeading: '脚注',
   footnoteBackLabel: (reference) => `返回正文引用 ${reference}`,
   diagramCaption: (kind) => `${kind} 图示`,
-  calloutTitle: (kind) =>
-    (
-      {
-        note: '注意',
-        tip: '提示',
-        warning: '警告',
-        danger: '危险',
-        info: '信息',
-        success: '完成',
-        question: '问题',
-        quote: '引用',
-        example: '示例',
-        abstract: '摘要',
-        summary: '摘要',
-        todo: '待办',
-        failure: '失败',
-        bug: '缺陷',
-        caution: '小心',
-        important: '重要',
-        attention: '关注',
-      } as Readonly<Record<string, string>>
-    )[kind] ?? `标注：${kind}`,
+  calloutTitle: (kind) => ZH_CALLOUT_TITLES[kind] ?? `标注：${kind}`,
   imageZoomLabel: '放大图片：{alt}',
   imageZoomDialog: '图片查看器',
   imageZoomClose: '关闭图片',

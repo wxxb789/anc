@@ -38,7 +38,6 @@ globalScope.temml = temml;
 createRequire(import.meta.url)('temml/contrib/mhchem/mhchem.js');
 delete globalScope.temml;
 
-
 /**
  * TeX constructs rejected outright, each because it would put something in the
  * document that the projection cannot vouch for.

@@ -93,10 +93,6 @@ th[aria-sort='descending'] .table-sort::after {
   text-align: right;
 }
 
-.table-dialog .table-expand {
-  margin-left: auto;
-}
-
 .table-dialog-body {
   max-height: 84vh;
   overflow: auto;

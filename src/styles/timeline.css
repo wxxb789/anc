@@ -57,13 +57,3 @@
   /* YAML block scalars keep their line breaks; a reader should see them. */
   white-space: pre-line;
 }
-
-@media print {
-  .vertical-timeline {
-    border-left-color: var(--color-line-strong);
-  }
-
-  .vertical-timeline-item {
-    break-inside: avoid;
-  }
-}
