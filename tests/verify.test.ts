@@ -382,7 +382,7 @@ test('the third-party exclusion covers the bundle and nothing that merely looks 
     // the only finding left is the one under test.
     writeFileSync(join(scratch, 'index.html'), '<h1>home</h1>', 'utf8');
     mkdirSync(join(scratch, 'notes', 'pagefind'), { recursive: true });
-    writeFileSync(join(scratch, 'notes', 'pagefind', 'index.html'), 'leaked msw/secret', 'utf8');
+    writeFileSync(join(scratch, 'notes', 'pagefind', 'index.html'), 'leaked /home/someone/private', 'utf8');
     mkdirSync(join(scratch, 'pagefind'), { recursive: true });
     writeFileSync(join(scratch, 'pagefind', 'pagefind-ui.js'), 'action:"javascript:void(0)"', 'utf8');
 
@@ -470,7 +470,7 @@ test('a documented wikilink publishes, and a stray one is still residue', () => 
     // assertion that a too-greedy stripper fails.
     for (const [planted, expected] of [
       ['<pre><code>built from C:\\Users\\someone\\vault</code></pre>', 'absolute local path'],
-      ['<code>see msw/internal</code>', 'msw/'],
+      ['<code>see javascript:alert(1)</code>', 'javascript'],
       ['<pre><code>/home/someone/vault/note.md</code></pre>', 'home-directory'],
     ] as const) {
       writeFileSync(join(scratch, 'index.html'), page(planted), 'utf8');
@@ -492,7 +492,6 @@ test('the residue scan fails on each marker it exists to catch', () => {
   const scratch = mkdtempSync(join(tmpdir(), 'tk14-residue-'));
   try {
     for (const [planted, expected] of [
-      ['see msw/internal for details', 'msw/'],
       ['an unresolved [[wikilink]]', 'wikilink'],
       ['built from C:\\Users\\someone\\vault', 'absolute local path'],
       ['built from /home/someone/vault/note.md', 'home-directory'],
@@ -504,14 +503,14 @@ test('the residue scan fails on each marker it exists to catch', () => {
       // content schema had already rejected them — which it cannot do for a
       // file copied verbatim out of `public/`, the very kind this scan exists
       // to read.
-      ['<p>msw&#x2F;secret</p>', 'msw/'],
+      ['<p>&#x2F;home&#x2F;someone&#x2F;private</p>', 'home-directory'],
       // Without the trailing semicolon too. HTML5 treats that as a parse error
       // and decodes the character anyway, so this renders as the marker. The
       // scan required the semicolon until review caught that `decodeEntities`
       // in `src/lib/schema.ts` had always accepted it optional \u2014 the two
       // decoders differed by one character and this was the weaker one.
-      ['<p>msw&#x2F secret</p>', 'msw/'],
-      ['<p>msw\u200d/secret</p>', 'msw/'],
+      ['<p>&#x2F;home&#x2F;someone&#x2F private</p>', 'home-directory'],
+      ['<p>/hom\u200de/someone/private</p>', 'home-directory'],
       ['<a href="data:text/html;base64,PHNjcmlwdD4=">x</a>', 'data:'],
       ['<a href="data:image/svg+xml;base64,PHN2Zz4=">x</a>', 'data:'],
       ['<a href="data:image/png,not-base64">x</a>', 'data:'],
@@ -548,7 +547,11 @@ test('the residue scan fails on each marker it exists to catch', () => {
     // Double encoding must NOT fire: `&amp;#x2F;` renders as the literal text
     // `&#x2F;` in a browser, so treating it as a marker would invent one the
     // reader never sees. This pins the decoder's depth at exactly one pass.
-    writeFileSync(join(scratch, 'index.html'), '<p>msw&amp;#x2F;secret</p>', 'utf8');
+    writeFileSync(
+      join(scratch, 'index.html'),
+      '<p>&#x2F;home&amp;#x2F;someone&#x2F;private</p>',
+      'utf8',
+    );
     assert.deepEqual(
       scanResidue(scratch).findings,
       [],
@@ -559,7 +562,7 @@ test('the residue scan fails on each marker it exists to catch', () => {
     // the property that keeps the scan honest as the build grows: a future step
     // emitting a new format cannot quietly opt out of being read.
     rmSync(join(scratch, 'index.html'));
-    writeFileSync(join(scratch, 'artifact.bin'), 'msw/secret', 'utf8');
+    writeFileSync(join(scratch, 'artifact.bin'), '/home/someone/private', 'utf8');
     const unclassified = scanResidue(scratch).findings;
     assert.ok(
       unclassified.some((finding) => finding.includes('unscanned')),
@@ -764,11 +767,11 @@ test('the math residue exemption is scoped, and covers only math', () => {
   );
 
   // And the rules it drops are only the ones TeX can spell by accident. A
-  // `javascript:` URL or an `msw/` marker inside a math region is a disclosure
+  // `javascript:` URL or a home-directory path inside a math region is a disclosure
   // like any other.
   const members = /MATH_EXEMPT[^[]*\[([^\]]*)\]/.exec(code)?.[1] ?? '';
   assert.match(members, /'absolute local path'/, 'the exemption no longer covers the rule it exists for');
-  for (const forbidden of ['javascript:', 'msw/', 'source map']) {
+  for (const forbidden of ['javascript:', 'home-directory', 'source map']) {
     assert.ok(!members.includes(forbidden), `the math exemption drops ${forbidden}, which TeX cannot spell by accident`);
   }
 

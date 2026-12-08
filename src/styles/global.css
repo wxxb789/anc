@@ -858,9 +858,15 @@ main:focus:not(:focus-visible) {
  * second copy beside those rules would be an unchecked one.
  */
 
-/* ponytail: a wide table still needs a scroll container, and a wrapper element
-   is the Markdown pipeline's to emit. TK-03 owns that; styling it here without
-   the wrapper would mean `display: block`, which strips table semantics. */
+/* A wide table scrolls inside its own box; the Markdown pipeline emits the
+   `div.table-scroll[tabindex="0"]` wrapper, so `display: block` on the table
+   (which would strip its semantics) is never needed. The wrapper is focusable
+   because a scrollable region must be reachable by keyboard (WCAG 2.1.1). */
+.prose .table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 .prose table {
   width: 100%;
   border-collapse: collapse;

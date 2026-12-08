@@ -15,10 +15,10 @@
  * | --- | --- | --- |
  * | JPEG | lossy WebP, quality 80, effort 4 | its bytes are smaller than the JPEG's |
  * | 8-bit PNG | lossless WebP, effort 4 | its bytes are smaller than the PNG's; pixels are not compared here |
- * | 16-bit or other-depth PNG | none | the original bytes are published unchanged |
- * | WebP / AVIF | none | the original bytes are published unchanged |
+ * | 16-bit or other-depth PNG | none | the original bytes are published with metadata removed |
+ * | WebP / AVIF | none | the original container is published with metadata removed |
  * | animated GIF / animated WebP | none | ditto; no first frame is extracted |
- * | static GIF | none | no policy row selects an encoder for it |
+ * | static GIF | none | no policy row selects an encoder for it; metadata is still stripped |
  * | corrupt / over budget | none | the build fails; there is no fallback to the input |
  *
  * The comparison is **candidate emitted bytes vs source bytes**, never an
@@ -58,6 +58,7 @@ import {
   type ImageFormat,
   type MediaProcessingFailureReason,
 } from './media.ts';
+import { stripContainerMetadata } from './media-metadata.ts';
 
 /**
  * The fixed encoder settings for each format.
@@ -310,6 +311,54 @@ async function transcode(
 }
 
 /**
+ * Re-encode a still image whose EXIF orientation is not 1, into its own format.
+ *
+ * Metadata removal deletes the orientation tag, so the pixels have to be
+ * rotated first or a reader sees the photo lying on its side. This is the one
+ * path where a passthrough container is re-encoded; it is deliberately narrow:
+ * only a still JPEG/PNG/WebP, only when the source declared an orientation, and
+ * the output is validated against the displayed size the source advertised.
+ * PNG stays lossless; JPEG and WebP use a high-quality setting rather than the
+ * WebP policy's q80, because the container choice was already made and this
+ * step exists for orientation, not delivery.
+ */
+async function reencodeOriented(
+  bytes: Buffer,
+  format: 'jpeg' | 'png' | 'webp',
+  metadata: Metadata,
+  limits: MediaLimits,
+): Promise<Buffer | undefined> {
+  const expected = displayedDimensions(metadata);
+  const pipeline = sharp(bytes, inputOptions(limits))
+    .autoOrient()
+    .withIccProfile(ENCODER_SETTINGS.colourspace, { attach: false });
+  const encoded = await withDeadline(
+    format === 'jpeg'
+      ? pipeline.jpeg({ quality: 95, chromaSubsampling: '4:4:4' }).toBuffer()
+      : format === 'png'
+        ? // A 16-bit PNG stays 16-bit; sharp's PNG encoder defaults to 8-bit,
+          // which would be a visible reduction on the row whose whole reason
+          // for passthrough is bit depth.
+          (metadata.depth === 'ushort'
+            ? pipeline.toColourspace(metadata.hasAlpha ? 'rgba16' : 'rgb16')
+            : pipeline
+          )
+            .png()
+            .toBuffer()
+        : pipeline.webp({ quality: 95 }).toBuffer(),
+    limits.encodeTimeoutMs,
+  );
+  if (encoded.length === 0) return undefined;
+
+  const produced = await readMetadata(encoded, limits, false);
+  if (produced.format !== format) return undefined;
+  if (produced.orientation !== undefined && produced.orientation !== 1) return undefined;
+  if (produced.pages !== undefined && produced.pages > 1) return undefined;
+  if (produced.width !== expected.width || produced.height !== expected.height) return undefined;
+  return encoded;
+}
+
+/**
  * Prepare the one published representation of an authorized image.
  *
  * @param bytes The exact bytes the walk authorized; never re-read from a path.
@@ -357,29 +406,61 @@ export async function prepareImage(
     }
   }
 
-  const sourceResult = (): PrepareResult => ({
-    ok: true,
-    image: {
-      bytes,
-      format,
-      dimensions: imageDimensions(bytes, format),
-      transcoded: false,
-    },
-  });
+  const pages = metadata.pages ?? 1;
+  const orientation = metadata.orientation;
 
   const passthrough = async (): Promise<PrepareResult> => {
+    // Orientation that exists only in EXIF cannot survive metadata removal. A
+    // still image is re-encoded so its displayed pixels stay what the source
+    // displayed; an animation is refused, because rotating every frame without
+    // changing its timing is not a container rewrite. AVIF is the exception:
+    // its orientation is `irot`/`imir`, which is kept.
+    if (orientation !== undefined && orientation !== 1 && format !== 'avif') {
+      if (pages > 1 || format === 'gif') return { ok: false, reason: 'corrupt' };
+      let reencoded: Buffer | undefined;
+      try {
+        reencoded = await reencodeOriented(bytes, format, metadata, limits);
+      } catch (error) {
+        return { ok: false, reason: classify(error) };
+      }
+      if (reencoded === undefined) return { ok: false, reason: 'encode-failed' };
+      try {
+        await validateDecode(reencoded, await readMetadata(reencoded, limits, false), limits);
+      } catch (error) {
+        return { ok: false, reason: classify(error) };
+      }
+      return {
+        ok: true,
+        image: {
+          bytes: reencoded,
+          format,
+          dimensions: imageDimensions(reencoded, format),
+          transcoded: false,
+        },
+      };
+    }
+
+    const stripped = stripContainerMetadata(bytes, format);
+    if (stripped === undefined) return { ok: false, reason: 'corrupt' };
     try {
-      await validateDecode(bytes, metadata, limits);
+      await validateDecode(stripped.bytes, metadata, limits);
     } catch (error) {
       return { ok: false, reason: classify(error) };
     }
-    return sourceResult();
+    return {
+      ok: true,
+      image: {
+        bytes: stripped.bytes,
+        format,
+        dimensions: imageDimensions(stripped.bytes, format),
+        transcoded: false,
+      },
+    };
   };
 
   // The policy table has no encoding row for these formats, and an animation is
   // preserved rather than flattened.
   if (format === 'gif' || format === 'webp' || format === 'avif') return passthrough();
-  const pages = metadata.pages ?? 1;
   if (pages > 1) return passthrough();
   // APNG is a PNG whose animation sharp does not report as pages. Preserve the
   // source exactly rather than publishing its first frame as a still WebP.
@@ -415,7 +496,7 @@ export async function prepareImage(
   // The only automatic comparison in this pass: emitted candidate bytes against
   // the bytes the source would have published. A larger or equal candidate is
   // discarded, not shipped for the sake of a `.webp` name.
-  if (candidate.length >= bytes.length) return sourceResult();
+  if (candidate.length >= bytes.length) return passthrough();
 
   // 0010's reader owns the pair the artifact publishes, and it reads the emitted
   // bytes.

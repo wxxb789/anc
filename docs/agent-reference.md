@@ -113,7 +113,7 @@ and to no secret or deployment step.
   assets are byte-bound to `public/`; Astro owns only flat hashed JS/CSS;
   Pagefind has an exact runtime allowlist and metadata-bound content-addressed
   index members.
-- **Published images & SVG** (goals 0009–0012):
+- **Published images & SVG** (goals 0009–0014):
   - Every `/_assets/` file is declared by the content artifact, hashes to the
     SHA-256 in its URL, and matches the format its extension names; undeclared
     files in `/_assets/` fail the build.
@@ -129,10 +129,12 @@ and to no secret or deployment step.
     corpus is refused by named reason; a build-host canary and listening socket
     prove no file read or egress; a failed rebuild leaves previous output
     byte-identical.
-  - Transcoded output is metadata-free after orientation is applied;
-    **passthrough originals keep their metadata** (not a scrubber). Encoding is
-    bounded by finite decoded-pixel, source-byte, and deadline limits. Residue
-    and secret scans run over emitted bytes.
+  - Every published raster is metadata-free (goal 0014): transcoded output is
+    stripped by the encoder, and a passthrough container is rewritten to drop
+    EXIF/XMP/IPTC/GPS while keeping its pixels, ICC colour and animation
+    frames. Orientation is applied to pixels first; an oriented animation fails
+    closed. Encoding is bounded by finite decoded-pixel, source-byte, and
+    deadline limits. Residue and secret scans run over emitted bytes.
 - **Secret scanning**: Gitleaks is exact-version pinned (`GITLEAKS_VERSION` in
   `scripts/scan-secrets.ts`), cannot inherit user config or allow comments,
   scans one decode layer plus raw and explicitly inflated gzip, and never
@@ -149,11 +151,12 @@ and to no secret or deployment step.
   and route, checked against an allowlist of both text and attribute *values*
   (`tests/backlink-surfaces.test.ts`). Hover previews are gated in the browser
   suite.
-- **Residue scan**: `dist/` carries no `msw/` marker, absolute local path,
-  unsafe URL scheme, non-image `data:` URL, or source-map reference — in raw,
-  entity-decoded, invisible-character-stripped, or **gzip-inflated** form (a
-  Pagefind fragment joins inline text, so `ms**w/s**ecret` reaches search as
-  `msw/secret`, TK-29 §2).
+- **Residue scan**: `dist/` carries no absolute local path, home-directory path,
+  unsafe URL scheme, non-image `data:` URL, unresolved prose wikilink, or
+  source-map reference — in raw, entity-decoded, invisible-character-stripped,
+  or **gzip-inflated** form. The rule set is general: no author-specific folder
+  prefix ships (Goal 0014 removed the legacy `msw/` marker, which made a
+  stranger's Mock Service Worker prose fail an unoverridable build).
 - **Wikilink degradation**: an unresolved `[[wikilink]]` in `dist/` outside
   `<code>` or `<pre>` fails the build as a producer self-check (not a privacy
   rule; no artifact-level ban because notes documenting Obsidian syntax are
@@ -192,7 +195,11 @@ and to no secret or deployment step.
   (build-only static SVG validated with `saxes` + `css-tree`, rasterized to 2x
   lossless WebP with half-raster CSS layout size, one-sided `width`/`height`
   derived from `viewBox`, finite `<use>` budget, fontconfig code-point coverage
-  check, XML never published).
+  check, XML never published), [goal 0013](goals/archive/0013-optional-managed-image-hosting.md)
+  (opt-in `--media r2` upload with public read-back), and
+  [goal 0014](goals/archive/0014-stranger-clean-publication-surface.md)
+  (container-level EXIF/GPS/XMP/IPTC removal on every published raster,
+  including passthrough bytes).
 - **Hosting & releases**: GitHub Pages *project* sites at `/<repo>/` remain
   unsupported (domain-root contract). Deployment and post-deploy smoke tests are
   external actions; npm publication runs in `.github/workflows/release-npm.yml`

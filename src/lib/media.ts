@@ -11,10 +11,10 @@
  *
  * ## What is deliberately *not* here
  *
- * - **No author-facing resize, crop, or metadata scrub.** The encoder may
- *   remove metadata only on a transcode, where orientation is applied first.
- *   Passthrough originals keep their EXIF and GPS tags. Do not describe
- *   passthrough as scrubbing metadata; it is not.
+ * - **No author-facing resize, crop, or metadata option.** The encoder removes
+ *   metadata on a transcode, and `media-metadata.ts` removes it from a
+ *   passthrough container; neither is a knob. Orientation is applied to pixels
+ *   first, so stripping cannot change which way a photograph is displayed.
  * - **SVG is a source, never an output.** Goal 0012 accepts a static,
  *   self-contained SVG as build-only input: `svg-policy.ts` decides whether it is
  *   in the subset and `svg-render.ts` turns it into lossless WebP. The XML never

@@ -237,7 +237,8 @@ private, static HTML delivers pages, and Pagefind owns full-text search.
 - Base interactive surfaces are a few KB gzip of vanilla script. A page containing math
   lazy-loads the accepted client renderer; diagrams are rendered to SVG at build time
   and ship as markup.
-- No D1, R2, Functions, analytics, comments, or build-time data service. A runtime
+- No D1, Functions, analytics, comments, or build-time data service. Images can opt into
+  R2 only as an explicit `--media r2` release action; the default is same-origin. A runtime
   application server is not required.
 
 ## Working on the tool
@@ -268,7 +269,7 @@ notes, both exclusion mechanisms, links and backlinks, rich Markdown, math, and 
 
 The GitHub Action at the repository root runs a release build on a supported Linux
 runner, installs the checksum-pinned secret scanner, and writes a static `dist/`. Pin it
-to `@v0.0.3` for one exact release, `@v0` to follow the latest 0.x, or a full commit SHA
+to `@v0.0.5` for one exact release, `@v0` to follow the latest 0.x, or a full commit SHA
 for the strongest pin. Any static host serves that directory, at the root of a domain:
 a site under a path such as `https://<user>.github.io/<repo>/` is not supported.
 `dist/_headers` carries a Content-Security-Policy and three other security headers in

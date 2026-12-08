@@ -500,7 +500,7 @@ test('no page this repository authors describes how the private source is organi
     [/\bdirector(?:y|ies)\b/i, 'a directory layout'],
     [/frontmatter/i, 'frontmatter fields'],
     [/publication manifest|allowlist file/i, 'the manifest mechanics'],
-    [/msw\//i, 'a private path marker'],
+    [/javascript:/i, 'a javascript: URL'],
     [/(?<![A-Za-z])[A-Za-z]:[\\/]/, 'an absolute local path'],
     [/\.(?:md|canvas)\b/i, 'a source filename'],
   ];

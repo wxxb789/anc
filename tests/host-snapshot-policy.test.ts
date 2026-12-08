@@ -6,8 +6,8 @@
  * `tests/deployment.test.ts` reads it as a document. That proves what the file
  * says, not what a response does. This file serves a real build through the
  * same per-path policy and asserts the exchanges a reader's browser actually
- * performs: HTML and stable-named assets revalidate with a validator, only the
- * content-hashed `/_astro/*` output is immutable, the digest-named snapshot
+ * performs: HTML and stable-named assets revalidate with a validator, only
+ * content-addressed URLs are immutable, the digest-named snapshot deliberately
  * revalidates like the rest, and the runtime's three asset classes carry the
  * MIME types the host documents for them.
  *
@@ -55,8 +55,9 @@ const CORPUS: Record<string, string> = {
 const REVALIDATION = 'public, max-age=0, must-revalidate';
 
 /**
- * The one immutable cache rule, granted by `/_astro/*` to content-hashed
- * output. A changed file there is a changed URL, so a cached copy can never be
+ * The immutable cache value, granted only to content-addressed URLs — Astro's
+ * `/_astro/*` output, `/_assets/<sha256>-<name>` images, and the hashed WASM
+ * binary. A changed file there is a changed URL, so a cached copy can never be
  * stale — the only condition under which `immutable` is safe.
  */
 const IMMUTABLE = 'public, max-age=31536000, immutable';
@@ -172,6 +173,22 @@ test('the hashed Worker chunk is cached immutably', async () => {
     `${path}: the content-hashed Worker chunk did not receive the immutable rule public/_headers grants /_astro/*`,
   );
   await response.body?.cancel();
+});
+
+test('the hashed WASM binary is immutable, and its stable-named neighbours revalidate', async () => {
+  // The binary's URL contains the SHA-256 of its bytes, so it joins the
+  // content-addressed rule. `sqlite3-worker1.mjs` and
+  // `sqlite3-opfs-async-proxy.js` keep package-provided names and change with
+  // the pinned package, so they must fall through to revalidation.
+  const wasmNames = readdirSync(join(site.dist, 'wasm')).filter((name) => /^sqlite3\.[0-9a-f]{64}\.wasm$/.test(name));
+  assert.ok(wasmNames.length > 0, `no hashed .wasm under ${join(site.dist, 'wasm')}`);
+  const hashed = await get(`/wasm/${wasmNames[0]!}`);
+  assert.equal(hashed.headers.get('cache-control'), IMMUTABLE, `${wasmNames[0]} did not receive the immutable rule`);
+  await hashed.body?.cancel();
+
+  for (const stable of ['sqlite3-worker1.mjs', 'sqlite3-opfs-async-proxy.js']) {
+    await assertRevalidating(`/wasm/${stable}`);
+  }
 });
 
 test('the digest-named snapshot revalidates and is never immutable', async () => {

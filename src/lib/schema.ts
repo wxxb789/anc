@@ -331,9 +331,13 @@ type Rule = readonly [RegExp, string];
  * keeps a narrowed form of the old rule, because there a stray `[[` outside a
  * code region means the degradation itself failed — a producer defect rather
  * than a user's.
+ *
+ * **`msw/` used to be here and is not.** One corpus's private directory prefix
+ * is another author's ordinary Mock Service Worker import, so the rule made a
+ * stranger's prose or fenced code fail a build with no override. The general
+ * rules below stay; the scanner carries the same set over the built bytes.
  */
 const STRUCTURAL_MARKERS: readonly Rule[] = [
-  [/msw\//i, 'private "msw/" path marker'],
   [/(?<![A-Za-z])[A-Za-z]:[\\/]/, 'absolute local path'],
 ];
 
@@ -463,8 +467,8 @@ function checkPrivacy(entry: Record<string, unknown>, label: string, issues: str
   // prose such as "Option A:\n- foo" look like the drive path "A:\".
   for (const value of strings(entry)) {
     const decoded = decodeEntities(value);
-    // Structural markers get the invisible characters removed, so `msw<ZWJ>/x`
-    // cannot hide a private path that a browser would still render as `msw/x`.
+    // Structural markers get the invisible characters removed, so
+    // `java<ZWJ>script:` cannot hide a scheme a browser would still resolve.
     // They do NOT get line breaks removed: joining lines would turn prose such
     // as "Option A:" above "/usr/bin" into an apparent drive path.
     const visible = decoded.replace(INVISIBLE, '');

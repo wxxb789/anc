@@ -1353,15 +1353,9 @@ export function loadConfig(directory?: string): LoadedConfig {
  * stream — so a zero-match failure names this file rather than falling back to
  * the anonymous literal.
  *
- * **Nothing in the shipped binary calls this yet, and a reader must not assume
- * otherwise.** `bin/anc.mjs` calls `discover(contentDirectory)`
- * with no options, so measured end to end today, a repository whose
- * `publish.config.yaml` excludes `drafts/**` builds and **publishes the drafts**
- * — the only file dropped is the config itself, as `not-markdown`. The same run
- * ignores the configured `title`. That is TK-32's wiring, one line at each call
- * site, and it is stated here rather than left implied because the gate in
- * `tests/config.test.ts` calls `discover` directly and reads as end-to-end
- * evidence when it is not.
+ * `bin/anc.mjs` calls this at the producer boundary, so a repository whose
+ * `publish.config.yaml` excludes `drafts/**` withholds those notes in the
+ * packaged build, and the configured `title` and `language` reach the site.
  */
 export function exclusionOptions(config: LoadedConfig): ExclusionOptions {
   return {
@@ -1380,11 +1374,10 @@ export function exclusionOptions(config: LoadedConfig): ExclusionOptions {
  * reachable from `process.cwd()`. `CONTENT_ARTIFACT` already crosses that
  * boundary the same way and for the same reason.
  *
- * **Nothing sets it yet, and that is deliberate rather than unfinished.**
- * Setting it is one line in the CLI, which TK-32 owns along with the rest of the
- * end-to-end wiring; this ticket owns the loader and the config's arrival in
- * `astro.config.mjs`. Until then a packaged build falls back to the shipped
- * default origin, which is the placeholder `astro.config.mjs` documents as safe.
+ * `bin/anc.mjs` sets it before Astro starts, and `astro.config.mjs` reads it
+ * through {@link configForBuild}. A packaged build with no configuration file
+ * therefore falls back to the shipped neutral defaults, not to a path that
+ * happens to be the package's own root.
  */
 export const CONFIG_DIRECTORY_VARIABLE = 'PUBLISH_CONFIG_DIR';
 

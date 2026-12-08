@@ -286,52 +286,17 @@ async function visit(page: Page, route: string): Promise<void> {
 }
 
 /**
- * Routes known to overflow, with the ticket that owns the fix.
- *
- * A wide Markdown table has no scroll container: one needs a wrapper element,
- * which is the Markdown pipeline's to emit, and styling `.prose table` with
- * `display: block` instead would strip the table's semantics. TK-02 recorded
- * that deferral as a `ponytail:` note in `src/styles/global.css`. This gate
- * found it the first time a corpus with wide tables was rendered — the
- * published one-note corpus has none, so `pnpm test` never sees it and only
- * `pnpm run build:fixture` does.
- *
- * Each entry names the element whose subtree may overflow, not just the route,
- * so an unrelated defect on the same page still fails: a wide `<table>` reports
- * its own `<thead>`, `<tr>`, and `<td>` as overflowing too, and all of those are
- * the one deferred defect, while a `<pre>` or a `<div>` on the same page is not.
- * The list is checked in both directions: an unlisted overflow fails, and a
- * listed route that has *stopped* overflowing also fails, so an exemption cannot
- * outlive the defect it records.
- *
- * `.prose table` rather than `table`: since TK-17 every note page carries a
- * second table — the graph's equivalent representation — and a bare type
- * selector would exempt that one too, on the two routes that carry both. The
- * exemption records one deferred defect in the article body, so it names the
- * article body.
+ * No route is exempt. Wide Markdown tables used to be the two recorded
+ * exceptions; the pipeline now wraps them in `div.table-scroll[tabindex="0"]`,
+ * so the defect is gone and an exemption for it would only hide a regression.
  */
-const KNOWN_OVERFLOW: Readonly<Record<string, string>> = {
-  '/notes/content-contract/': '.prose table',
-  '/notes/table-heavy-comparison/': '.prose table',
-};
 
 /** One element that extends past the viewport, as a reader would meet it. */
 interface Overflow {
   scrollWidth: number;
   innerWidth: number;
-  /** Overflowing elements that are neither exempt nor clipped — what the gate judges. */
+  /** Overflowing elements no scroll container clips — what the gate judges. */
   culprits: string[];
-  /**
-   * How many overflowing elements the **exemption** accounted for.
-   *
-   * Clipped elements are counted separately and deliberately: this number is
-   * what the stale-exemption check reads to decide whether a recorded defect is
-   * still present, so folding a correctly-clipping scroll container into it
-   * would report every graph-bearing route as still overflowing and silently
-   * disarm that check. Both exempt routes draw a graph, so that was not
-   * hypothetical.
-   */
-  exemptCount: number;
   /** Overflowing elements a scrolling ancestor clips — a feature, not a defect. */
   clippedCount: number;
 }
@@ -339,15 +304,14 @@ interface Overflow {
 /**
  * Measure horizontal overflow on the page as currently laid out.
  *
- * `exempt` is a selector whose subtree carries a deferred, recorded defect. Its
- * elements are partitioned out *before* the list is truncated for the failure
- * message — truncating first would let a wide table's own rows fill the list and
- * hide a genuine defect further down the document, which is the exact shape of
- * bug this whole ticket exists to stop.
+ * Elements inside a scroll container are partitioned out *before* the list is
+ * truncated for the failure message — truncating first would let a wide table's
+ * own rows fill the list and hide a genuine defect further down the document,
+ * which is the exact shape of bug this whole ticket exists to stop.
  */
-function measureOverflow(page: Page, limit: number, exempt: string | undefined): Promise<Overflow | undefined> {
+function measureOverflow(page: Page, limit: number): Promise<Overflow | undefined> {
   return page.evaluate(
-    ({ edge, exemptSelector }) => {
+    ({ edge }) => {
       const root = document.documentElement;
       if (root.scrollWidth <= window.innerWidth) return undefined;
 
@@ -377,18 +341,9 @@ function measureOverflow(page: Page, limit: number, exempt: string | undefined):
         }
         return false;
       };
-      const isExempt = (element: HTMLElement) =>
-        exemptSelector !== undefined &&
-        (element.matches(exemptSelector) || element.closest(exemptSelector) !== null);
-
-      // Three disjoint groups, counted separately: what the exemption covers,
-      // what a scroll container clips, and what is left — which is the only
-      // group that is a defect. Merging the first two is what would let a
-      // graph-bearing route report its recorded table defect as still present
-      // after the table was fixed.
-      const clipped = overflowing.filter((element) => !isExempt(element) && isClipped(element));
+      const clipped = overflowing.filter(isClipped);
       const culprits = overflowing
-        .filter((element) => !isExempt(element) && !isClipped(element))
+        .filter((element) => !isClipped(element))
         .map((element) => {
           const right = Math.round(element.getBoundingClientRect().right);
           const name = element.id !== '' ? `#${element.id}` : `.${element.className || '(no class)'}`;
@@ -399,11 +354,10 @@ function measureOverflow(page: Page, limit: number, exempt: string | undefined):
         scrollWidth: root.scrollWidth,
         innerWidth: window.innerWidth,
         culprits: culprits.slice(0, 5),
-        exemptCount: overflowing.length - culprits.length - clipped.length,
         clippedCount: clipped.length,
       };
     },
-    { edge: limit, exemptSelector: exempt },
+    { edge: limit },
   );
 }
 
@@ -428,19 +382,10 @@ test('no built page overflows horizontally at 320 px', async (context) => {
   const page = await browserContext.newPage();
 
   try {
-    const stillOverflowing = new Set<string>();
-
     for (const route of routes) {
       await visit(page, route);
-      const exempt = KNOWN_OVERFLOW[route];
-      const overflow = await measureOverflow(page, NARROWEST_PX, exempt);
+      const overflow = await measureOverflow(page, NARROWEST_PX);
       if (overflow === undefined) continue;
-
-      // An exemption covers one element's subtree on one route. Anything
-      // overflowing outside it is still a failure, so a new defect on an
-      // exempt page cannot hide behind the recorded one.
-      if (overflow.exemptCount > 0) stillOverflowing.add(route);
-      if (overflow.culprits.length === 0 && overflow.exemptCount > 0) continue;
 
       assert.fail(
         `${route}: lays out ${overflow.scrollWidth}px wide in a ${overflow.innerWidth}px viewport — ` +
@@ -458,20 +403,63 @@ test('no built page overflows horizontally at 320 px', async (context) => {
             : ''),
       );
     }
-
-    // The other direction: an exemption for a defect that has since been fixed
-    // would quietly disarm this gate for that route.
-    for (const [route, element] of Object.entries(KNOWN_OVERFLOW)) {
-      if (!routes.includes(route) || stillOverflowing.has(route)) continue;
-      assert.fail(
-        `${route} no longer overflows at ${NARROWEST_PX}px — delete its KNOWN_OVERFLOW entry ` +
-          `(<${element}>, awaiting a scroll wrapper) so the gate protects it again`,
-      );
-    }
   } finally {
     await browserContext.close();
   }
 }, 120_000);
+
+/**
+ * A wide authored table is contained and keyboard-scrollable.
+ *
+ * The page-level overflow gate above proves the document stays 320 px wide; it
+ * cannot distinguish "the table scrolls in a wrapper" from "the table was
+ * clipped or restyled into a block". This asserts the actual mechanism the
+ * pipeline emits — `div.table-scroll[tabindex="0"] > table` — that the container
+ * really scrolls, and that it can receive focus, which is WCAG 2.1.1 for a
+ * scrollable region.
+ */
+test('a wide Markdown table scrolls inside a focusable container at 320 px', async (context) => {
+  // The published one-note corpus has no wide table; `build:fixture` is the
+  // gate that runs this against the 32-note corpus that does. Skipping here is
+  // not evidence of the property — the fixture run is.
+  if (!routes.includes('/notes/table-heavy-comparison/')) {
+    return context.skip('the published corpus has no wide-table route; run `pnpm run build:fixture`');
+  }
+  const browser = requireBrowser(context);
+  const browserContext = await browser.newContext({
+    viewport: { width: NARROWEST_PX, height: VIEWPORT_HEIGHT_PX },
+  });
+  const page = await browserContext.newPage();
+  try {
+    await visit(page, '/notes/table-heavy-comparison/');
+    const measured = await page.evaluate(() => {
+      const wrappers = [...document.querySelectorAll<HTMLElement>('.prose div.table-scroll')];
+      const wide = wrappers.filter((wrapper) => wrapper.scrollWidth > wrapper.clientWidth + 1);
+      const first = wrappers[0];
+      first?.focus();
+      return {
+        wrappers: wrappers.length,
+        withTable: wrappers.filter((wrapper) => wrapper.querySelector(':scope > table') !== null).length,
+        focusable: wrappers.filter((wrapper) => wrapper.tabIndex === 0).length,
+        wide: wide.length,
+        focused: document.activeElement === first,
+        pageWidth: document.documentElement.scrollWidth,
+        viewport: window.innerWidth,
+      };
+    });
+    assert.ok(measured.wrappers > 0, 'no table scroll container was rendered');
+    assert.equal(measured.withTable, measured.wrappers, 'a wrapper does not contain its table as a direct child');
+    assert.equal(measured.focusable, measured.wrappers, 'a table scroll container is not keyboard-focusable');
+    assert.ok(measured.wide > 0, 'the wide-table route has no container that actually scrolls at 320 px');
+    assert.ok(measured.focused, 'focusing a table scroll container did not make it the active element');
+    assert.ok(
+      measured.pageWidth <= measured.viewport,
+      `the page is ${measured.pageWidth}px wide in a ${measured.viewport}px viewport`,
+    );
+  } finally {
+    await browserContext.close();
+  }
+}, 60_000);
 
 /** Every `[data-js-only]` control on the page, with the display the cascade gives it. */
 function jsOnlyControls(page: Page): Promise<{ name: string; display: string }[]> {

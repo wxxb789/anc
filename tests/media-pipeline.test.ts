@@ -457,7 +457,13 @@ test('spaces and Unicode in a path publish through both legal destination spelli
   });
 });
 
-test('a filename carrying a URL-reserved character resolves from its encoded destination', async () => {
+test('a filename carrying a URL-reserved character resolves from its encoded destination', async (context) => {
+  // Windows forbids `?` in a filename, so the fixture cannot exist there. The
+  // gate still runs on Linux, where the published URLs and CI live; skipping
+  // the whole row on this host is the filesystem's limit, not a weakened check.
+  if (process.platform === 'win32') {
+    return context.skip('Windows cannot create a file named `query?one.jpg`');
+  }
   await scratch('media-reserved-', async (directories) => {
     // One name per character that means something else inside a URL. The file
     // literally named `chart%23one.avif` is the double-decode control: only a

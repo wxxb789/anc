@@ -1119,11 +1119,26 @@ function taskListPlugin(): HastPluginDefinition {
  * alignment the author asked for. A data attribute survives both.
  */
 function tablePlugin(): HastPluginDefinition {
+  // A replacement's children are visited again. The wrapper's only child is the
+  // table it was built around, so without this guard the first wrap would wrap
+  // itself again forever; one node object, one wrapper.
+  const wrapped = new WeakSet<object>();
   return {
     name: 'anc-tables',
     element: {
-      filter: ['th', 'td'],
+      filter: ['table', 'th', 'td'],
       visit(node, ctx) {
+        if (node.tagName === 'table') {
+          if (wrapped.has(node)) return;
+          wrapped.add(node);
+          ctx.replaceNode(node, {
+            type: 'element',
+            tagName: 'div',
+            properties: { className: ['table-scroll'], tabindex: '0' },
+            children: [node],
+          });
+          return;
+        }
         const style = node.properties?.['style'];
         if (typeof style !== 'string') return;
         const align = /text-align:\s*(left|center|right)/i.exec(style);
@@ -1349,7 +1364,7 @@ const POLICY: sanitizeHtml.IOptions = {
     // into, and it is the one `div` the `div` transform below gives a pinned
     // `tabindex` — the same arrangement `pre` gets.
     figure: ['code-block', 'diagram', 'image-figure'],
-    div: ['diagram-canvas'],
+    div: ['diagram-canvas', 'table-scroll'],
     pre: [],
     strong: ['callout-title'],
   },
@@ -1702,7 +1717,9 @@ function sanitize(
       // place in the document's tab order.
       div: (tagName, attribs) => {
         const { tabindex: _dropped, ...rest } = attribs;
-        const isScrollable = (attribs['class'] ?? '').split(/\s+/).includes('diagram-canvas');
+        const isScrollable = (attribs['class'] ?? '')
+          .split(/\s+/)
+          .some((name) => name === 'diagram-canvas' || name === 'table-scroll');
         return { tagName, attribs: isScrollable ? { ...rest, tabindex: '0' } : rest };
       },
     },

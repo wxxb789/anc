@@ -123,9 +123,10 @@ exclude:
   - "clients/**"
 ```
 
-Four keys — `title`, `origin`, `exclude`, and `language` (see
-[Filenames and URLs](#filenames-and-urls)) — and every one is optional. With no file at all
-you get `title: Notes`, no exclusions, English, and a preview origin — the build succeeds and
+Five keys — `title`, `origin`, `exclude`, `language` (see
+[Filenames and URLs](#filenames-and-urls)), and the optional `media:` table described
+under managed hosting — and every one is optional. With no file at all you get
+`title: Notes`, no exclusions, English, and a preview origin — the build succeeds and
 the site is complete.
 
 **A pattern that matches nothing fails the build.** This is the guard the whole design rests
@@ -287,12 +288,15 @@ per-image configuration is involved. The digest, the filename extension, and the
 reader receives all agree, so a PNG that became WebP is served as `image/webp`. The same
 picture referenced from five notes is one file, and an unchanged picture keeps its URL.
 
-**Metadata.** A transcoded image carries no EXIF, XMP, IPTC, or ICC profile from its source:
-orientation is applied to the pixels first and then the metadata is removed. **A passthrough
-original is not scrubbed.** A JPEG kept because its WebP candidate was larger, a 16-bit PNG,
-and every unchanged WebP, AVIF, GIF, or APNG keeps its EXIF/GPS block exactly as the file had
-it. If you need unconditional metadata removal, do it before committing the image; ANC does
-not promise it for passthrough bytes.
+**Metadata.** No published image carries your camera's EXIF, GPS, XMP, or IPTC data,
+whichever container it ends up in. A transcode applies orientation to the pixels and
+then writes a metadata-free file; a passthrough JPEG, PNG, WebP, AVIF, or GIF is
+rewritten at the container level to drop those blocks while keeping its pixels and
+animation frames. EXIF orientation is display information rather than camera data, so
+a rotated still is re-encoded in its own container to stay upright, and an animated
+container that declares a rotation fails the build rather than publishing sideways.
+ICC colour profiles are kept because they are colour fidelity. The strip is not an
+author-facing option: there is nothing to enable and nothing to leave on.
 
 **Platforms.** The encoder and SVG rasterizer are the pinned `sharp` package, installed as an
 ordinary npm dependency with its prebuilt platform binary; there is no system command,
@@ -319,12 +323,12 @@ image becomes a figure.
 For PNG, JPEG, GIF, WebP and AVIF the build reads the picture's own pixel dimensions from
 the **emitted** file and writes `width`/`height`, so the browser reserves the right space
 before the bytes arrive and a portrait, a wide screenshot or transparent artwork stays
-inside the article at any width. A transcode applies EXIF orientation to the pixels, so a
-rotated photograph publishes upright at its displayed size. An unchanged image whose EXIF
-orientation is not 1, or whose AVIF carries an `irot`/`imir` transform, is published as-is
-and gets no dimension attributes rather than a pair that would reserve the wrong box. A
-truncated or structurally incomplete file fails the build before decoding; that is distinct
-from an unreadable dimension header, which only omits the attributes.
+inside the article at any width. A rotated photograph publishes upright at its displayed
+size, because orientation is applied before the metadata-free copy is written. An AVIF
+whose `irot`/`imir` transform this reader does not apply gets no dimension attributes
+rather than a pair that would reserve the wrong box. A truncated or structurally
+incomplete file fails the build before decoding; that is distinct from an unreadable
+dimension header, which only omits the attributes.
 The first image in an article loads eagerly, later images load lazily, and all use
 asynchronous decoding. This is ordinary static HTML: nothing here needs JavaScript, an
 image CDN, or a configuration key.
@@ -493,7 +497,10 @@ the first path in sorted order wins and the private report records the dropped p
 **A site-wide default language** goes in `publish.config.yaml` as `language: zh-CN` (any BCP 47
 tag). Every note without its own `language:` takes it, and so do the navigation pages. It also
 picks the search index: Pagefind indexes a page under its `<html lang>`, and a Chinese note in
-an English-indexed page is searchable only by whole sentences. Unset, the default is English.
+an English-indexed page is searchable only by whole sentences. The shipped `/about/` and
+`/privacy/` pages follow the same setting: `zh-CN` serves Simplified Chinese prose with
+`<html lang="zh-CN">`, and every other tag keeps the English text. Unset, the default is
+English.
 
 Tracked notes take `created` and `updated` from the first and last commits that touch their
 current paths. Creation requires full history — the Action example below uses `fetch-depth: 0`;

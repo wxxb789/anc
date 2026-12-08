@@ -263,7 +263,7 @@ test('a JPEG photograph becomes a smaller lossy WebP, with no source metadata', 
   assert.ok(measured > 32, `q80 WebP lost too much: PSNR ${measured.toFixed(2)} dB`);
 });
 
-test('a JPEG whose WebP candidate is larger keeps the JPEG, metadata and all', async () => {
+test('a JPEG whose WebP candidate is larger keeps the JPEG container, stripped of metadata', async () => {
   const source = await alreadyCompressedJpeg();
   const image = accepted(await prepareImage(source, 'jpeg'));
 
@@ -287,7 +287,7 @@ test('a PNG screenshot becomes lossless WebP, pixel-identical including alpha', 
   }
 });
 
-test('a PNG whose lossless candidate is larger keeps the PNG', async () => {
+test('a PNG whose lossless candidate is larger keeps the PNG container, stripped of metadata', async () => {
   const source = await alreadyOptimizedPng();
   const image = accepted(await prepareImage(source, 'png'));
 
@@ -297,7 +297,7 @@ test('a PNG whose lossless candidate is larger keeps the PNG', async () => {
   assert.deepEqual(image.dimensions, { width: 8, height: 8 });
 });
 
-test('existing WebP and AVIF publish unchanged, EXIF included', async () => {
+test('existing WebP and AVIF keep their container and bitstream; metadata is removed', async () => {
   for (const [bytes, format] of [
     [WEBP_LOSSY, 'webp'],
     [WEBP_LOSSLESS, 'webp'],
@@ -310,11 +310,19 @@ test('existing WebP and AVIF publish unchanged, EXIF included', async () => {
     assert.ok(image.bytes.equals(Buffer.from(bytes)), `${format} was not byte-identical`);
   }
 
-  // The passthrough privacy story, stated as a control: an unchanged WebP is
-  // unchanged, so its EXIF orientation is still there.
+  // Metadata is the exception to "unchanged": an oriented WebP is rewritten
+  // into the same container with its EXIF removed and its displayed pixels
+  // preserved. The fixture is 8×6 coded with Orientation 6, so the published
+  // header must describe the 6×8 image a reader actually saw.
   const oriented = accepted(await prepareImage(Buffer.from(ORIENTED_WEBP), 'webp'));
   const metadata = await sharp(oriented.bytes).metadata();
-  assert.equal(metadata.orientation, 6, 'a passthrough WebP lost its EXIF orientation');
+  assert.equal(metadata.exif, undefined, 'a passthrough WebP kept its EXIF block');
+  assert.equal(metadata.orientation, undefined, 'a passthrough WebP kept its orientation tag');
+  assert.deepEqual(oriented.dimensions, { width: 6, height: 8 }, 'the published WebP is not upright');
+  const original = await displayedRgba(Buffer.from(ORIENTED_WEBP));
+  const published = await displayedRgba(oriented.bytes);
+  assert.equal(original.length, published.length);
+  assert.ok(psnr(original, published) > 32, 'the rotated passthrough WebP does not match the displayed source');
 });
 
 test('animated GIF and WebP are published unchanged, frames and timing intact', async () => {

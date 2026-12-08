@@ -170,7 +170,7 @@ exclude:
 - 内容由 `scripts/markdown-to-artifact.ts` 与 `scripts/resolve-links.ts` 生成，渲染前先经 `src/lib/schema.ts` 校验。
 - 唯一的公开关系与预览索引是 `data/site.<sha256>.sqlite`，包含 `nodes`、`edges`、`aliases`、`tags`、`node_tags` 五张表。它不含页面正文，也不含 SQLite FTS；浏览器以只读 Worker 懒加载它，用于悬停预览、标签浏览与图谱探索。
 - 基础交互脚本只有几 KB gzip。含数学公式的页面会懒加载已采用的客户端渲染器；图表在构建时渲染为 SVG，并作为标记随页面交付。
-- 没有 D1、R2、Functions、分析、评论或构建时数据服务，也不需要运行时应用服务器。
+- 没有 D1、Functions、分析、评论或构建时数据服务，也不需要运行时应用服务器。图片只能在显式的 `--media r2` release 操作中选择发布到 R2；默认仍是同源。
 
 ## 参与开发
 
@@ -191,7 +191,7 @@ pnpm run smoke:tarball   # 在外部仓库中安装该 tarball 并读取结果
 
 ## 接入与托管
 
-仓库根目录的 GitHub Action 会在受支持的 Linux runner 上执行 release 构建，安装校验和固定的密钥扫描器，并写出静态 `dist/`。可以固定到 `@v0.0.3`（某个确切版本）、`@v0`（跟随最新 0.x）或完整 commit SHA（最强的固定方式）。任何静态主机都能托管该目录，但必须部署在域名根路径下：不支持 `https://<user>.github.io/<repo>/` 这类带路径的站点。`dist/_headers` 以 Cloudflare Pages 的格式提供 Content-Security-Policy 与另外三个安全响应头；忽略该文件的主机仍会通过每个页面的 `<meta>` 标签获得该策略（`frame-ancestors` 除外），其余响应头则需要自行配置。
+仓库根目录的 GitHub Action 会在受支持的 Linux runner 上执行 release 构建，安装校验和固定的密钥扫描器，并写出静态 `dist/`。可以固定到 `@v0.0.5`（某个确切版本）、`@v0`（跟随最新 0.x）或完整 commit SHA（最强的固定方式）。任何静态主机都能托管该目录，但必须部署在域名根路径下：不支持 `https://<user>.github.io/<repo>/` 这类带路径的站点。`dist/_headers` 以 Cloudflare Pages 的格式提供 Content-Security-Policy 与另外三个安全响应头；忽略该文件的主机仍会通过每个页面的 `<meta>` 标签获得该策略（`frame-ancestors` 除外），其余响应头则需要自行配置。
 
 发布是显式的外部副作用。构建不会部署，本仓库也无法部署。[`docs/adoption.md`](docs/adoption.md) 同时给出了 Action 用法与手工搭建的 GitHub Pages 示例，二者都不需要任何密钥。
 
