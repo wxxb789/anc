@@ -170,7 +170,7 @@ text: the title of the math note is indexed, while `sum`, `mathbb`, `leak`, and
   findings), residue scan (30 files, 0 findings) and published-build restore
   passed.
 - `pnpm run smoke:tarball`: the packed tarball (`wxxb789-anc-0.0.5.tgz`,
-  521,867 B, sha256 `c112a4182db63af3cc8d7835b70142b2e85e7494a5a7f7b21cdce524e036bc1f`)
+  522,116 B, sha256 `72fcbb4840204ee860679e877d295faf573f529fde4b03bd9f50c3d66e25dac1`)
   installed into a foreign repository and its release build published 2 notes,
   withheld 2, and emitted 8 images.
 - Independent reviews: Gemini 4 Neon (`neon-reviewer`) and GPT-6.2 Sol xhigh
