@@ -73,7 +73,8 @@ None. Independent of `0014`, `0015`, and `0017`.
 
 ## Completion record
 
-Implementation: branch `wxxb789/anc-0016` off `main` at `47dc8ef`; PR pending.
+Implementation: branch `wxxb789/anc-0016` off `main` at `47dc8ef`; PR
+[#76](https://github.com/wxxb789/anc/pull/76).
 
 ### What changed
 
