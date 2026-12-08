@@ -44,6 +44,36 @@ function slugOf(db: SnapshotDb, slug: string): number | undefined {
   return row === undefined ? undefined : Number(row['id']);
 }
 
+/**
+ * The numeric boundary of an exclusive string cursor, or `undefined` past the
+ * end. `nodes.id` follows `slug` in BINARY order, so `id >= boundary` selects
+ * exactly the rows with `slug > cursor`.
+ */
+function boundaryOf(db: SnapshotDb, cursor: string): number | undefined {
+  const row = db.select(SNAPSHOT_QUERIES.nodeIdAfterSlug, [cursor])[0];
+  return row === undefined ? undefined : Number(row['id']);
+}
+
+/**
+ * The rows of one cursor page, or `undefined` when the cursor is past the end.
+ *
+ * Both paginated operations bind `subjectId`, then the optional boundary, then
+ * the lookahead limit, so the branch lives here rather than once per operation.
+ */
+function pageRows(
+  db: SnapshotDb,
+  first: string,
+  after: string,
+  subjectId: number,
+  cursor: string | null | undefined,
+  size: number,
+): Record<string, unknown>[] | undefined {
+  if (cursor === undefined || cursor === null) return db.select(first, [subjectId, size + 1]);
+  const boundary = boundaryOf(db, cursor);
+  if (boundary === undefined) return undefined;
+  return db.select(after, [subjectId, boundary, size + 1]);
+}
+
 /** Preview one published note, or `null` for an unknown or withheld slug. */
 export function preview(db: SnapshotDb, slug: string): NotePreview | null {
   const node = db.select(SNAPSHOT_QUERIES.previewNode, [slug])[0];
@@ -73,10 +103,8 @@ export function edgePage(
   const size = normalizePageSize(pageSize);
   const first = direction === 'outgoing' ? SNAPSHOT_QUERIES.outgoingFirst : SNAPSHOT_QUERIES.backlinksFirst;
   const after = direction === 'outgoing' ? SNAPSHOT_QUERIES.outgoingAfter : SNAPSHOT_QUERIES.backlinksAfter;
-  const rows =
-    cursor === undefined || cursor === null
-      ? db.select(first, [id, size + 1])
-      : db.select(after, [id, cursor, size + 1]);
+  const rows = pageRows(db, first, after, id, cursor, size);
+  if (rows === undefined) return { known: true, page: { notes: [], nextCursor: null } };
   const { items, nextCursor } = pageOf(rows.map(summary), size);
   return { known: true, page: { notes: items, nextCursor } };
 }
@@ -90,19 +118,14 @@ export function tagPage(
 ): TagPage {
   const tag = db.select(SNAPSHOT_QUERIES.tagByKey, [tagKey])[0];
   if (tag === undefined) return { known: false };
+  const tagId = Number(tag['id']);
   const size = normalizePageSize(pageSize);
-  const rows =
-    cursor === undefined || cursor === null
-      ? db.select(SNAPSHOT_QUERIES.byTagFirst, [tagKey, size + 1])
-      : db.select(SNAPSHOT_QUERIES.byTagAfter, [tagKey, cursor, size + 1]);
+  const identity = { key: String(tag['key']), label: String(tag['label']) };
+  const total = Number(tag['total']);
+  const rows = pageRows(db, SNAPSHOT_QUERIES.byTagFirst, SNAPSHOT_QUERIES.byTagAfter, tagId, cursor, size);
+  if (rows === undefined) return { known: true, tag: identity, total, notes: [], nextCursor: null };
   const { items, nextCursor } = pageOf(rows.map(summary), size);
-  return {
-    known: true,
-    tag: { key: String(tag['key']), label: String(tag['label']) },
-    total: Number(tag['total']),
-    notes: items,
-    nextCursor,
-  };
+  return { known: true, tag: identity, total, notes: items, nextCursor };
 }
 
 /** One node as the shared selection contract sees it. */
@@ -193,6 +216,9 @@ export function localGraph(db: SnapshotDb, slug: string): LocalGraphSelection | 
 export function globalGraph(db: SnapshotDb, tagKey?: string | null): GraphSelection {
   const filtered = tagKey !== undefined && tagKey !== null;
   const params = filtered ? [tagKey] : [];
+  const tagIdRow = filtered ? db.select(SNAPSHOT_QUERIES.tagIdByKey, [tagKey])[0] : undefined;
+  const tagId = tagIdRow === undefined ? undefined : Number(tagIdRow['id']);
+  if (filtered && tagId === undefined) return { nodes: [], edges: [], omitted: 0 };
   const countRow = db.select(
     filtered ? SNAPSHOT_QUERIES.tagMemberCount : SNAPSHOT_QUERIES.nodeCount,
     params,
@@ -203,7 +229,7 @@ export function globalGraph(db: SnapshotDb, tagKey?: string | null): GraphSelect
   if (candidateCount > GLOBAL_NODE_LIMIT) {
     const rows = db.select(
       filtered ? SNAPSHOT_QUERIES.globalRankedTagNodes : SNAPSHOT_QUERIES.globalRankedNodes,
-      filtered ? [tagKey, GLOBAL_NODE_LIMIT] : [GLOBAL_NODE_LIMIT],
+      filtered ? [tagId, GLOBAL_NODE_LIMIT] : [GLOBAL_NODE_LIMIT],
     );
     if (rows.length >= GLOBAL_NODE_LIMIT) {
       candidates = rows.map((row) => ({ ...selectionNode(row), degree: Number(row['degree']) }));
@@ -211,7 +237,10 @@ export function globalGraph(db: SnapshotDb, tagKey?: string | null): GraphSelect
   }
   if (candidates === undefined) {
     const degrees = degreeMap(
-      db.select(filtered ? SNAPSHOT_QUERIES.tagNodeDegrees : SNAPSHOT_QUERIES.nodeDegrees, params),
+      db.select(
+        filtered ? SNAPSHOT_QUERIES.tagNodeDegrees : SNAPSHOT_QUERIES.nodeDegrees,
+        filtered ? [tagId] : params,
+      ),
     );
     candidates = db
       .select(filtered ? SNAPSHOT_QUERIES.tagNodes : SNAPSHOT_QUERIES.allNodes, params)

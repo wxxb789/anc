@@ -129,6 +129,7 @@ interface SelectionLike {
 function unboundedSelection(db: SnapshotDb, tagKey?: string | null): SelectionLike {
   const filtered = tagKey !== undefined && tagKey !== null;
   const params = filtered ? [tagKey] : [];
+  const tagId = filtered ? Number(db.select(SNAPSHOT_QUERIES.tagIdByKey, [tagKey])[0]?.['id']) : undefined;
   const nodes = db
     .select(filtered ? SNAPSHOT_QUERIES.tagNodes : SNAPSHOT_QUERIES.allNodes, params)
     .map((row) => ({
@@ -139,7 +140,7 @@ function unboundedSelection(db: SnapshotDb, tagKey?: string | null): SelectionLi
     }));
   const degrees = new Map(
     db
-      .select(filtered ? SNAPSHOT_QUERIES.tagNodeDegrees : SNAPSHOT_QUERIES.nodeDegrees, params)
+      .select(filtered ? SNAPSHOT_QUERIES.tagNodeDegrees : SNAPSHOT_QUERIES.nodeDegrees, filtered ? [tagId] : params)
       .map((row) => [Number(row['id']), Number(row['degree'])]),
   );
   const ranked = rankGlobal(nodes, (node) => degrees.get(node.id) ?? 0);
@@ -200,8 +201,10 @@ test('the corpus exercises the unbounded prefilter and its two fallbacks', () =>
       count(SNAPSHOT_QUERIES.tagMemberCount, ['mids']) > GLOBAL_NODE_LIMIT,
       'the mids tag is too small to exercise the filtered bound',
     );
+    const tagId = (key: string): number =>
+      Number(db.select(SNAPSHOT_QUERIES.tagIdByKey, [key])[0]?.['id']);
     assert.ok(
-      db.select(SNAPSHOT_QUERIES.globalRankedTagNodes, ['mids', GLOBAL_NODE_LIMIT]).length >= GLOBAL_NODE_LIMIT,
+      db.select(SNAPSHOT_QUERIES.globalRankedTagNodes, [tagId('mids'), GLOBAL_NODE_LIMIT]).length >= GLOBAL_NODE_LIMIT,
       'the filtered cutoff returned fewer than 60 rows',
     );
     // Both fallbacks are represented: a tag smaller than the limit and a tag
@@ -210,7 +213,7 @@ test('the corpus exercises the unbounded prefilter and its two fallbacks', () =>
     assert.ok(count(SNAPSHOT_QUERIES.tagMemberCount, ['few']) <= GLOBAL_NODE_LIMIT);
     assert.ok(count(SNAPSHOT_QUERIES.tagMemberCount, ['thin']) > GLOBAL_NODE_LIMIT);
     assert.ok(
-      db.select(SNAPSHOT_QUERIES.globalRankedTagNodes, ['thin', GLOBAL_NODE_LIMIT]).length < GLOBAL_NODE_LIMIT,
+      db.select(SNAPSHOT_QUERIES.globalRankedTagNodes, [tagId('thin'), GLOBAL_NODE_LIMIT]).length < GLOBAL_NODE_LIMIT,
       'the thin tag unexpectedly filled the cutoff',
     );
   } finally {

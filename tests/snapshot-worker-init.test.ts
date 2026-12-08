@@ -161,6 +161,7 @@ function fakeSqlite(failure: FailureModes = {}) {
   const live = new Set<object>();
   let opened = 0;
   let closed = 0;
+  const executed: string[] = [];
 
   class Db {
     pointer = 0;
@@ -168,8 +169,8 @@ function fakeSqlite(failure: FailureModes = {}) {
       opened += 1;
       live.add(this);
     }
-    exec(): void {
-      // Only `PRAGMA query_only = ON` is issued; nothing to record.
+    exec(sql: string): void {
+      executed.push(sql);
     }
     selectObjects(sql: string): Record<string, unknown>[] {
       if (failure.schema === 'fail') throw new Error('schema probe failed');
@@ -200,6 +201,7 @@ function fakeSqlite(failure: FailureModes = {}) {
       },
     },
     failure,
+    executed,
     get openCount() {
       return opened;
     },
@@ -301,4 +303,17 @@ test('a page count that disagrees with the byte length fails as format', () => {
 
   assert.equal(fake.openCount, 1, 'the import never opened a database');
   assert.equal(fake.liveCount, 0, 'the mismatched import left its handle open');
+});
+
+test('the import keeps ranking temp B-trees in memory', () => {
+  // `query_only` guards the database, not this connection setting; the global
+  // ranking's own ORDER BY still builds a temp B-tree and the Worker must not
+  // push it through the VFS. Order matters: the memory setting is applied after
+  // the read-only guard it must not weaken.
+  const fake = fakeSqlite();
+
+  const database = importSnapshot(fake.sqlite3, BYTES);
+  database.close();
+
+  assert.deepEqual(fake.executed, ['PRAGMA query_only = ON', 'PRAGMA temp_store = MEMORY']);
 });

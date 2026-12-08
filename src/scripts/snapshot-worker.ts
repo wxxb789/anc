@@ -14,6 +14,7 @@
 import '../lib/build-bindings.ts';
 import { assertSnapshotRows } from '../lib/snapshot-contract.ts';
 import { edgePage, globalGraph, localGraph, preview, tagPage, type SnapshotDb } from '../lib/snapshot-operations.ts';
+import { SNAPSHOT_QUERIES } from '../lib/snapshot-queries.ts';
 import {
   isSnapshotMessage,
   requestPageSize,
@@ -172,12 +173,26 @@ async function initSqlite(bytes: Uint8Array, wasmUrl: string): Promise<Sqlite3> 
   return init({ wasmBinary: bytes.buffer as ArrayBuffer, locateFile: () => wasmUrl });
 }
 
-interface SqliteDb {
+export interface SqliteDb {
   pointer: number;
   exec(sql: string): unknown;
   selectObjects(sql: string, params?: unknown[]): Record<string, unknown>[];
   selectValue(sql: string, params?: unknown[]): unknown;
+  /**
+   * The `oo1` prepared-statement surface, absent on the import tests' fake.
+   * Optional so the adapter can fall back rather than assume the driver.
+   */
+  prepare?(sql: string): SqliteStatement;
   close(): void;
+}
+
+/** A prepared `oo1` statement, in the array row mode {@link createSnapshotDb} uses. */
+interface SqliteStatement {
+  bind(params: readonly unknown[]): unknown;
+  step(): boolean;
+  get(target: unknown[]): unknown[];
+  getColumnNames(): string[];
+  reset(alsoClearBinds?: boolean): unknown;
 }
 
 /**
@@ -211,6 +226,10 @@ export function importSnapshot(sqlite3: Sqlite3, databaseBytes: Uint8Array): Sql
 
     database.exec('PRAGMA query_only = ON');
     if (database.selectValue('PRAGMA query_only') !== 1) fault('format');
+    // `query_only` forbids database writes, not connection settings, and the
+    // global ranking's own ORDER BY temp B-tree belongs in WASM memory rather
+    // than the VFS.
+    database.exec('PRAGMA temp_store = MEMORY');
     // A deserialize sizes its page list from the buffer length, so a file whose
     // last page is partial still imports — and `PRAGMA integrity_check` calls it
     // `ok`. The producer's snapshot is exactly its pages; any other byte length
@@ -256,6 +275,70 @@ interface LoadedSnapshot {
    * zeroes.
    */
   phases: LoadPhases;
+}
+
+/**
+ * The `SnapshotDb` named operations run through.
+ *
+ * Fixed statements are prepared once and read in array row mode, so a page
+ * request no longer re-prepares its SQL or builds an object-shaped row inside
+ * the driver. The cache is the whitelist of `SNAPSHOT_QUERIES` texts: the
+ * dynamic `IN (?, …)` statement the graph selection builds is not cacheable and
+ * falls back to `selectObjects`, which keeps the cache O(1) in statements. A
+ * driver without `prepare` (the import tests' fake) falls back entirely.
+ */
+export function createSnapshotDb(database: SqliteDb): SnapshotDb {
+  const objectRows = (sql: string, params?: readonly unknown[]): Record<string, unknown>[] =>
+    database.selectObjects(sql, params ? [...params] : undefined);
+  // Binding is not optional: the driver's prepare reads the handle from `this`.
+  const prepare = database.prepare?.bind(database);
+  if (prepare === undefined) return { select: objectRows };
+
+  const fixed = new Set<string>(Object.values(SNAPSHOT_QUERIES));
+  const cache = new Map<string, { statement: SqliteStatement; columns: string[]; row: unknown[] }>();
+  return {
+    select(sql, params) {
+      if (!fixed.has(sql)) return objectRows(sql, params);
+      let cached = cache.get(sql);
+      if (cached === undefined) {
+        const statement = prepare(sql);
+        cached = { statement, columns: statement.getColumnNames(), row: [] };
+        cache.set(sql, cached);
+      }
+      const { statement, columns, row } = cached;
+      // The pinned driver throws the failed `step()`'s own status from
+      // `reset(true)`; the reset still clears bindings and leaves the handle
+      // reusable, so it must not replace the step failure being diagnosed.
+      const rows: Record<string, unknown>[] = [];
+      let failed = false;
+      let failure: unknown;
+      try {
+        if (params !== undefined && params.length > 0) statement.bind(params);
+        while (statement.step()) {
+          statement.get(row);
+          const record: Record<string, unknown> = {};
+          for (let column = 0; column < columns.length; column += 1) {
+            record[columns[column]!] = row[column];
+          }
+          rows.push(record);
+        }
+      } catch (error) {
+        failed = true;
+        failure = error;
+      } finally {
+        try {
+          statement.reset(true);
+        } catch (resetError) {
+          if (!failed) {
+            failed = true;
+            failure = resetError;
+          }
+        }
+      }
+      if (failed) throw failure;
+      return rows;
+    },
+  };
 }
 
 async function load(): Promise<LoadedSnapshot> {
@@ -305,7 +388,7 @@ async function load(): Promise<LoadedSnapshot> {
   const importMs = performance.now() - importStarted;
 
   return {
-    db: { select: (sql, params) => database.selectObjects(sql, params ? [...params] : undefined) },
+    db: createSnapshotDb(database),
     phases: {
       totalMs: performance.now() - moduleStarted,
       fetchMs,

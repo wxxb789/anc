@@ -499,3 +499,25 @@ test('a second membership for one note under one tag is refused', () => {
     }
   });
 });
+
+test('a tag cursor that names no member resumes at the next existing slug', () => {
+  // The same contract on the membership path: `page-05~` lies between
+  // `page-05` and `page-06`, so the page starts at `page-06` although no note
+  // has that cursor slug.
+  withSnapshot((path) => {
+    const database = new DatabaseSync(path, { readOnly: true });
+    try {
+      const page = tagPage(adapter(database), 'gardening', 'page-05~', PAGE_SIZE);
+      if (!page.known) assert.fail('gardening is a known tag in the authored corpus');
+      assert.deepEqual(
+        page.notes.map((note) => note.slug),
+        EXPECTED_GARDENING_SLUGS.slice(6, 6 + PAGE_SIZE),
+        'a non-member tag cursor did not resume at the next existing member',
+      );
+      assert.equal(page.nextCursor, 'page-12');
+      assert.equal(page.total, EXPECTED_GARDENING_SLUGS.length);
+    } finally {
+      database.close();
+    }
+  });
+});

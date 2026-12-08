@@ -392,3 +392,28 @@ test('the hub local graph is the hand-listed induced neighbourhood with the cent
     }
   });
 });
+
+test('a cursor that names no row still bounds the next page', () => {
+  // `docs/core-design/sqlite-contract.md`: the cursor is an exclusive lower
+  // bound, not a claim that the row exists. `out-05~` sorts after `out-05` and
+  // before `out-06`, so the boundary is `out-06`'s id and the first page starts
+  // there. A boundary query keyed on the cursor row existing would return the
+  // wrong page or an empty one.
+  withSnapshot((path) => {
+    const database = new DatabaseSync(path, { readOnly: true });
+    try {
+      const result = edgePage(adapter(database), 'outgoing', 'hub', 'out-05~', PAGE_SIZE);
+      assert.ok(result.known, 'hub is a known subject');
+      if (result.known) {
+        assert.deepEqual(
+          result.page.notes.map((note) => note.slug),
+          EXPECTED_OUTGOING.slice(5, 5 + PAGE_SIZE),
+          'a non-member cursor did not resume at the next existing slug',
+        );
+        assert.equal(result.page.nextCursor, 'out-09');
+      }
+    } finally {
+      database.close();
+    }
+  });
+});
