@@ -28,8 +28,6 @@ import sanitizeHtml from 'sanitize-html';
 import { runHighlighterWithAstro } from '@astrojs/prism/dist/highlighter';
 import prismComponents from 'prismjs/components.json' with { type: 'json' };
 import { renderMath } from './math.ts';
-import { MATH_MODE } from './math-mode.ts';
-import { RENDERED_DIAGRAM, RENDERED_MARKER, RENDERED_MATH, type RenderedKind } from './rendered-marker.ts';
 import { NAV_LANGUAGE, translate, type Translation } from './translations.ts';
 import { slugFromSegment } from './route-path.ts';
 import { classifyImageSource, type ImageDimensions } from './media.ts';
@@ -62,7 +60,7 @@ export interface RenderedNote {
   toc: TocEntry[];
   /** The page has at least one fenced code block (math and Mermaid excluded). */
   hasCode: boolean;
-  /** The page has at least one math expression, rendered as plain source. */
+  /** The page has at least one math expression, rendered to MathML. */
   hasMath: boolean;
   /** The page has at least one Mermaid fence, rendered to SVG at build time. */
   hasMermaid: boolean;
@@ -332,9 +330,9 @@ const INTERNAL_HREF = /^\/([^/?#\s]+)\/(#[^\s]*)?$/;
  * `pele-render.ts` admits only a fixed element and attribute set, refuses
  * handlers, external references, and any declaration outside its measured fixed
  * set, and fails the build rather than passing one through — and the sanitized
- * HTML carries a marker where it goes.
+ * HTML carries a token where it goes.
  *
- * **The marker's safety is what makes this sound**, and it rests on three
+ * **The token's safety is what makes this sound**, and it rests on three
  * properties rather than on the string being unusual:
  *
  * 1. The token contains no character `escapeHtml` rewrites and none that is
@@ -345,7 +343,7 @@ const INTERNAL_HREF = /^\/([^/?#\s]+)\/(#[^\s]*)?$/;
  *    only for `&<>`, which the token has none of. The real protection is (3).
  * 3. Substitution is **positional and exhausting**: each token is replaced
  *    exactly once, in index order, and `substituteRendered` fails if the count
- *    of markers found does not equal the count of renders requested. A body that
+ *    of tokens found does not equal the count of renders requested. A body that
  *    writes the token itself therefore fails the build loudly instead of
  *    receiving somebody else's diagram — and cannot inject markup either way,
  *    since the replacement text is chosen by index from this render's own list.
@@ -364,13 +362,6 @@ interface MathRequest {
   tex: string;
   isDisplay: boolean;
   token: string;
-  /**
-   * Client mode: substitute the TeX *source* rather than rendered MathML, so a
-   * JS-disabled reader sees the expression and the runtime has its input. Both
-   * modes route through the same substitution because that is the one point
-   * after the sanitizer — see {@link RENDERED_MARKER}.
-   */
-  source?: boolean;
 }
 
 /** A hast node this module constructs. satteri's own content type. */
@@ -593,7 +584,14 @@ function headingPlugin(
       filter: ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'],
       visit(node, ctx) {
         if (typeof node.properties?.['id'] === 'string') return;
-        const text = ctx.textContent(node);
+        // Two inputs: the slug keeps the pre-cutover spelling so authored
+        // `#heading` links do not dangle, while the readable text omits
+        // renderer sources. Raw TeX in the accessible name would leak source to
+        // a screen reader, and a drive-path spelling such as `f:\mathbb{R}`
+        // would trip the residue scan through an attribute no code region
+        // covers.
+        const slugText = ctx.textContent(node);
+        const text = textOutsideRenderedSources(node);
         const wasFirst = isFirstHeading;
         isFirstHeading = false;
 
@@ -602,7 +600,16 @@ function headingPlugin(
         // table of contents cannot carry an entry whose anchor is not on the
         // page. Nothing is reserved in the slugger either: a later heading
         // genuinely titled the same thing gets the clean id.
-        if (pageTitle !== undefined && wasFirst && node.tagName === 'h1' && text.trim() === pageTitle.trim()) {
+        // A heading carrying math is not the same text as the page title the
+        // producer derived from it: that title is prose-only, so removing the
+        // heading would delete the only copy of the expression.
+        if (
+          pageTitle !== undefined &&
+          wasFirst &&
+          node.tagName === 'h1' &&
+          !containsRenderedSource(node) &&
+          text.trim() === pageTitle.trim()
+        ) {
           ctx.removeNode(node);
           return;
         }
@@ -612,8 +619,11 @@ function headingPlugin(
         // The fallback is re-slugged rather than used literally so that it is
         // registered as taken: otherwise a later heading actually titled
         // "Section" would collide with it.
-        const id = slugger.slug(text.trim()) || slugger.slug('section');
-        collected.headings.push({ depth: Number.parseInt(node.tagName[1] ?? '1', 10), id, text });
+        const id = slugger.slug(slugText.trim()) || slugger.slug('section');
+        // A formula-only heading has no prose; its id is the readable fallback
+        // rather than an empty table-of-contents link.
+        const readable = text.trim() === '' ? id.replaceAll('-', ' ') : text;
+        collected.headings.push({ depth: Number.parseInt(node.tagName[1] ?? '1', 10), id, text: readable });
         ctx.setProperty(node, 'id', id);
         ctx.appendChild(node, {
           type: 'element',
@@ -627,7 +637,7 @@ function headingPlugin(
             // `"Status "` — and an accessible name ending in a space is a name
             // a screen reader reads with a pause nobody wrote. Both shapes are
             // valid Markdown that neither corpus happens to contain.
-            'aria-label': label(text.trim()),
+            'aria-label': label(readable.trim()),
           },
           children: [{ type: 'text', value: '#' }],
         });
@@ -902,99 +912,20 @@ function mathPlugin(collected: Collected, maths: MathRequest[]): HastPluginDefin
         collected.hasMath = true;
 
         const isDisplay = classes.includes('math-display');
-        // Display math replaces the whole `pre`; inline math replaces the
-        // `code`. Leaving the `pre` in place around a `<math display="block">`
-        // would put a scrollable preformatted box around an element that lays
-        // itself out, and would announce a preformatted-text region a reader
-        // then has to step through to reach the expression.
-        //
-        // Display math keeps the `tabindex` the `pre` would have carried, and
-        // for the same reason: a long derivation does not wrap, so the wrapper
-        // scrolls horizontally, and a scrollable region must be reachable by
-        // keyboard (axe `scrollable-region-focusable`, WCAG 2.1.1). Inline math
-        // sits in the text flow and never scrolls, so it gets none.
+        // Display math replaces the whole `pre`, so a `<math display="block">`
+        // is not boxed in a preformatted region. It keeps the `tabindex` the
+        // `pre` carried: a long derivation scrolls horizontally, and a
+        // scrollable region must be keyboard-reachable (axe
+        // `scrollable-region-focusable`, WCAG 2.1.1). Inline math never
+        // scrolls and gets none.
         const parent = ctx.parent(node);
         const target = parent?.type === 'element' && parent.tagName === 'pre' ? parent : node;
 
-        if (MATH_MODE === 'client') {
-          // **The source is still validated at build time**, and that is not
-          // optional. `renderMath` refuses `\textcolor`, `\color`, `\colorbox`,
-          // `\fcolorbox` and `\pagecolor`, and then re-checks the *rendered*
-          // output for any colour attribute whatever — `src/lib/math.ts` calls
-          // that check total, and it is only total if it runs.
-          //
-          // A first version of this branch returned before that call, and the
-          // consequence was measured rather than theorised: `\colorbox{yellow}`
-          // failed the build in build-time mode and, through the client branch,
-          // shipped to the browser where the runtime rendered
-          // `<mrow mathbackground="#FFFF00">` — the 1.1:1 yellow on the light
-          // palette that whole rejection exists to prevent. Client rendering
-          // moves *where* the MathML is produced; it does not move what an
-          // author is permitted to write.
-          //
-          // The result is discarded, because the TeX source is what ships here.
-          // The call is made for its refusals, which throw. That is a real cost
-          // stated plainly: every expression is rendered once at build time to
-          // validate it, and again in each reader's browser to display it.
-          renderMath(ctx.textContent(node), isDisplay);
-
-          // **The TeX source ships as `<code class="language-math">`** — what
-          // a JS-disabled reader sees and what the runtime reads back — and it
-          // reaches the page the way the MathML does: this node carries only
-          // {@link clientToken}, and `renderMarkdown` splices the source in
-          // after the sanitizer has run (`substituteRendered`, `:1950`),
-          // escaped by `escapeHtml` (`:403`, called at `:1923`). Routing it
-          // post-sanitization is what lets {@link withRenderedMarker} (`:1921`)
-          // stamp the unforgeable `RENDERED_MARKER` on that `<code>` element:
-          // written into this hast node, the attribute would reach the
-          // sanitizer, which strips it (measured).
-          //
-          // **The carrier is a `span`, not the `pre` a fence would suggest**,
-          // and that is forced rather than chosen: a `<pre>` inside a `<p>` is
-          // torn out of the paragraph by the parser — measured,
-          // `Text <pre>x</pre> more` becomes `<p>Text </p><pre>x</pre> more<p></p>`
-          // — so inline math in a `<pre>` would break every paragraph carrying
-          // one. Using the same element for both keeps one shape for the runtime
-          // to find and keeps the display case's `tabindex` where it already is.
-          //
-          // The class is `math-inline`/`math-display` rather than a new
-          // `math-source`, because `allowedClasses.pre` and `allowedClasses.code`
-          // do not carry one — measured: `<pre class="math-source">` comes back
-          // with no class at all. A fix keyed on a class the sanitizer strips
-          // compiles, reads correctly, and does nothing.
-          // **Keyed by the element pair, not by a `data-` attribute.** The
-          // diagram path carries `data-diagram` because its `figure` already had
-          // an attribute grant; a `span` does not, and measured, a `data-math`
-          // written here comes back stripped — the same silent-strip trap as a
-          // class the allowlist does not carry. `span.math-display >
-          // code.language-math` identifies client-mode math on its own, because
-          // build-time mode puts MathML inside that span rather than a `code`.
-          // Widening a security allowlist to restate what a selector already
-          // gives would be the wrong trade.
-          //
-          // **The unforgeable marker takes the same route the MathML does**, and
-          // for the same reason: it is minted at {@link substituteRendered},
-          // after the sanitizer. So this branch emits a token here and the
-          // marked `<code>` is substituted in later — see
-          // {@link RENDERED_MARKER}. Writing the attribute directly on this node
-          // would put it in front of the sanitizer, which strips it (measured),
-          // and adding it to the allowlist to make it survive would make an
-          // author's copy survive too.
-          const clientToken = `${MATH_TOKEN_PREFIX}${maths.length}${MATH_TOKEN_SUFFIX}`;
-          maths.push({ tex: ctx.textContent(node), isDisplay, token: clientToken, source: true });
-
-          ctx.replaceNode(target, {
-            type: 'element',
-            tagName: 'span',
-            properties: {
-              className: [isDisplay ? 'math-display' : 'math-inline'],
-              ...(isDisplay ? { tabindex: '0' } : {}),
-            },
-            children: [{ type: 'text', value: clientToken }],
-          });
-          return;
-        }
-
+        // The carrier is a `span`, not the `pre` a fence suggests: a `<pre>`
+        // inside a `<p>` is torn out of the paragraph by the parser, which
+        // would break every paragraph carrying inline math. The class is one the
+        // sanitizer allowlist names; an unlisted carrier class would be
+        // stripped and lose the display's keyboard stop.
         const token = `${MATH_TOKEN_PREFIX}${maths.length}${MATH_TOKEN_SUFFIX}`;
         maths.push({ tex: ctx.textContent(node), isDisplay, token });
 
@@ -1075,13 +1006,24 @@ function taskItemContent(node: { children?: readonly unknown[] }): {
 
   const walk = (children: readonly unknown[]): void => {
     for (const child of children) {
-      const item = child as { type: string; tagName?: string; value?: string; children?: unknown[] };
+      const item = child as {
+        type: string;
+        tagName?: string;
+        value?: string;
+        children?: unknown[];
+        properties?: Record<string, unknown>;
+      };
       if (item.type === 'text') {
         text += item.value ?? '';
         continue;
       }
       if (item.type !== 'element') continue;
       if (item.tagName === 'ul' || item.tagName === 'ol') continue;
+      // Math and diagrams are rendered after this label is derived, so their
+      // source (or a substitution token) would either leak TeX into an
+      // accessible name or make one token appear twice. The visible item still
+      // carries the rendered expression.
+      if (isRenderedSource(item)) continue;
       if (item.tagName === 'input') {
         checkbox ??= item;
         continue;
@@ -1092,6 +1034,62 @@ function taskItemContent(node: { children?: readonly unknown[] }): {
   walk(node.children ?? []);
 
   return { checkbox, text };
+}
+
+/**
+ * An element whose contents are renderer input rather than prose.
+ *
+ * Math arrives here as a `code.language-math` before `mathPlugin` runs, and as
+ * a `span.math-inline`/`math-display` token carrier after it; a Mermaid fence is
+ * the same shape. Derived text (a heading's accessible name, a task item's
+ * label) omits it so no TeX source and no substitution token reaches an
+ * attribute.
+ */
+function isRenderedSource(item: { tagName?: string; properties?: Record<string, unknown> }): boolean {
+  const classes = asClassList(item.properties?.['className']);
+  return (
+    (item.tagName === 'code' && classes.some((name) => name === 'language-math' || name === 'language-mermaid')) ||
+    (item.tagName === 'span' && (classes.includes('math-inline') || classes.includes('math-display')))
+  );
+}
+
+/** Text that will still be prose after the renderer's substitutions run. */
+function textOutsideRenderedSources(node: { children?: readonly unknown[] }): string {
+  let text = '';
+  const walk = (children: readonly unknown[]): void => {
+    for (const child of children) {
+      const item = child as {
+        type: string;
+        tagName?: string;
+        value?: string;
+        children?: unknown[];
+        properties?: Record<string, unknown>;
+      };
+      if (item.type === 'text') {
+        text += item.value ?? '';
+        continue;
+      }
+      if (item.type !== 'element' || isRenderedSource(item)) continue;
+      if (item.children !== undefined) walk(item.children);
+    }
+  };
+  walk(node.children ?? []);
+  return text;
+}
+
+/** Whether a subtree contains a renderer input such as math or a fence. */
+function containsRenderedSource(node: { children?: readonly unknown[] }): boolean {
+  for (const child of node.children ?? []) {
+    const item = child as {
+      type: string;
+      tagName?: string;
+      children?: unknown[];
+      properties?: Record<string, unknown>;
+    };
+    if (item.type !== 'element') continue;
+    if (isRenderedSource(item) || containsRenderedSource(item)) return true;
+  }
+  return false;
 }
 
 function taskListPlugin(): HastPluginDefinition {
@@ -1276,7 +1274,7 @@ const POLICY: sanitizeHtml.IOptions = {
    * satteri and this module's own plugins emit only: `a blockquote code del em
    * h1`–`h6 hr img input li ol p pre section strong sup table tbody td th thead
    * tr ul`, plus `figure`/`figcaption` from the code-block, diagram, and image
-   * transforms, and `span` from the math source path.
+   * transforms, and `span` from the math carrier.
    *
    * The remainder are reachable only through raw HTML in a note body. They are
    * kept because requirements 15.1 promises a "safe HTML subset", and because a
@@ -1648,7 +1646,7 @@ function sanitize(
       },
       // A `figcaption` is a valid caption only as a direct child of a `figure`.
       // This renderer emits exactly that shape (the image transform above and
-      // the two diagram modes), so a raw-HTML caption elsewhere is markup this
+      // the diagram figure), so a raw-HTML caption elsewhere is markup this
       // pipeline does not produce and must not survive with caption semantics.
       // Renaming it to an inert `span` keeps the author's text instead of
       // silently deleting it, while ensuring the page has no orphan caption.
@@ -1728,97 +1726,22 @@ function sanitize(
 }
 
 /**
- * The attribute that says "this region was produced by a renderer, not typed by
- * an author", and the one place it may be written.
+ * Keep rendered math out of the search index.
  *
- * ## The problem it closes
+ * MathML's text content is symbols, not prose. Pagefind's extraction rejoins
+ * them, so `f:/x` arrives in a fragment as a contiguous drive-path shape and the
+ * residue scan refuses it; the symbols are also noise beside the prose. The
+ * attribute is written here, after the sanitizer, so no author element can carry
+ * it and no allowlist entry is needed.
  *
- * Two consumers outside this module need to identify a rendered region in
- * `dist/`, and both keyed on something an author can forge:
- *
- * - `scripts/scan-residue.ts` exempts `absolute local path` inside a math region,
- *   because real TeX writes `f:\mathbb{R}` — a letter, a colon, a backslash,
- *   byte-identical to a Windows drive path. It keyed on `code.language-math`,
- *   and **a note writing a fence labelled `language-math` produces exactly
- *   that**: measured, a host path inside one goes FIRES → CLEAN.
- * - `tests/built-routes.test.ts` grants a per-page JavaScript allowance to a
- *   page carrying a client-rendered construct, keyed on `class="math-inline"` —
- *   which any body can write, minting itself 220 KB of budget.
- *
- * ## Why an allowlisted attribute cannot be the answer
- *
- * The obvious fix — a `data-` attribute on the rendered element — fails on a
- * measurement rather than on taste. The sanitizer's `allowedAttributes` is what
- * would make such an attribute *survive*, and it is exactly what would make an
- * author's copy survive too. Measured, on the two this repository already
- * allows: `<figure class="diagram" data-diagram="mermaid">forged</figure>`
- * written in a note body comes through the pipeline **intact**. Any attribute
- * added to that list inherits the same property the day it is added.
- *
- * ## Where it is minted instead
- *
- * Here, at {@link substituteRendered} — *after* `sanitize()` has run. An
- * author's bytes have already been through the allowlist by this point, so
- * nothing a body wrote can acquire this attribute: the only writer is the
- * replacement markup, and that markup is chosen by index from this render's own
- * list rather than by anything in the document.
- *
- * The forgery defence is the one the token mechanism already has, and it is
- * stronger than "the string is unusual": substitution is positional and
- * exhausting, and a body writing a token makes the build **throw** rather than
- * receive somebody else's render. Measured — all three shapes refuse:
- *
- * ```
- * Prose renderedMathPlaceholder0End more.       -> a rendering placeholder survived substitution
- * renderedMathPlaceholder0End and $$x^2$$ here. -> appeared 2 times, expected exactly once
- * ```
- *
- * So this attribute needs no allowlist entry, and deliberately has none: it is
- * written after the only pass that could remove it.
- *
- * ## What it is not
- *
- * Not a security boundary on its own. It says "a renderer wrote this", which is
- * what both consumers actually need to know; it says nothing about the content
- * being safe, which is `renderMath` and `renderDiagram`'s own responsibility for
- * their own output.
- *
- * ## Two things measured the hard way
- *
- * **The name is `data-rendered`, not this project's name in an attribute.** A first
- * version carried this project's name, and `tests/site-identity.test.ts` went
- * red on it: every stranger's note containing an expression or a diagram shipped
- * the string into their own `dist/`, which is the headline TK-31 criterion. The
- * attribute has to be unforgeable, not branded.
- *
- * **A consumer must check the marker's *position*, not merely its presence in
- * the page.** The string has no character `escapeHtml` rewrites, so a note body
- * typing it in a paragraph puts it in the output as ordinary text — measured,
- * and also through numeric character references. That is fine for the residue
- * scan, which reads it out of a matched attribute region, and was a hole in the
- * script-budget gate, which tested it against the whole page. `MARKED_ROOT`
- * exists so a consumer cannot make that mistake by accident.
+ * Fails the build when the markup does not begin with a tag: `renderMath`
+ * guarantees a single `<math>` root, and silently indexing an unmarked render
+ * would be the silent-degradation direction no gate here should take.
  */
-export { MARKED_ROOT, RENDERED_DIAGRAM, RENDERED_MARKER, RENDERED_MATH } from './rendered-marker.ts';
-
-/**
- * Write {@link RENDERED_MARKER} onto a replacement's root element.
- *
- * String surgery on the opening tag rather than a parse, because the input is
- * one renderer's own output rather than arbitrary HTML, and the alternative is a
- * second parse of every expression and diagram on the page. The root element is
- * the first tag in the string by construction: `renderMath` returns `<math…>`
- * and `renderDiagram` a `<svg…>`.
- *
- * Returns the markup unchanged when it does not begin with a tag, so a renderer
- * whose output shape changes degrades to *unmarked* rather than to corrupt. That
- * is the safe direction for both consumers: the residue scan treats an unmarked
- * region as ordinary text and scans it, and the budget gate grants no allowance.
- */
-function withRenderedMarker(markup: string, kind: RenderedKind): string {
+function pagefindIgnored(markup: string): string {
   const opening = /^<([a-zA-Z][a-zA-Z0-9-]*)/.exec(markup);
-  if (opening === null) return markup;
-  return `${markup.slice(0, opening[0].length)} ${RENDERED_MARKER}="${kind}"${markup.slice(opening[0].length)}`;
+  if (opening === null) throw new Error('rendered math did not begin with an element');
+  return `${markup.slice(0, opening[0].length)} data-pagefind-ignore${markup.slice(opening[0].length)}`;
 }
 
 /**
@@ -1853,7 +1776,7 @@ function substituteRendered(
     result = parts.join(markup);
   }
 
-  // Every marker is now spent. A body that wrote one this render never minted —
+  // Every token is now spent. A body that wrote one this render never minted —
   // a different index, or the diagram form on a page with only math — would
   // otherwise ship it as visible gibberish, while the *same* body on a page
   // whose indices happened to match failed the build. Checking the shape rather
@@ -1926,39 +1849,28 @@ export async function renderMarkdown(markdown: string, options: RenderOptions = 
     options.assetDimensions ?? new Map<string, ImageDimensions>(),
   );
 
-  // Rendered after sanitization, at markers the sanitizer preserved. Both
+  // Rendered after sanitization, at tokens the sanitizer preserved. Both
   // renderers are the trust boundary for their own output; see the note on
   // `DIAGRAM_TOKEN_PREFIX`. A render failure throws and stops the build, which
   // is the intended behaviour for a construct that cannot be shown safely.
   const replacements = [
     ...maths.map((request) => ({
       token: request.token,
-      // Client mode emits the source for the browser to render; build-time mode
-      // ships the MathML. Both are marked here, which is the whole point of
-      // routing both through this one post-sanitization step.
-      markup: withRenderedMarker(
-        request.source === true
-          ? `<code class="language-${MATH_LANGUAGE}">${escapeHtml(request.tex)}</code>`
-          : renderMath(request.tex, request.isDisplay),
-        RENDERED_MATH,
-      ),
+      markup: pagefindIgnored(renderMath(request.tex, request.isDisplay)),
     })),
     // The `diagram-<index>` id prefix namespaces element ids by the diagram's
     // position on the page, so two diagrams cannot both define `#arrowhead`.
     ...(await Promise.all(
       diagrams.map(async (request, index) => ({
         token: request.token,
-        // The SVG is rendered here, after sanitization, and marked in the same
-        // step. The import is **dynamic** on purpose: a note with no diagram
-        // never loads the renderer, so `pele` and its parser dependencies reach
-        // only pages that carry a Mermaid fence.
-        markup: withRenderedMarker(
-          await (await import('./pele-render.ts')).renderDiagram(
-            request.source,
-            `diagram-${index}`,
-            diagramCaption(request.source, chrome.diagramCaption),
-          ),
-          RENDERED_DIAGRAM,
+        // The SVG is rendered here, after sanitization. The import is dynamic
+        // on purpose: a note with no diagram never loads the renderer, so
+        // `pele` and its parser dependencies reach only pages that carry a
+        // Mermaid fence.
+        markup: await (await import('./pele-render.ts')).renderDiagram(
+          request.source,
+          `diagram-${index}`,
+          diagramCaption(request.source, chrome.diagramCaption),
         ),
       })),
     )),

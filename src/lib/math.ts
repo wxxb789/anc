@@ -11,16 +11,15 @@
  * Three properties are load-bearing:
  *
  * 1. **Zero inline styles reach the page.** Temml writes a small, closed set of
- *    `style` attributes. `sanitize-html` drops every one of them, so what has to
- *    be decided is which of them *matter*, not how to preserve them all. See
- *    {@link STYLE_CLASSES}.
+ *    `style` attributes; `math-output.ts` rewrites the ones that affect layout
+ *    into classes and drops the rest. See {@link MATH_STYLE_CLASSES}.
  * 2. **Rendering is deterministic.** Temml mints no ids, reads no clock, and
  *    calls no random source: the same TeX yields byte-identical MathML, verified
  *    across renders and across processes.
  * 3. **A rejected expression fails loudly.** `throwOnError` is on, so a
  *    malformed expression aborts the build rather than shipping Temml's own
- *    error markup, which is a red `<mtext>` carrying an inline `color` that the
- *    sanitizer would then strip — leaving an unmarked, unreadable fragment.
+ *    error markup — a red `<mtext>` whose colour this module refuses and whose
+ *    presence no gate would mark as an error.
  */
 
 import temml from 'temml';
@@ -106,6 +105,34 @@ function assertNoAuthoredColour(tex: string, html: string): void {
 }
 
 /**
+ * Assert the renderer produced one self-contained MathML root.
+ *
+ * Checked over the output rather than the source for the same reason as
+ * {@link assertNoAuthoredColour}: a future Temml spelling of a reference or a
+ * label is still caught, and a valid `% \ref{…}` comment does not false-positive
+ * the way a source scan would. `\ref`/`\eqref` emit an empty anchor Temml
+ * expects `postProcess()` to fill, and `\label` emits an `id` this projection
+ * does not own; both are caught here. A root that is not `<math>` also means
+ * `data-pagefind-ignore` would have nowhere to go.
+ */
+function assertSingleMathRoot(tex: string, html: string): void {
+  if (!/^<math\b/.test(html)) {
+    throw new MathRejectedError(
+      tex,
+      'the expression did not render to a single <math> root; \\ref and \\eqref need a ' +
+        'client-side document pass this build does not run. Write the equation number as text.',
+    );
+  }
+  if (/\sid="|<a\b/.test(html)) {
+    throw new MathRejectedError(
+      tex,
+      'the expression produces a document identifier or link, which this build-time projection ' +
+        'does not resolve. Write the equation number as text, or link to the note directly.',
+    );
+  }
+}
+
+/**
  * Thrown when an expression uses a construct this projection rejects.
  *
  * Fields are assigned in the body rather than declared as parameter
@@ -147,7 +174,6 @@ export function renderMath(tex: string, isDisplay: boolean): string {
       );
     }
   }
-
   let html: string;
   try {
     html = temml.renderToString(tex, {
@@ -178,5 +204,6 @@ export function renderMath(tex: string, isDisplay: boolean): string {
   // Last, and over the *output*: whatever produced a colour, and whichever
   // command spelled it, it does not ship unless it is `currentColor`.
   assertNoAuthoredColour(tex, extracted);
+  assertSingleMathRoot(tex, extracted);
   return extracted;
 }

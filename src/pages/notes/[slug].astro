@@ -52,7 +52,6 @@ import codeStylesheet from '../../styles/code.css?url';
 import mathStylesheet from '../../styles/math.css?url';
 import diagramStylesheet from '../../styles/diagram.css?url';
 import graphStylesheet from '../../styles/graph.css?url';
-import { MATH_MODE } from '../../lib/math-mode.ts';
 
 export function getStaticPaths() {
   return entries.map((entry) => ({ params: { slug: entry.slug }, props: { entry } }));
@@ -255,7 +254,8 @@ const graph = localGraph(entry, getEntry);
 
     `hasMath` also gates the ~9 KB Temml stylesheet and, through its
     `unicode-range`, the 9.4 KB `Temml.woff2` — which a browser fetches only for
-    an expression that actually uses `\mathscr`.
+    an expression that actually uses `\mathscr`. Math itself is final MathML in
+    the markup, so the page requests no script for it.
   */}
   {hasCode && <link slot="head" rel="stylesheet" href={codeStylesheet} />}
   {hasMath && <link slot="head" rel="stylesheet" href={mathStylesheet} />}
@@ -266,22 +266,6 @@ const graph = localGraph(entry, getEntry);
       predicate the component branches on, so the stylesheet and the figure
       cannot disagree about whether there is a graph. */}
   {hasDrawableGraph(graph) && <link slot="head" rel="stylesheet" href={graphStylesheet} />}
-  {/*
-    The math script, and it needs both halves: this condition keeps a math-free
-    page from requesting anything, and `astro.config.mjs`'s resolver keeps a
-    build-time *build* from containing Temml at all. `clientRuntimePlugin` is
-    what does the latter.
-
-    `hasMath` needs no change to serve this: it is set in `mathPlugin` before the
-    mode branch, so it means "this page has an expression" in either mode — which
-    is what both the stylesheet above and this tag ask of it.
-  */}
-  {hasMath && MATH_MODE === 'client' && (
-    <script>
-      import '../../scripts/math.ts';
-    </script>
-  )}
-
   <header class="note-header">
     {/* § 9.2.3 — the trail. Public fields only; never a private folder name. */}
     <nav class="breadcrumbs" aria-label={t.breadcrumbLabel}>

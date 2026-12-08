@@ -122,6 +122,22 @@ test('a standard Markdown link contributes an edge, which it did not before', as
   assert.equal(result.markdown, 'See [beta](/notes-beta/) for more.');
 });
 
+test('a wikilink-shaped expression stays inside its math', async () => {
+  // `k[[x]]` is the ring of formal power series, not a link to `x`. The
+  // producer parses the note before the renderer does, so without the math
+  // grammar this was rewritten as `kx` or turned into a live anchor and a false
+  // edge — measured, and impossible to notice from the rendered page because
+  // the expression was already gone.
+  for (const body of [
+    String.raw`The ring $$k[[x]]$$ and the map $$f:\mathbb{R} \to \mathbb{C}$$.`,
+    String.raw`See $$k[[index]]$$ and $$\text{[[index]]}$$ here.`,
+  ]) {
+    const result = await traverse(body);
+    assert.equal(result.markdown, body, 'the producer rewrote an expression');
+    assert.deepEqual(result.outgoing, [], 'math produced a link edge');
+  }
+});
+
 test('one traversal produces the edge and the href, for every form at once', async () => {
   // Five forms in one body, and the assertion is the *pair*: each form's href
   // and its edge. A rewrite without an edge, or an edge without a rewrite,

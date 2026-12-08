@@ -6,17 +6,16 @@
  * inferred from the code that produces it:
  *
  * 1. **What ships is what the CSP permits.** A build-time diagram is markup —
- *    real SVG, no inline style, no `<style>` element, no script — and client
- *    math ships its TeX source HTML-escaped inside a `<code>` carrying
- *    `language-math`, substituted into the markup after sanitization.
- *    `tests/built-output.test.ts` owns
+ *    real SVG, no inline style, no `<style>` element, no script — and math is
+ *    sanitized, inline-style-free MathML substituted into the markup after
+ *    sanitization. `tests/built-output.test.ts` owns
  *    the `dist/` assertions; the renderer's own guarantees live in
  *    `tests/diagram-engine.test.ts` and the math rows below.
  * 2. **Nothing reaches a page that does not need it.** A note with no math
  *    links no math stylesheet; a note with no diagram links no diagram
- *    stylesheet and requests no diagram script. Both directions are asserted,
- *    because a gate that only checks the positive passes when everything ships
- *    everywhere.
+ *    stylesheet, and no page requests a renderer script for either. Both
+ *    directions are asserted, because a gate that only checks the positive
+ *    passes when everything ships everywhere.
  * 3. **Rendering is deterministic.** The same source must produce
  *    byte-identical output, across renders and across processes, or the
  *    content-hashed asset URLs change on every build.
@@ -26,10 +25,11 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { gzipSync } from 'node:zlib';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'vitest';
 
@@ -37,11 +37,10 @@ import { renderMarkdown } from '../src/lib/markdown.ts';
 import { renderMath, MathRejectedError, MATH_STYLE_CLASSES } from '../src/lib/math.ts';
 import temml from 'temml';
 
-import { MATH_MODE } from '../src/lib/math-mode.ts';
 import { extractStyles } from '../src/lib/math-output.ts';
-import { MARKED_ROOT, RENDERED_DIAGRAM, RENDERED_MARKER, RENDERED_MATH } from '../src/lib/rendered-marker.ts';
 import { entries } from '../src/lib/content.ts';
-import { CLIENT_RUNTIME_FLOOR_BYTES } from './support/runtime-budget.ts';
+import { indexWithPagefind } from '../scripts/run-pagefind.ts';
+import { scanResidue } from '../scripts/scan-residue.ts';
 
 const ROOT = new URL('../', import.meta.url);
 const DIST = new URL('dist/', ROOT);
@@ -439,12 +438,12 @@ test('a diagram cannot emit a link the projection never approved', async () => {
 
 // --- What reaches a page -----------------------------------------------------
 
-test('no chunk carries a diagram runtime', () => {
-  // The diagram renderer is build-time only: `markdown.ts` imports
-  // `pele-render.ts` into the build, and no page ships a diagram script, so no
-  // byte of either the live renderer or the deleted one may appear under
-  // `dist/`. Measured over `dist/` because the failure — chunks emitted but
-  // referenced by nothing — is invisible in the rendered page and was a real
+test('no chunk carries a diagram or math runtime', () => {
+  // Both renderers are build-time only: `markdown.ts` reaches `pele-render.ts`
+  // and `math.ts`, and no page ships either as a script, so no byte of either
+  // renderer may appear under `dist/`. Measured over `dist/` because the
+  // failure — chunks emitted but referenced by nothing — is invisible in the
+  // rendered page and was a real
   // defect during TK-15, caught only by the residue scan.
   //
   // **Named per runtime rather than by one list of vendor strings**, so the
@@ -467,10 +466,10 @@ test('no chunk carries a diagram runtime', () => {
   const scripts = walk(DIST, '.js').filter(
     (file) => !file.includes('pagefind') && !/[/\\]wasm[/\\]/.test(file),
   );
-  const forbidden: readonly [boolean, RegExp, string][] = [
-    [true, /pele/i, 'the diagram runtime'],
-    [true, /mermaid|cytoscape|dagre/i, 'a deleted diagram runtime'],
-    [MATH_MODE === 'build-time', /temml/i, 'the math runtime'],
+  const forbidden: readonly [RegExp, string][] = [
+    [/pele/i, 'the diagram runtime'],
+    [/mermaid|cytoscape|dagre/i, 'a deleted diagram runtime'],
+    [/temml/i, 'the math runtime'],
   ];
   const root = fileURLToPath(DIST);
   let inspected = 0;
@@ -481,25 +480,19 @@ test('no chunk carries a diagram runtime', () => {
     // to be named after anything (this one contains the string being checked),
     // and what matters is the name a reader's request carries.
     const name = relative(root, file);
-    for (const [applies, pattern, what] of forbidden) {
-      if (!applies) continue;
+    for (const [pattern, what] of forbidden) {
       assert.ok(!pattern.test(name), `${name}: ${what} chunk shipped`);
       assert.ok(!pattern.test(code), `${file}: ${what} code shipped`);
     }
   }
   assert.ok(inspected > 0, 'no chunk was inspected, so the absence was never checked');
 
-  // The site-wide total is scoped to what the selected modes account for: this
-  // site's own scripts against the 100 KB this gate has always allowed them,
-  // plus the measured floor of each runtime a *selected client* mode ships (the
-  // same numbers `tests/support/runtime-budget.ts` grants per page). Measured
-  // 2026-11-16 on the fixture corpus: 257,647 B total, of which the selected
-  // client math runtime (`temml.<hash>.js`) is 203,577 B.
-  const ceiling =
-    100 * 1024 +
-    (MATH_MODE === 'client' ? CLIENT_RUNTIME_FLOOR_BYTES[RENDERED_MATH] : 0);
+  // The site-wide total is this site's own scripts, which is the 100 KB this
+  // gate has always allowed them. Both renderers are build-time, so no page
+  // opts into a chunk and the total does not move with the corpus.
+  const ceiling = 100 * 1024;
   const bytes = scripts.reduce((total, file) => total + statSync(file).size, 0);
-  assert.ok(bytes < ceiling, `client JavaScript totals ${bytes} B, over the ${ceiling} B the selected modes account for`);
+  assert.ok(bytes < ceiling, `client JavaScript totals ${bytes} B, over the ${ceiling} B ceiling`);
 });
 
 test('a page with no diagram and no math requests neither asset', async (t: TestContext) => {
@@ -526,19 +519,17 @@ test('a page with no diagram and no math requests neither asset', async (t: Test
       assert.ok(linksDiagram, `${file}: has a diagram but links no diagram stylesheet`);
     } else {
       assert.ok(!linksDiagram, `${file}: links the diagram stylesheet without containing a diagram`);
-      // The `<script>` half, which the ticket names alongside the `<link>` half
-      // and which matters more: in the client diagram mode that once existed
-      // the runtime was the 201 KB floor, so a page without a diagram
-      // requesting one was the expensive failure. No diagram script ships at
-      // all now, so this scan is the request-level absence — a re-added chunk
-      // named after one fails here.
-      for (const [, source] of html.matchAll(/<script\b[^>]*\ssrc="([^"]*)"/g)) {
-        assert.doesNotMatch(
-          source!,
-          /diagram|mermaid/i,
-          `${file}: requests a diagram script without containing a diagram`,
-        );
-      }
+    }
+
+    // The `<script>` half, which matters more than the `<link>` half: no page
+    // requests either renderer, because both produce final markup at build
+    // time. A re-added runtime chunk named after one fails here.
+    for (const [, source] of html.matchAll(/<script\b[^>]*\ssrc="([^"]*)"/g)) {
+      assert.doesNotMatch(
+        source!,
+        /math|temml|diagram|mermaid/i,
+        `${file}: requests a renderer script`,
+      );
     }
   }
 
@@ -618,19 +609,18 @@ test('the per-page cost of math and diagrams is recorded', async (t: TestContext
   }
 });
 
-// --- Client math -------------------------------------------------------------
+// --- Build-time math ---------------------------------------------------------
 
 /**
- * The client math path's markup, asserted through the real renderer.
+ * Math reaches the page as final MathML, inside a carrier the sanitizer keeps.
  *
- * Mode-independent by construction: it renders with the mode the tree carries
- * and asserts whichever shape that mode owes. A gate that only ran in one mode
- * would be skipped in the shipped one and would therefore never have caught the
- * `data-math` attribute this path originally carried — measured, the sanitizer
- * stripped it, and the fix keyed on it would have compiled, read correctly, and
- * done nothing.
+ * `data-pagefind-ignore` is written on the Math root after sanitization, so it
+ * is in the output and cannot be authored; Pagefind then stores the prose around
+ * an expression rather than its symbols. The `span` carrier has to survive the
+ * allowlist or the display case loses its keyboard stop — a defect a mode-blind
+ * markup check would not see.
  */
-test('math emits the shape its mode owes, and the sanitizer keeps all of it', async () => {
+test('math ships sanitized MathML in its carrier, outside the search index', async () => {
   for (const [what, body, isDisplay] of [
     ['display', String.raw`$$
 f:\mathbb{R} \to \mathbb{C}
@@ -639,59 +629,41 @@ $$
     ['inline', 'See $$x^2 + y^2$$ inline.\n', false],
   ] as const) {
     const { html, hasMath } = await renderMarkdown(body, { pageTitle: 'x' });
-    assert.ok(hasMath, `${what}: hasMath was not set — it is read before the mode branch`);
-    assert.match(html, /class="math-(?:inline|display)"/, `${what}: the carrier class was stripped`);
-    if (isDisplay) assert.match(html, /tabindex="0"/, `${what}: the display wrapper lost its keyboard stop`);
-
-    if (MATH_MODE === 'client') {
-      // The TeX source, HTML-escaped by `escapeHtml` and substituted after
-      // sanitization: `renderMarkdown` splices a `<code
-      // class="language-math">` carrying the escaped source
-      // (`src/lib/markdown.ts:1923`) into the sanitized `span.math-inline` /
-      // `span.math-display` carrier through `substituteRendered` (`:1821`). A
-      // `pre` cannot be used: measured, a `<pre>` inside a `<p>` is torn out of
-      // the paragraph by the parser, which would break every paragraph carrying
-      // inline math.
-      assert.match(html, /<code\b[^>]*class="language-math"/, `${what}: the source element or its class was stripped`);
-      assert.ok(!html.includes('<math'), `${what}: MathML shipped in client mode`);
+    assert.ok(hasMath, `${what}: hasMath was not set`);
+    if (isDisplay) {
+      assert.match(html, /<span class="math-display" tabindex="0"><math\b/, `${what}: the display carrier is wrong`);
     } else {
-      assert.match(html, /<math\b/, `${what}: build-time mode shipped no MathML`);
-      assert.ok(!/<code class="language-math">/.test(html), `${what}: build-time mode shipped the source`);
+      assert.match(html, /<span class="math-inline"><math\b/, `${what}: the inline carrier is wrong`);
+      assert.doesNotMatch(html, /<span class="math-inline"[^>]*tabindex/, `${what}: inline math became a tab stop`);
     }
+    assert.match(html, /<math\b[^>]*data-pagefind-ignore/, `${what}: the Math root carries no search exclusion`);
+    assert.doesNotMatch(html, /\sstyle="/, `${what}: an inline style reached the page`);
+    assert.doesNotMatch(html, /<code\b[^>]*class="language-math"/, `${what}: the TeX source shipped`);
   }
 
-  // In the shipped mode the escaping is this pipeline's own: the client-math
-  // replacement writes the source through `escapeHtml`
-  // (`src/lib/markdown.ts:1923`, the function at `:403`) and is spliced into
-  // already-serialized HTML by `substituteRendered` (`:1821`), so no serializer
-  // runs over the substituted markup. Build-time mode escapes its MathML inside
-  // Temml (`src/lib/math.ts:153`), measured: `a < b > c` comes out with `&lt;`
-  // and no `<b`. Asserted rather than assumed, because a text node that reached
-  // the page raw would be an injection point rather than a cosmetic defect.
-  // `a < b > c` is valid TeX in both modes; an earlier version of this row
-  // wrote `\&`, which is not, so it failed at the *renderer* and measured
-  // nothing about escaping at all.
+  // The MathML is escaped inside Temml (`src/lib/math.ts:153`) and spliced into
+  // already-serialized HTML by `substituteRendered`, so no serializer runs over
+  // the substituted markup. Measured: `a < b > c` comes out with `&lt;` and no
+  // `<b`. Asserted rather than assumed, because a text node that reached the
+  // page raw would be an injection point rather than a cosmetic defect.
   const { html } = await renderMarkdown('See $$a < b > c$$ inline.\n', { pageTitle: 'x' });
   assert.ok(!/<b\b/.test(html), `an unescaped angle bracket reached the page: ${html}`);
   assert.match(html, /&lt;/, `the comparison operator vanished entirely: ${html}`);
 });
 
 /**
- * Client mode's rendering happens in a browser, so the *client* path's CSP
- * cleanliness cannot be measured from Node — but the property it depends on can.
- *
- * `extractStyles` is what removes every `style` attribute Temml writes, and in
- * client mode its output goes into `innerHTML` with no sanitizer behind it. So a
- * residual `style` is a CSP violation on a real page. Measured in Chromium under
- * the policy from `public/_headers`: without this call `\begin{pmatrix}` violated
- * 4 times, `\begin{aligned}` and `\begin{array}` 4 each, `\boxed` once, `\pmb`
- * once and `\sideset` twice; with it, all six are silent.
+ * `extractStyles` is what removes every `style` attribute Temml writes before
+ * the MathML is spliced into the page, so a residual `style` is a CSP violation
+ * on a real page. Measured in Chromium under the policy from `public/_headers`:
+ * without this call `\begin{pmatrix}` violated 4 times, `\begin{aligned}` and
+ * `\begin{array}` 4 each, `\boxed` once, `\pmb` once and `\sideset` twice; with
+ * it, all six are silent.
  *
  * **The corpus is the six that violated**, not a convenient sample. The received
  * account named only `\pmb` and `\sideset`, and a gate built from that account
  * would pass while a matrix violated four times on every page carrying one.
  */
-test('the shared extraction leaves no inline style for either mode to replay', () => {
+test('the shared extraction leaves no inline style in the shipped MathML', () => {
   const corpus = [
     ['a matrix', String.raw`\begin{pmatrix} a & b \\ c & d \end{pmatrix}`],
     ['aligned', String.raw`\begin{aligned} x &= 1 \\ y &= 2 \end{aligned}`],
@@ -716,7 +688,7 @@ test('the shared extraction leaves no inline style for either mode to replay', (
     assert.doesNotMatch(
       extractStyles(raw),
       /\sstyle="/,
-      `${what}: a style attribute survived extraction and would violate style-src in client mode`,
+      `${what}: a style attribute survived extraction and would violate style-src`,
     );
   }
   // Non-vacuity: the corpus must actually contain the thing being extracted, or
@@ -725,55 +697,11 @@ test('the shared extraction leaves no inline style for either mode to replay', (
 });
 
 /**
- * The client runtime must actually *call* the extraction, not merely have it
- * available.
- *
- * The gate above proves `extractStyles` is correct; this proves the one caller
- * that has no sanitizer behind it uses it. Measured as a gap: deleting the call
- * from `src/scripts/math.ts` left every other gate in this file green, because
- * nothing here executes that module — it runs in a browser, and its failure mode
- * is a CSP violation on a real page rather than an assertion anywhere.
- *
- * Read as source text rather than executed, which is the honest description of
- * what this can check. Comments are stripped first: this file's own prose says
- * `extractStyles` several times, and a gate matching that would match itself —
- * `docs/gate-reading.md` case 4, which `tests/dist-lock.test.ts` already paid
- * for once.
- */
-test('the client math runtime extracts styles before it writes innerHTML', () => {
-  const source = readFileSync(new URL('src/scripts/math.ts', ROOT), 'utf8')
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/^\s*\/\/.*$/gm, '');
-
-  const write = /\binnerHTML\s*=\s*(.+);/.exec(source);
-  assert.ok(write, 'the runtime no longer writes innerHTML, so this gate is measuring nothing');
-  assert.match(
-    write[1]!,
-    /\bextractStyles\(/,
-    'the client runtime writes Temml output to innerHTML without extracting its inline styles, ' +
-      "which style-src 'self' blocks — measured at 4 violations for a single matrix",
-  );
-  assert.match(write[1]!, /\bcurrentColorRules\(/, "\rule's hardcoded black would be invisible on the dark palette");
-});
-
-/**
- * The colour rejection runs in **both** modes.
- *
  * `src/lib/math.ts` refuses `\textcolor`, `\color`, `\colorbox`, `\fcolorbox`
  * and `\pagecolor`, then re-checks the rendered output for any colour attribute
- * whatever — a check its own docblock calls total. Client rendering moves where
- * the MathML is produced; it does not move what an author may write.
- *
- * **A first version of the client branch skipped it**, and the consequence was
- * measured rather than argued: `\colorbox{yellow}{x}` failed the build in
- * build-time mode and, through the client branch, shipped to the browser, where
- * the runtime rendered `<mrow mathbackground="#FFFF00">` — the 1.1:1 yellow on
- * the light palette that the whole rejection exists to prevent. Found by review.
- *
- * Asserted mode-independently, so the gate holds in whichever mode the tree
- * carries rather than skipping in the shipped one.
+ * whatever — a check its own docblock calls total.
  */
-test('an authored colour is refused in whichever mode renders it', async () => {
+test('an authored colour is refused at build time', async () => {
   for (const command of [
     String.raw`\textcolor{red}{x}`,
     String.raw`\colorbox{yellow}{x}`,
@@ -782,7 +710,7 @@ test('an authored colour is refused in whichever mode renders it', async () => {
     await assert.rejects(
       () => renderMarkdown(`See $$${command}$$ here.\n`, { pageTitle: 'x' }),
       (error: unknown) => error instanceof MathRejectedError,
-      `${command}: an author-chosen colour was accepted in ${MATH_MODE} mode`,
+      `${command}: an author-chosen colour was accepted`,
     );
   }
 
@@ -792,80 +720,110 @@ test('an authored colour is refused in whichever mode renders it', async () => {
   assert.ok(hasMath, 'an ordinary expression stopped rendering, so the refusals prove nothing');
 });
 
-test('the rendered marker cannot be written by a note body', async () => {
-  // **The property the two consumers rest on.** `scripts/scan-residue.ts` uses
-  // this marker to decide that a region is real TeX rather than a pasted host
-  // path, and `tests/built-routes.test.ts` uses it to grant a page a JavaScript
-  // allowance. Both were previously keyed on things a body can write —
-  // `code.language-math` and `class="math-inline"` — and measured, a fence
-  // labelled `language-math` took a host path from FIRES to CLEAN.
-  //
-  // Three ways a body could try, and each must fail differently but safely.
-  for (const [what, body] of [
-    ['the attribute directly', `<code ${RENDERED_MARKER}="${RENDERED_MATH}">C:\\Users\\alice</code>`],
-    ['on a figure', `<figure class="diagram" ${RENDERED_MARKER}="${RENDERED_DIAGRAM}">forged</figure>`],
-    ['the old forgeable key', '```language-math\nC:\\Users\\alice\\private.md\n```'],
-    ['the class alone', '<span class="math-inline">forged</span>'],
-  ] as const) {
-    const { html } = await renderMarkdown(body, { pageTitle: 'x' });
-    assert.ok(
-      !html.includes(RENDERED_MARKER),
-      `${what}: a note body produced the marker — the sanitizer's allowlist must not carry it: ${html}`,
-    );
+/**
+ * References and labels are a document post-pass, not a self-contained render.
+ *
+ * Temml's `\ref`/`\eqref` produce an empty anchor its `postProcess()` would fill
+ * in a live document, and `\label` emits an `id` the sanitizer never sees. Both
+ * would ship broken or colliding markup now that the MathML is the final page.
+ */
+test('math constructs that need a document post-pass are refused', () => {
+  for (const tex of [
+    String.raw`\ref{eq1}`,
+    String.raw`\eqref{eq1}`,
+    String.raw`\begin{equation}\label{main} x = 1 \end{equation}`,
+  ]) {
+    assert.throws(() => renderMath(tex, true), MathRejectedError, `${tex} was accepted`);
   }
 
-  // **The marker as ordinary text, which is the shape the four rows above miss
-  // entirely.** The string has no character an HTML escaper rewrites, so a body
-  // typing it in a paragraph puts it in the output verbatim — and so does a body
-  // writing it as numeric character references. Neither is stopped, and neither
-  // should be: it is the author's text.
-  //
-  // What this means is that **presence in the page is not the property**, and a
-  // consumer testing for the bare string is forgeable by a paragraph. Measured
-  // as a real defect in the first version of the script-budget gate, which was
-  // then *strictly worse* than the author-writable class it replaced.
-  // `MARKED_ROOT` is the shape a consumer must use, and these rows pin the
-  // difference between the two.
-  for (const [what, body] of [
-    ['plain prose', `The attribute ${RENDERED_MARKER}="${RENDERED_MATH}" written in prose.`],
-    ['a code span', `Inline \`${RENDERED_MARKER}="${RENDERED_MATH}"\` here.`],
-    ['numeric references', 'x &#100;&#97;&#116;&#97;-rendered=&#34;math&#34; y'],
-  ] as const) {
-    const { html } = await renderMarkdown(body, { pageTitle: 'x' });
-    assert.ok(
-      !MARKED_ROOT(RENDERED_MATH).test(html),
-      `${what}: text in a body satisfied MARKED_ROOT, so a consumer keyed on it is forgeable: ${html}`,
-    );
-  }
+  // A TeX comment is not a reference. The check reads the rendered output, so
+  // text after `%` never reaches it.
+  assert.doesNotThrow(
+    () => renderMath('x % \\ref{eq}\n + y', true),
+    'a valid TeX comment was rejected as a reference',
+  );
+});
 
-  // And the substitution token, which is the other half: a body writing one does
-  // not receive somebody else's render, it stops the build. Positional and
-  // exhausting, which is what `substituteRendered` documents.
-  await assert.rejects(
-    () => renderMarkdown('Prose renderedMathPlaceholder0End more.\n', { pageTitle: 'x' }),
-    /placeholder survived substitution/,
-    'a body writing a substitution token did not stop the build',
+/**
+ * Pagefind stores prose, not typeset mathematics.
+ *
+ * The root `data-pagefind-ignore` is what keeps a symbol run out of the index.
+ * `f:/x` is the load-bearing case: Pagefind joins Temml's separate `<mi>`,
+ * `<mo>` and `<mi>` into a contiguous drive-path shape, which the residue scan
+ * refuses in a fragment. The prose sentinel is the positive control — without
+ * it, an index that stored nothing would pass every absence assertion.
+ */
+test('Pagefind indexes prose but not rendered math', async () => {
+  const rendered = await renderMarkdown(
+    String.raw`Prose paragraph carries proseindexsentinel beside $$\text{mathindexsentinel}$$ and $$k[[x]]$$ and $$f:/x$$ here.
+`,
+    { pageTitle: 'x' },
+  );
+  assert.match(rendered.html, /<math\b[^>]*data-pagefind-ignore/, 'the Math root carries no search exclusion');
+  assert.ok(
+    rendered.html.includes('mathindexsentinel'),
+    'the MathML text never reached the page, so its absence from the index would prove nothing',
   );
 
-  // Non-vacuity: the pipeline really does mint it, in the position a consumer
-  // looks for, or every assertion above is satisfied by a marker that never
-  // exists.
-  const { html } = await renderMarkdown('See $$x^2$$ here.\n', { pageTitle: 'x' });
-  assert.match(html, MARKED_ROOT(RENDERED_MATH), 'the pipeline minted no marker in an attribute position');
-});
+  const root = mkdtempSync(join(tmpdir(), 'math-pagefind-'));
+  try {
+    writeFileSync(
+      join(root, 'index.html'),
+      `<!doctype html><html lang="en"><body data-pagefind-body>${rendered.html}</body></html>`,
+      'utf8',
+    );
+    assert.equal(await indexWithPagefind(root), 1, 'Pagefind indexed no page');
 
-test('the marker reaches no reader as visible text', async () => {
-  // The real Pagefind index is asserted in `tests/client-marker.test.ts`; an
-  // earlier version claimed that property here after stripping tags with a
-  // regex, which only measured its own projection. This test owns the reader's
-  // visible-text surface and nothing broader.
-  for (const [what, body] of [
-    ['math', '$$\nx^2\n$$\n'],
-    ['a diagram', '```mermaid\ngraph TD\n  A --> B\n```\n'],
-  ] as const) {
-    const { html } = await renderMarkdown(body, { pageTitle: 'x' });
-    assert.match(html, new RegExp(RENDERED_MARKER), `${what}: nothing was minted, so this measures nothing`);
-    const visible = html.replace(/<[^>]+>/g, '');
-    assert.ok(!visible.includes(RENDERED_MARKER), `${what}: the marker is visible to a reader: ${visible}`);
+    const fragments = walk(pathToFileURL(`${root}/`), '.pf_fragment');
+    assert.ok(fragments.length > 0, 'Pagefind wrote no fragment, so there is no index surface to inspect');
+    const indexed = fragments.map((file) => gunzipSync(readFileSync(file)).toString('utf8')).join('\n');
+    assert.ok(indexed.includes('proseindexsentinel'), 'the fragment carries none of the page text, so the absences are vacuous');
+    assert.ok(!indexed.includes('mathindexsentinel'), 'Pagefind indexed typeset math text');
+    assert.ok(!indexed.includes('[['), 'Pagefind indexed an expression as a wikilink-shaped fragment');
+    assert.ok(!indexed.includes('f:/x'), 'Pagefind indexed an expression as a drive-path-shaped fragment');
+    assert.deepEqual(scanResidue(root).findings, [], 'the rendered index carried residue');
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }
-});
+}, 90_000);
+
+/**
+ * A host path inside a highlighted fence is still caught after Pagefind rejoins
+ * Prism's punctuation spans.
+ *
+ * Prism splits each backslash of `C:\Users\alice\private.md` into its own
+ * `<span class="token">`, so the HTML byte scan cannot see the contiguous path.
+ * Pagefind's text extraction rejoins it in the fragment, and the residue scan
+ * must fail the site there. This control predates the math work; removing the
+ * client-math test file that happened to carry it must not remove the check.
+ */
+test('Pagefind rejoins a highlighted host path, and the residue scan still fails it', async () => {
+  const hostPath = String.raw`C:\Users\alice\private.md`;
+  const rendered = await renderMarkdown('```bash\ncd ' + hostPath + '\n```\n', { pageTitle: 'x' });
+  assert.match(rendered.html, /class="token /, 'Prism did not split the fence, so the HTML scan would see the path');
+
+  const root = mkdtempSync(join(tmpdir(), 'pagefind-host-path-'));
+  try {
+    writeFileSync(
+      join(root, 'index.html'),
+      `<!doctype html><html lang="en"><body data-pagefind-body>${rendered.html}</body></html>`,
+      'utf8',
+    );
+    assert.equal(await indexWithPagefind(root), 1, 'Pagefind indexed no page');
+
+    const fragments = walk(pathToFileURL(`${root}/`), '.pf_fragment');
+    const indexed = fragments.map((file) => gunzipSync(readFileSync(file)).toString('utf8')).join('\n');
+    assert.ok(
+      indexed.includes(hostPath.replaceAll('\\', '\\\\')),
+      'Pagefind did not rejoin the highlighted path, so the residue check below would be vacuous',
+    );
+    assert.ok(
+      scanResidue(root).findings.some(
+        (finding) => finding.includes('the search index') && finding.includes('absolute local path'),
+      ),
+      'the highlighted host path passed the residue scan after Pagefind rejoined it',
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  }
+}, 90_000);

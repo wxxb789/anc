@@ -1,16 +1,15 @@
 /**
- * The Temml post-processing both rendering modes need, with no Temml in it.
+ * The Temml post-processing that makes its output satisfy `style-src 'self'`.
  *
- * `src/lib/math.ts` owns the build-time path and imports Temml, so a client
- * runtime importing that module would pull Temml's server-side entry into the
- * page bundle. These two functions are pure string transforms over Temml's
- * output, so they live here and both modes call them.
+ * `src/lib/math.ts` owns the renderer and imports Temml. These two functions are
+ * pure string transforms over Temml's output, kept apart so the transforms can
+ * be tested against the raw renderer without a second Temml entry point.
  *
- * **Extracted because the client path was measured missing them, and the
- * consequence was larger than any brief predicted.** Client mode without
- * {@link extractStyles} lets every `style` attribute Temml writes reach a live
- * DOM `setAttribute`, which is exactly what `style-src 'self'` blocks. Measured
- * in Chromium under the shipped policy, violations per expression:
+ * **Every `style` attribute Temml writes is an inline style, and the shipped
+ * policy blocks every one of them.** The sanitizer would drop them all, which is
+ * why the decision is which declarations *matter*, not how to preserve them.
+ * Measured in Chromium under the shipped policy, an extraction miss is a
+ * violation per styled element:
  *
  * | expression | violations |
  * | --- | --- |
@@ -20,13 +19,6 @@
  * | `\boxed{E=mc^2}` | **1** |
  * | `\pmb{x}` | 1 |
  * | `\sideset{_a^b}{_c^d}\sum` | 2 |
- *
- * The received account was that `\pmb` and `\sideset` are the only violating
- * commands, via three `MathNode.setAttribute` sites in `temml.mjs`. That is true
- * of those three sites and false as a description of the whole: an ordinary
- * matrix violates four times and goes nowhere near them. Running the same
- * extraction the build-time path already runs removes the padding and border
- * cases entirely and leaves the genuinely irreducible pair.
  */
 
 /**
@@ -58,8 +50,8 @@
  * One value in the set is genuinely dynamic — `\raisebox`'s
  * `padding: 2.8892pt 0 0 0`, whose length comes from the author — and it is
  * *dropped*, not reproduced. The raise survives anyway, because Temml also
- * emits `voffset`, a real MathML attribute that the sanitizer keeps and that
- * does the same job. Nothing else in the set depends on author input.
+ * emits `voffset`, a real MathML attribute that this module passes through and
+ * that does the same job. Nothing else in the set depends on author input.
  */
 export const MATH_STYLE_CLASSES: Readonly<Record<string, string>> = {
   'border:1px solid': 'math-boxed',
@@ -79,15 +71,16 @@ export const MATH_STYLE_CLASSES: Readonly<Record<string, string>> = {
  * groups several onto one element: an `array` cell carries
  * `border-bottom:0.06em solid;padding-left:0pt;padding-right:5.9776pt;
  * border-right:0.06em solid` in a single `style`. A declaration the table does
- * not name is dropped — which is what the sanitizer would have done anyway at
- * build time, the difference being that here it is a decision with a measurement
- * behind it rather than an accident of the allowlist. The `mtd` paddings are
- * exactly that case: measured at 0.0% layout effect across 24 expressions,
- * because MathML Core's user-agent stylesheet already supplies them.
+ * not name is dropped — which is what the sanitizer would have done to any
+ * `style` that reached it, the difference being that here it is a decision with
+ * a measurement behind it rather than an accident of the allowlist. The `mtd`
+ * paddings are exactly that case: measured at 0.0% layout effect across 24
+ * expressions, because MathML Core's user-agent stylesheet already supplies
+ * them.
  *
- * **In client mode the sanitizer is not there at all**, which is what makes this
- * function load-bearing rather than tidy: the string goes into `innerHTML`, so
- * an unextracted `style` becomes a real attribute and a real CSP violation.
+ * Without this call the extracted markup still parses and renders, so the
+ * failure is invisible to a markup gate and visible only as a CSP violation in a
+ * browser.
  */
 export function extractStyles(html: string): string {
   return html.replace(

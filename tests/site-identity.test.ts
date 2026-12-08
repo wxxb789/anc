@@ -91,11 +91,10 @@ const OWN_NAME = (
  * the name inside a longer identifier — `ancsite`, `ancMathPlaceholder` — is no
  * longer caught. That is not hypothetical: the math and diagram substitution
  * tokens in `src/lib/markdown.ts` carried exactly that shape and were unbranded
- * in the same change (`renderedMathPlaceholder`), for the reason
- * `src/lib/rendered-marker.ts` records about the marker attribute. **A new
- * identifier that embeds this name is therefore outside this gate**; do not add
- * one. A hyphen counts as a delimiter, so `anc-build-`, `data-anc-`, and
- * `/anc/` all still fail.
+ * in the same change (`renderedMathPlaceholder`). **A new identifier that
+ * embeds this name is therefore outside this gate**; do not add one. A hyphen
+ * counts as a delimiter, so `anc-build-`, `data-anc-`, and `/anc/` all still
+ * fail.
  *
  * What it risks: a future dependency whose minifier emits `anc` as an
  * identifier would turn this red without anything having leaked. That is a false

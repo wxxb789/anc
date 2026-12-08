@@ -33,25 +33,13 @@ import { BuildFailure } from './write-report.ts';
  * `.heading-anchor` is the `#` link every heading carries; indexing it puts a
  * bare `#` into every heading's searchable text.
  *
- * **`code.language-math` is a cost, not a free win, and the cost is stated
- * because it is a real one: a reader can no longer find a note by an expression
- * in it.** Under client rendering the TeX source ships as the fallback a
- * JS-disabled reader sees, and a Pagefind fragment stores extracted *text* with
- * markup stripped — so `f:\mathbb{R} \to \mathbb{C}` arrives in the index with
- * no element around it, where it reads as noise beside the prose and trips the
- * residue scan's `absolute local path` rule with no code region left to exempt
- * it. Measured: the fragment for such a note carries the raw TeX.
- *
- * The alternative is exempting the rule over every fragment, which
- * `scripts/scan-residue.ts` measures as taking a genuinely leaked path with it.
- * Excluding the source from the index is the narrower price, and it is paid by
- * search rather than by the privacy boundary.
- *
- * `src/lib/math.ts` already declines to emit Temml's `<annotation>` copy of the
- * source for the same reason, so this is the same decision applied to the mode
- * where the source is what ships.
+ * Math needs no selector here. It is build-time MathML in the page, and its
+ * root carries `data-pagefind-ignore` (`src/lib/markdown.ts`), so Pagefind
+ * stores the prose around an expression rather than its symbols — and a symbol
+ * run such as `f:/x` cannot arrive in a fragment as a contiguous drive-path
+ * shape the residue scan would refuse.
  */
-const EXCLUDE_SELECTORS = ['.heading-anchor', 'code.language-math'];
+const EXCLUDE_SELECTORS = ['.heading-anchor'];
 
 const DIST = fileURLToPath(new URL('../dist', import.meta.url));
 

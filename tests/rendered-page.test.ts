@@ -42,7 +42,8 @@ import { afterAll, beforeAll, test, type TestContext } from 'vitest';
 import type { AddressInfo } from 'node:net';
 import type { Browser, BrowserContext, ConsoleMessage, Page } from 'playwright';
 
-import { assetDimensions, entries, getEntry } from '../src/lib/content.ts';
+import { assetDimensions, entries, getEntry, publishedAssets } from '../src/lib/content.ts';
+import { renderMarkdown } from '../src/lib/markdown.ts';
 import { collectionNeighbours } from '../src/lib/relations.ts';
 import { localGraph } from '../src/lib/graph.ts';
 import { noteRoute } from '../src/lib/routes.ts';
@@ -764,6 +765,86 @@ test.runIf(entries.length > 1)(
   },
   120_000,
 );
+
+/**
+ * Typeset mathematics is readable with scripting disabled.
+ *
+ * Math is final MathML in the markup, so each expression must occupy a laid-out
+ * box with scripting off and no TeX source beside it. `visit` fails on any
+ * console error, which is the CSP surface: a blocked stylesheet logs one.
+ * Display math keeps its focusable scroll container (WCAG 2.1.1).
+ */
+test('math is typeset and readable with scripting disabled', async (context) => {
+  const browser = requireBrowser(context);
+  // The expectation is the fixture, not the renderer's own report: if the
+  // renderer stopped producing MathML this must fail here rather than empty the
+  // route list and skip. The published corpus has no such note, so only that
+  // corpus skips.
+  const fixture = entries.find((entry) => entry.slug === 'math-and-diagrams');
+  if (fixture === undefined) {
+    return context.skip('the published corpus has no math fixture — run `pnpm run build:fixture`');
+  }
+  const rendered = await renderMarkdown(fixture.markdown, {
+    pageTitle: fixture.title,
+    publishedAssets,
+    assetDimensions,
+  });
+  assert.ok(rendered.hasMath, 'the math fixture no longer reports math');
+  const expected = [{ route: noteRoute(fixture.slug), display: true, inline: true }];
+
+  const browserContext = await browser.newContext({
+    javaScriptEnabled: false,
+    viewport: { width: 800, height: VIEWPORT_HEIGHT_PX },
+  });
+  const page = await browserContext.newPage();
+  try {
+    let displayPages = 0;
+    for (const { route, display, inline } of expected) {
+      await visit(page, route);
+      const state = await page.evaluate(() => {
+        const maths = [...document.querySelectorAll<HTMLElement>('math')];
+        return {
+          count: maths.length,
+          unrendered: maths.filter((math) => {
+            const box = math.getBoundingClientRect();
+            const style = getComputedStyle(math);
+            return box.width <= 0 || box.height <= 0 || style.display === 'none' || style.visibility === 'hidden';
+          }).length,
+          ignored: maths.filter((math) => math.hasAttribute('data-pagefind-ignore')).length,
+          hiddenFromAccessibility: maths.filter((math) => math.closest('[aria-hidden="true"]') !== null).length,
+          displayHosts: document.querySelectorAll<HTMLElement>('.math-display').length,
+          displayFocusable: [...document.querySelectorAll<HTMLElement>('.math-display')].every(
+            (host) => host.tabIndex === 0,
+          ),
+          sources: document.querySelectorAll('code.language-math').length,
+          inlineCount: maths.filter((math) => math.getAttribute('display') !== 'block').length,
+          displayCount: maths.filter((math) => math.getAttribute('display') === 'block').length,
+        };
+      });
+      assert.ok(state.count > 0, `${route}: reports math but renders no MathML`);
+      assert.equal(state.unrendered, 0, `${route}: ${state.unrendered} expression(s) occupy no box with scripting disabled`);
+      assert.equal(state.ignored, state.count, `${route}: a Math root is missing data-pagefind-ignore`);
+      assert.equal(
+        state.hiddenFromAccessibility,
+        0,
+        `${route}: ${state.hiddenFromAccessibility} expression(s) are hidden from the accessibility tree`,
+      );
+      assert.equal(state.sources, 0, `${route}: the TeX source is still present`);
+      if (inline) {
+        assert.ok(state.inlineCount > 0, `${route}: the corpus has inline math but the page renders none`);
+      }
+      if (display) {
+        assert.ok(state.displayCount > 0, `${route}: the corpus has display math but the page renders none`);
+        assert.equal(state.displayHosts, state.displayCount, `${route}: a display expression has no carrier span`);
+        assert.ok(state.displayFocusable, `${route}: the display-math scroll container lost its keyboard stop`);
+        displayPages += 1;
+      }
+    }
+    assert.ok(displayPages > 0, 'the corpus carries no display expression, so the scroll-container check proved nothing');
+  } finally {
+    await browserContext.close();
+  }
+}, 120_000);
 
 /**
  * The controls *are* offered once scripting is available.

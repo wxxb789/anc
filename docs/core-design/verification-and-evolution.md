@@ -23,6 +23,7 @@ checks and unavailable full-suite prerequisites honestly.
 | Metadata accessibility/order | Effective language reaches every rendered note summary; alias order matches authored YAML and static HTML | Mixed-language expansion, default-language fallback, and non-alphabetical aliases catch missing language or lexical reordering |
 | DB integrity | Correct application ID/version, integrity `ok`, empty FK check | Wrong ID/version, altered bytes, malformed schema and truncated file fail |
 | Determinism | Two fresh builds under one pinned toolchain yield equal DB hashes; shuffled discovery yields the same rows | Change public metadata and confirm expected projection/hash changes |
+| Build-time math | Every inline and display expression is sanitized MathML with no inline style, readable with scripting disabled; Pagefind stores the prose and no TeX | A math runtime chunk ships, a `style=` attribute reaches a page, or `k[[x]]` reaches a search fragment |
 | Removal | Rebuild removes the note, incident edges, unused aliases/tags, route, feed/sitemap and Pagefind records | Re-include a removed note without new ledger review; release fails |
 | Output inventory | Exactly the bound DB and package-owned JS/WASM are present | Stale second DB, journal, extra JSON index, private IR or source map fails |
 | Output scanning | Scan every stored text value plus raw/decoded output using the existing policies | Plant a forbidden value inside a SQLite record and a secret in an overflow-page value; both are detected |

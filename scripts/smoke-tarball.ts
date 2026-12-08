@@ -757,7 +757,8 @@ async function main(): Promise<number> {
     assert(welcome.includes('Welcome · Foreign Garden'), 'configured title did not reach the note page');
     assert(welcome.includes('href="/private/"'), 'the withheld-note link is not live');
     assert(welcome.includes('href="/notes/second/"'), 'the public link to the second note is absent');
-    assert(welcome.includes('language-math'), 'client math fallback did not ship');
+    assert(welcome.includes('<math'), 'build-time MathML did not ship');
+    assert(!welcome.includes('language-math'), 'the TeX source shipped instead of MathML');
     // The diagram is rendered at build time: the figure carries the fence's
     // syntax name and the SVG itself, where the deleted client runtime shipped
     // the `language-mermaid` source fallback instead.

@@ -391,9 +391,8 @@ export function compilePackage(destination: string): { compiled: number; rewritt
   // compiled — the `.astro` components, `bin/anc.mjs`, and
   // `astro.config.mjs`. All three reference `.ts` paths that no longer exist in
   // the tarball: the CLI loads each build step with `await
-  // import('../scripts/x.ts')`, and the config imports `./src/lib/math-mode.ts`
-  // and names its runtime stub inside a `new URL(...)`. Walking the staged
-  // tree rather than naming the files means a component or script added later
+  // import('../scripts/x.ts')`, and the config imports `./scripts/load-config.ts`.
+  // Walking the staged tree rather than naming the files means a component or script added later
   // is covered with nothing to remember.
   const carriers = filesUnder(
     destination,
