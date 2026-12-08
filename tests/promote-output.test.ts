@@ -64,7 +64,7 @@ test('the promoted directory keeps the staging root mode', async () => {
 
 test('a second promotion of a long output name still succeeds', async () => {
   const { root, staging } = workspace();
-  const long = join(root, 'd'.repeat(130));
+  const long = join(root, 'd'.repeat(240));
   try {
     seed(staging, 'new');
     seed(long, 'old');
@@ -72,7 +72,7 @@ test('a second promotion of a long output name still succeeds', async () => {
     seed(staging, 'newer');
     await promote(staging, long);
     assert.equal(readFileSync(join(long, 'index.html'), 'utf8'), 'newer');
-    assert.deepEqual(readdirSync(root).sort(), ['d'.repeat(130), 'staging']);
+    assert.deepEqual(readdirSync(root).sort(), ['d'.repeat(240), 'staging']);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

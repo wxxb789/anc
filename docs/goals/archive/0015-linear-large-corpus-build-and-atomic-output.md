@@ -85,7 +85,7 @@ None. Independent of `0014` and `0016`; may run in parallel.
 ## Completion record
 
 Implementation: branch `wxxb789/anc-0015` off `main` at `2979a2a`, implementation
-commit `@@IMPL@@`, PR #@@PR@@.
+commit `bd0dece7`, PR #75.
 
 ### What changed
 

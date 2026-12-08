@@ -82,7 +82,10 @@ export async function promote(
   const ops = { ...DEFAULTS, ...operations };
   const parent = dirname(outDirectory);
   await mkdir(parent, { recursive: true });
-  const prefix = '.' + basename(outDirectory) + '.anc-incoming-';
+  // A fixed prefix plus mkdtemp's random suffix: deriving it from the output
+  // basename would make a legitimate long `--out` component overflow NAME_MAX
+  // before the first rename.
+  const prefix = '.anc-incoming-';
   const incoming = await ops.makeTemporary(parent, prefix);
 
   try {
