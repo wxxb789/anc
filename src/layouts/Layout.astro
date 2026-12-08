@@ -310,6 +310,15 @@ const metaPolicy = (() => {
       if (document.querySelector('.toc')) {
         void import('../scripts/toc-active.ts');
       }
+      if (document.querySelector('.prose[data-image-zoom]')) {
+        void import('../scripts/image-zoom.ts');
+      }
+      if (document.querySelector('.prose[data-table-enhance]')) {
+        void import('../scripts/table-enhance.ts');
+      }
+      if (document.querySelector('.prose[data-formula-copy]')) {
+        void import('../scripts/formula-copy.ts');
+      }
       if (document.querySelector('#tag-browser')) {
         void import('../scripts/tag-browser.ts');
       }

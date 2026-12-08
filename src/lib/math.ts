@@ -23,10 +23,20 @@
  */
 
 import temml from 'temml';
+import { createRequire } from 'node:module';
 import { currentColorRules, extractStyles, MATH_STYLE_CLASSES } from './math-output.ts';
 
 export { MATH_STYLE_CLASSES };
 
+/*
+ * mhchem is a CommonJS side-effect script that registers `\ce` and `\pu` on the
+ * `temml` object it finds in scope. It is not an ES module and exports nothing,
+ * so the package's own script is evaluated once here, at build time.
+ */
+const globalScope = globalThis as typeof globalThis & { temml?: typeof temml };
+globalScope.temml = temml;
+createRequire(import.meta.url)('temml/contrib/mhchem/mhchem.js');
+delete globalScope.temml;
 
 /**
  * TeX constructs rejected outright, each because it would put something in the

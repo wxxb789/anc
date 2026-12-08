@@ -1,0 +1,58 @@
+/*
+ * Image zoom, loaded only on a note page that contains a standalone described
+ * image. `image-zoom.ts` marks those images and creates the dialog; this sheet
+ * supplies every appearance, because `style-src 'self'` forbids an inline one.
+ */
+
+.prose img[data-zoomable] {
+  cursor: zoom-in;
+}
+
+.prose img[data-zoomable]:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 3px;
+}
+
+.image-zoom-dialog {
+  max-width: min(92vw, 80rem);
+  max-height: 92vh;
+  padding: var(--space-4);
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--elevation-2);
+}
+
+.image-zoom-dialog::backdrop {
+  background: color-mix(in srgb, var(--color-text) 72%, transparent);
+}
+
+.image-zoom-close-form {
+  margin: 0 0 var(--space-3);
+  text-align: right;
+}
+
+.image-zoom-close {
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-alt);
+  color: var(--color-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.image-zoom-image {
+  display: block;
+  max-width: 100%;
+  max-height: 78vh;
+  margin-inline: auto;
+}
+
+.image-zoom-caption {
+  margin: var(--space-3) 0 0;
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+  text-align: center;
+}

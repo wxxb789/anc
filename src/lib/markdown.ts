@@ -18,6 +18,7 @@ import {
   diagramCaption,
   headingPlugin,
   imageFigurePlugin,
+  imageZoomPlugin,
   mathPlugin,
   tablePlugin,
   taskListPlugin,
@@ -47,12 +48,21 @@ export interface RenderedNote {
   hasCode: boolean;
   hasMath: boolean;
   hasMermaid: boolean;
+  hasTable: boolean;
+  hasTimeline: boolean;
+  hasZoomableImage: boolean;
+  hasFormulaCard: boolean;
 }
 
-/** The four localized chrome strings this renderer emits inside article HTML. */
+/** The localized chrome strings this renderer emits inside article HTML. */
 export type ArticleChrome = Pick<
   Translation,
-  'headingAnchorLabel' | 'diagramCaption' | 'footnotesHeading' | 'footnoteBackLabel'
+  | 'headingAnchorLabel'
+  | 'diagramCaption'
+  | 'footnotesHeading'
+  | 'footnoteBackLabel'
+  | 'calloutTitle'
+  | 'tableRegionLabel'
 >;
 
 export interface RenderOptions {
@@ -154,6 +164,10 @@ export async function renderMarkdown(markdown: string, options: RenderOptions = 
     hasCode: false,
     hasMath: false,
     hasMermaid: false,
+    hasTable: false,
+    hasTimeline: false,
+    hasZoomableImage: false,
+    hasFormulaCard: false,
   };
   const diagrams: DiagramRequest[] = [];
   const maths: MathRequest[] = [];
@@ -162,12 +176,13 @@ export async function renderMarkdown(markdown: string, options: RenderOptions = 
     features: featuresFor(chrome),
     hastPlugins: [
       headingPlugin(collected, options.pageTitle, chrome.headingAnchorLabel),
-      calloutPlugin(),
+      calloutPlugin(chrome.calloutTitle),
       mathPlugin(collected, maths),
       codePlugin(collected, diagrams, chrome.diagramCaption),
       imageFigurePlugin(),
       taskListPlugin(),
-      tablePlugin(),
+      tablePlugin(collected, chrome.tableRegionLabel),
+      imageZoomPlugin(collected),
     ],
   });
 
@@ -205,5 +220,9 @@ export async function renderMarkdown(markdown: string, options: RenderOptions = 
     hasCode: collected.hasCode,
     hasMath: collected.hasMath,
     hasMermaid: collected.hasMermaid,
+    hasTable: collected.hasTable,
+    hasTimeline: collected.hasTimeline,
+    hasZoomableImage: collected.hasZoomableImage,
+    hasFormulaCard: collected.hasFormulaCard,
   };
 }

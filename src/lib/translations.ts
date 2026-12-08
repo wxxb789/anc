@@ -168,6 +168,22 @@ export interface Translation {
   footnotesHeading: string;
   footnoteBackLabel: (reference: string) => string;
   diagramCaption: (kind: string) => string;
+  calloutTitle: (kind: string) => string;
+  imageZoomLabel: string;
+  imageZoomDialog: string;
+  imageZoomClose: string;
+  tableRegionLabel: (index: number) => string;
+  tableExpand: string;
+  tableRestore: string;
+  tableClose: string;
+  tableDialogLabel: string;
+  tableFilterLabel: string;
+  tableFilterPlaceholder: string;
+  tableSortLabel: string;
+  tableStatus: string;
+  formulaCopy: string;
+  formulaCopied: string;
+  formulaCopyFailed: string;
   outgoingHeading: string;
   outgoingEmpty: string;
   backlinksHeading: string;
@@ -236,6 +252,13 @@ export interface Translation {
   withheldDescription: string;
   withheldBody: string;
   withheldPermanence: string;
+}
+
+/** Capitalize a callout kind's own words: `warning-box` becomes `Warning box`. */
+function titleCase(kind: string): string {
+  return kind
+    .replaceAll('-', ' ')
+    .replace(/(^|\s)(\p{L})/gu, (_match, lead: string, letter: string) => lead + letter.toUpperCase());
 }
 
 const EN = {
@@ -362,6 +385,22 @@ const EN = {
   footnotesHeading: 'Footnotes',
   footnoteBackLabel: (reference) => `Back to reference ${reference}`,
   diagramCaption: (kind) => `${kind} diagram`,
+  calloutTitle: (kind) => titleCase(kind),
+  imageZoomLabel: 'Zoom image: {alt}',
+  imageZoomDialog: 'Image viewer',
+  imageZoomClose: 'Close image',
+  tableRegionLabel: (index) => `Table ${index}`,
+  tableExpand: 'Expand table',
+  tableRestore: 'Restore table',
+  tableClose: 'Close table',
+  tableDialogLabel: 'Expanded table',
+  tableFilterLabel: 'Filter rows',
+  tableFilterPlaceholder: 'Filter rows…',
+  tableSortLabel: 'Sort by {column}',
+  tableStatus: '{visible} of {total} rows shown',
+  formulaCopy: 'Copy TeX',
+  formulaCopied: 'Copied',
+  formulaCopyFailed: 'Copy failed',
   outgoingHeading: 'Links to',
   outgoingEmpty: 'This note links to no other published note.',
   backlinksHeading: 'Linked from',
@@ -451,6 +490,27 @@ const EN = {
     'This is not a page that fills in later. Nothing about the excluded note is scheduled for ' +
     'publication, and this address will say the same thing whenever you return to it.',
 } as const satisfies Translation;
+
+/** Chinese titles for the callout kinds Obsidian documents, keyed by marker. */
+const ZH_CALLOUT_TITLES: Readonly<Record<string, string>> = {
+  note: '注意',
+  tip: '提示',
+  warning: '警告',
+  danger: '危险',
+  info: '信息',
+  success: '完成',
+  question: '问题',
+  quote: '引用',
+  example: '示例',
+  abstract: '摘要',
+  summary: '摘要',
+  todo: '待办',
+  failure: '失败',
+  bug: '缺陷',
+  caution: '小心',
+  important: '重要',
+  attention: '关注',
+};
 
 /** Simplified Chinese (measure-word counts without plurals, full-width punctuation, modifier-before-head). */
 const ZH_CN = {
@@ -574,6 +634,22 @@ const ZH_CN = {
   footnotesHeading: '脚注',
   footnoteBackLabel: (reference) => `返回正文引用 ${reference}`,
   diagramCaption: (kind) => `${kind} 图示`,
+  calloutTitle: (kind) => ZH_CALLOUT_TITLES[kind] ?? `标注：${kind}`,
+  imageZoomLabel: '放大图片：{alt}',
+  imageZoomDialog: '图片查看器',
+  imageZoomClose: '关闭图片',
+  tableRegionLabel: (index) => `表格 ${index}`,
+  tableExpand: '展开表格',
+  tableRestore: '还原表格',
+  tableClose: '关闭表格',
+  tableDialogLabel: '已展开的表格',
+  tableFilterLabel: '筛选行',
+  tableFilterPlaceholder: '筛选行…',
+  tableSortLabel: '按 {column} 排序',
+  tableStatus: '显示 {visible} / {total} 行',
+  formulaCopy: '复制 TeX',
+  formulaCopied: '已复制',
+  formulaCopyFailed: '复制失败',
   outgoingHeading: '链出笔记',
   outgoingEmpty: '这篇笔记没有链接到其他公开笔记。',
   backlinksHeading: '链入笔记',

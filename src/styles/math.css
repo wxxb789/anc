@@ -312,9 +312,9 @@ mtable.tml-small mtd {
 /*
  * This projection's own rules.
  *
- * Six classes reproducing the inline declarations that measurably change
- * layout. `src/lib/math.ts` documents which they are, how they were chosen —
- * by dropping each property group in a real browser and re-measuring — and why
+ * Classes reproducing the inline declarations that measurably change layout.
+ * `src/lib/math.ts` documents which they are, how they were chosen — by
+ * dropping each property group in a real browser and re-measuring — and why
  * the other 33 declarations Temml emits need no rule at all.
  */
 
@@ -344,6 +344,28 @@ mtable.tml-small mtd {
 
 .math-cell-tight-bottom {
   padding-bottom: 0;
+}
+
+/*
+ * mhchem positions isotope prescripts with a relative frame and an absolutely
+ * placed script. Without these four rules the numbers detach from the element
+ * they qualify, so the declarations are reproduced as classes like the six
+ * layout-bearing ones above.
+ */
+.math-prescript-frame {
+  position: relative;
+}
+
+.math-prescript-script {
+  position: absolute;
+}
+
+.math-prescript-right {
+  right: 0;
+}
+
+.math-prescript-bottom {
+  bottom: 0;
 }
 
 /*

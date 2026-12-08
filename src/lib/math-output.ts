@@ -61,6 +61,10 @@ export const MATH_STYLE_CLASSES: Readonly<Record<string, string>> = {
   'padding:0': 'math-cell-tight',
   'padding-top:0': 'math-cell-tight-top',
   'padding-bottom:0': 'math-cell-tight-bottom',
+  'position:relative': 'math-prescript-frame',
+  'position:absolute': 'math-prescript-script',
+  'right:0': 'math-prescript-right',
+  'bottom:0': 'math-prescript-bottom',
 };
 
 /**

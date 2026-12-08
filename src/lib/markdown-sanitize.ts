@@ -4,8 +4,10 @@
  * Enforces the explicit tag/attribute/class/scheme allowlist, rewrites internal
  * `/<slug>/` hrefs, validates published image sources and delivery origins,
  * attaches intrinsic dimensions and eager/lazy loading, denies raw-HTML id
- * decoys, neutralizes orphan `figcaption` elements, and pins keyboard-focusable
- * `tabindex="0"` on scrollable containers.
+ * decoys, neutralizes orphan `figcaption` and `summary` elements, pins the
+ * table region's role and label, validates callout and formula-card
+ * attributes, and pins keyboard-focusable `tabindex="0"` on scrollable
+ * containers.
  */
 
 import sanitizeHtml from 'sanitize-html';
@@ -45,6 +47,7 @@ const POLICY: sanitizeHtml.IOptions = {
     'bdi', 'bdo', 'wbr', 'ruby', 'rt', 'rp', 'dfn',
     'ul', 'ol', 'li', 'dl', 'dt', 'dd',
     'blockquote', 'pre', 'code', 'figure', 'figcaption', 'section', 'div',
+    'details', 'summary',
     'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption', 'colgroup', 'col',
     'a', 'img', 'input',
   ],
@@ -68,8 +71,11 @@ const POLICY: sanitizeHtml.IOptions = {
     ol: ['class', 'start'],
     section: ['class', 'data-footnotes'],
     blockquote: ['class', 'cite', 'data-callout'],
-    figure: ['class', 'data-code-language', 'data-diagram'],
-    div: ['class', 'tabindex'],
+    figure: ['class', 'data-code-language', 'data-diagram', 'data-formula-kind', 'data-formula-tex'],
+    figcaption: ['class'],
+    div: ['class', 'tabindex', 'role', 'aria-label'],
+    details: ['class', 'open', 'data-callout'],
+    summary: ['class'],
     input: ['type', 'checked', 'disabled', 'aria-label'],
     th: ['colspan', 'rowspan', 'scope', 'data-align'],
     td: ['colspan', 'rowspan', 'data-align'],
@@ -84,17 +90,22 @@ const POLICY: sanitizeHtml.IOptions = {
   allowedClasses: {
     a: ['heading-anchor', 'data-footnote-backref'],
     code: ['language-*'],
-    span: ['token', 'token-*', 'math-inline', 'math-display'],
     h2: ['sr-only'],
-    li: ['task-list-item'],
     ul: ['contains-task-list'],
-    ol: [],
     section: ['footnotes'],
     blockquote: ['callout', 'callout-*'],
-    figure: ['code-block', 'diagram', 'image-figure'],
-    div: ['diagram-canvas', 'table-scroll'],
+    details: ['callout', 'callout-*'],
+    summary: ['callout-title'],
+    figure: ['code-block', 'diagram', 'image-figure', 'formula-card'],
+    figcaption: ['formula-card-header'],
+    div: ['diagram-canvas', 'table-scroll', 'formula-card-body'],
     pre: [],
-    strong: ['callout-title'],
+    strong: ['callout-title', 'vertical-timeline-title'],
+    ol: ['vertical-timeline'],
+    li: ['task-list-item', 'vertical-timeline-item'],
+    time: ['vertical-timeline-date'],
+    span: ['token', 'token-*', 'math-inline', 'math-display', 'vertical-timeline-tag', 'formula-card-label'],
+    p: ['vertical-timeline-body'],
   },
   allowedSchemes: ['http', 'https', 'mailto'],
   allowedSchemesByTag: { img: ['http', 'https', 'data'] },
@@ -136,7 +147,7 @@ export function extractRawHtmlIds(html: string): string[] {
  * Predict whether `sanitize-html`'s post-transform scheme check will retain
  * `source`, so eager-lead image assignment is never spent on a stripped `src`.
  */
-function imageSourceSurvivesPolicy(source: string | undefined): source is string {
+export function imageSourceSurvivesPolicy(source: string | undefined): source is string {
   if (source === undefined) return false;
   if (/^data:/i.test(source) && !SAFE_IMAGE_DATA_URI.test(source)) return false;
 
@@ -255,12 +266,46 @@ export function sanitizeRenderedHtml(
           },
         };
       },
-      figcaption: (tagName) => {
+      figcaption: (tagName, attribs) => {
         // `onOpenTag` already pushed `'figcaption'` at `length - 1`, so `length - 2` is its parent.
         const parent = openTags[openTags.length - 2];
         return parent === 'figure'
-          ? { tagName, attribs: {} }
+          ? { tagName, attribs }
           : { tagName: 'span', attribs: {} };
+      },
+      summary: (tagName, attribs) => {
+        // `onOpenTag` already pushed `'summary'` at `length - 1`, so `length - 2` is its parent.
+        const parent = openTags[openTags.length - 2];
+        return parent === 'details'
+          ? { tagName, attribs }
+          : { tagName: 'span', attribs: {} };
+      },
+      details: (tagName, attribs) => {
+        const { open, 'data-callout': callout, ...rest } = attribs;
+        return {
+          tagName,
+          attribs: {
+            ...rest,
+            ...(typeof callout === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(callout)
+              ? { 'data-callout': callout }
+              : {}),
+            ...(open === undefined ? {} : { open: '' }),
+          },
+        };
+      },
+      figure: (tagName, attribs) => {
+        const isFormula = (attribs['class'] ?? '').split(/\s+/).includes('formula-card');
+        const { 'data-formula-kind': kind, 'data-formula-tex': tex, ...rest } = attribs;
+        return {
+          tagName,
+          attribs: {
+            ...rest,
+            ...(isFormula && (kind === 'math' || kind === 'chem')
+              ? { 'data-formula-kind': kind }
+              : {}),
+            ...(isFormula && typeof tex === 'string' ? { 'data-formula-tex': tex } : {}),
+          },
+        };
       },
       input: (tagName, attribs) => {
         const label = attribs['aria-label'];
@@ -283,11 +328,21 @@ export function sanitizeRenderedHtml(
         return { tagName, attribs: isScrollable ? { ...rest, tabindex: '0' } : rest };
       },
       div: (tagName, attribs) => {
-        const { tabindex: _dropped, ...rest } = attribs;
-        const isScrollable = (attribs['class'] ?? '')
-          .split(/\s+/)
-          .some((name) => name === 'diagram-canvas' || name === 'table-scroll');
-        return { tagName, attribs: isScrollable ? { ...rest, tabindex: '0' } : rest };
+        const { tabindex: _tabindex, role, 'aria-label': label, ...rest } = attribs;
+        const classes = (attribs['class'] ?? '').split(/\s+/);
+        const isTableRegion = classes.includes('table-scroll');
+        const isScrollable =
+          isTableRegion || classes.includes('diagram-canvas') || classes.includes('formula-card-body');
+        const name = typeof label === 'string' ? boundLabel(label) : '';
+        return {
+          tagName,
+          attribs: {
+            ...rest,
+            ...(isTableRegion && role === 'region' ? { role: 'region' } : {}),
+            ...(name === '' ? {} : { 'aria-label': name }),
+            ...(isScrollable ? { tabindex: '0' } : {}),
+          },
+        };
       },
     },
   });

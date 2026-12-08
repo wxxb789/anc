@@ -1,0 +1,59 @@
+/*
+ * A vertical timeline, loaded only on a note page that contains a `timeline`
+ * fence. The markup is build-time and needs no script; every colour is a theme
+ * token, so all seven presets and both schemes carry the same readable shape.
+ */
+
+.vertical-timeline {
+  margin: var(--space-6) 0;
+  padding: 0 0 0 var(--space-6);
+  border-left: 2px solid var(--color-line-strong);
+  list-style: none;
+}
+
+.vertical-timeline-item {
+  position: relative;
+  padding-bottom: var(--space-4);
+  break-inside: avoid;
+}
+
+.vertical-timeline-item::before {
+  content: '';
+  position: absolute;
+  top: 0.45em;
+  left: calc(var(--space-6) * -1 - 4px);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-accent);
+}
+
+.vertical-timeline-date {
+  display: block;
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.vertical-timeline-title {
+  display: block;
+  color: var(--color-text);
+  font-weight: 600;
+}
+
+.vertical-timeline-tag {
+  display: inline-block;
+  margin-top: var(--space-1);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-accent);
+  font-size: var(--text-xs);
+}
+
+.vertical-timeline-body {
+  margin: var(--space-1) 0 0;
+  color: var(--color-muted);
+  /* YAML block scalars keep their line breaks; a reader should see them. */
+  white-space: pre-line;
+}

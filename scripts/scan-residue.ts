@@ -164,15 +164,25 @@ const CODE_EXEMPT: ReadonlySet<string> = new Set(['unresolved [[wikilink]]']);
  * **Every ambiguous shape fails closed**, measured: an unclosed `<code>`, a
  * `</code>` inside an attribute value, and a stray between two fences are all
  * still reported. That is the direction an exemption has to err in.
+ *
+ * A formula card's `data-formula-tex` is its TeX source — code by the same reading, so a legitimate
+ * `[[` in it is blanked, on `<figure class="formula-card">` and on no other element.
  */
 function withoutCodeRegions(text: string): string {
-  return text.replace(
-    /<(pre|code)(\s[^>]*)?>([\s\S]*?)<\/\1>/gi,
-    (whole, tag: string, _attributes: string | undefined, body: string) =>
-      whole.slice(0, whole.length - body.length - `</${tag}>`.length) +
-      ' '.repeat(body.length) +
-      `</${tag}>`,
-  );
+  return text
+    .replace(
+      /<(pre|code)(\s[^>]*)?>([\s\S]*?)<\/\1>/gi,
+      (whole, tag: string, _attributes: string | undefined, body: string) =>
+        whole.slice(0, whole.length - body.length - `</${tag}>`.length) +
+        ' '.repeat(body.length) +
+        `</${tag}>`,
+    )
+    .replace(/<figure\b[^>]*>/gi, (tag) =>
+      /\bclass="[^"]*\bformula-card\b/.test(tag)
+        ? tag.replace(/\bdata-formula-tex="([^"]*)"/gi, (attribute, value: string) =>
+            attribute.slice(0, attribute.length - value.length - 1) + ' '.repeat(value.length) + '"')
+        : tag,
+    );
 }
 
 /**
@@ -852,7 +862,7 @@ export function scanResidue(root: string = DIST): {
           ? text
           : isDatabase
             ? withoutMarkdownCode(text)
-            : text.includes('<code') || text.includes('<pre')
+            : text.includes('<code') || text.includes('<pre') || text.includes('data-formula-tex')
               ? withoutCodeRegions(text)
               : text;
         // A database stores Markdown source, and the reader receives what a

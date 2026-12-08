@@ -9,7 +9,9 @@ import Slugger from 'github-slugger';
 import { runHighlighterWithAstro } from '@astrojs/prism/dist/highlighter';
 import prismComponents from 'prismjs/components.json' with { type: 'json' };
 import type { Translation } from './translations.ts';
-import { boundLabel, extractRawHtmlIds } from './markdown-sanitize.ts';
+import { boundLabel, extractRawHtmlIds, imageSourceSurvivesPolicy } from './markdown-sanitize.ts';
+import { delimitedTableNode, parseDelimitedTable } from './table-data.ts';
+import { parseTimeline, timelineNode } from './timeline.ts';
 
 /** A heading authored in the Markdown body, in document order. */
 export interface Heading {
@@ -40,6 +42,10 @@ export interface CollectedNoteMetadata {
   hasCode: boolean;
   hasMath: boolean;
   hasMermaid: boolean;
+  hasTable: boolean;
+  hasTimeline: boolean;
+  hasZoomableImage: boolean;
+  hasFormulaCard: boolean;
 }
 
 /**
@@ -52,8 +58,16 @@ export const MATH_TOKEN_PREFIX = 'renderedMathPlaceholder';
 const MATH_TOKEN_SUFFIX = 'End';
 
 const MATH_LANGUAGE = 'math';
+const CHEM_LANGUAGE = 'chem';
 const MERMAID_LANGUAGE = 'mermaid';
-const UNHIGHLIGHTED_LANGUAGES: ReadonlySet<string> = new Set([MATH_LANGUAGE, MERMAID_LANGUAGE]);
+const TIMELINE_LANGUAGE = 'timeline';
+const CSV_LANGUAGE = 'csv';
+const TSV_LANGUAGE = 'tsv';
+const UNHIGHLIGHTED_LANGUAGES: ReadonlySet<string> = new Set([
+  MATH_LANGUAGE,
+  CHEM_LANGUAGE,
+  MERMAID_LANGUAGE,
+]);
 
 const PRISM_LANGUAGES: ReadonlySet<string> = new Set(
   Object.entries(prismComponents.languages).flatMap(([id, meta]) =>
@@ -169,6 +183,165 @@ function fenceLanguage(data: unknown): string | undefined {
   if (typeof data !== 'object' || data === null) return undefined;
   const lang = (data as Record<string, unknown>)['lang'];
   return typeof lang === 'string' ? lang : undefined;
+}
+
+function fenceMeta(data: unknown): string | undefined {
+  if (typeof data !== 'object' || data === null) return undefined;
+  const meta = (data as Record<string, unknown>)['meta'];
+  return typeof meta === 'string' ? meta : undefined;
+}
+
+/** `title="…"` / `label="…"` in a fence info string, quoted or bare. */
+function fenceAttributes(meta: string | undefined): { title?: string; label?: string } {
+  const found: { title?: string; label?: string } = {};
+  if (meta === undefined) return found;
+  const pattern = /(?:^|\s)(title|label)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"']+))/g;
+  for (const match of meta.matchAll(pattern)) {
+    const key = match[1] as 'title' | 'label';
+    const value = (match[2] ?? match[3] ?? match[4] ?? '').trim();
+    if (value !== '') found[key] = value;
+  }
+  return found;
+}
+
+/**
+ * Split leading `% title:` / `% label:` comment lines off a TeX body.
+ *
+ * A percent comment is ordinary TeX, so this syntax is readable by any TeX
+ * engine and by Obsidian's math block; only the two named keys are consumed,
+ * and only until the expression itself starts. A directive after the first
+ * TeX line is a comment inside the expression, not a card header.
+ */
+function formulaSource(source: string): { title?: string; label?: string; body: string } {
+  const found: { title?: string; label?: string } = {};
+  const body: string[] = [];
+  let leading = true;
+  for (const line of source.split('\n')) {
+    if (leading) {
+      const match = /^\s*%\s*(title|label)\s*:\s*(.*?)\s*$/.exec(line);
+      if (match !== null) {
+        const value = match[2]!;
+        if (value !== '') found[match[1] as 'title' | 'label'] = value;
+        continue;
+      }
+      if (line.trim() !== '') leading = false;
+    }
+    body.push(line);
+  }
+  return { ...found, body: body.join('\n').trim() };
+}
+
+const MHCHEM_COMMAND = /\\(?:ce|pu)(?![A-Za-z])/;
+
+function formulaCard(
+  kind: 'math' | 'chem',
+  tex: string,
+  title: string | undefined,
+  label: string | undefined,
+  maths: MathRequest[],
+): HastNode {
+  const token = `${MATH_TOKEN_PREFIX}${maths.length}${MATH_TOKEN_SUFFIX}`;
+  maths.push({ tex, isDisplay: true, token });
+  return {
+    type: 'element',
+    tagName: 'figure',
+    properties: {
+      className: ['formula-card'],
+      'data-formula-kind': kind,
+      'data-formula-tex': tex,
+    },
+    children: [
+      ...(title === undefined && label === undefined
+        ? []
+        : [
+            {
+              type: 'element' as const,
+              tagName: 'figcaption',
+              properties: { className: ['formula-card-header'] },
+              children: [
+                ...(title === undefined ? [] : [{ type: 'text' as const, value: title }]),
+                ...(label === undefined
+                  ? []
+                  : [
+                      {
+                        type: 'element' as const,
+                        tagName: 'span',
+                        properties: { className: ['formula-card-label'] },
+                        children: [{ type: 'text' as const, value: label }],
+                      },
+                    ]),
+              ],
+            },
+          ]),
+      {
+        type: 'element',
+        tagName: 'div',
+        properties: { className: ['formula-card-body'], tabindex: '0' },
+        children: [{ type: 'text', value: token }],
+      },
+    ],
+  };
+}
+
+function hasOnlyContent(children: readonly unknown[], image: unknown, captions: boolean): boolean {
+  let images = 0;
+  for (const raw of children) {
+    const child = raw as {
+      type: string;
+      tagName?: string;
+      value?: string;
+      children?: unknown[];
+    };
+    if (child.type === 'text') {
+      if ((child.value ?? '').trim() !== '') return false;
+      continue;
+    }
+    if (child.type !== 'element') return false;
+    if (child === image) {
+      images += 1;
+      continue;
+    }
+    if (captions && child.tagName === 'figcaption') continue;
+    return false;
+  }
+  return images === 1;
+}
+
+function zoomableImage(node: { properties?: Record<string, unknown> }, parent: unknown): boolean {
+  const alt = node.properties?.['alt'];
+  const source = node.properties?.['src'];
+  if (typeof alt !== 'string' || alt.trim() === '') return false;
+  if (typeof source !== 'string' || !imageSourceSurvivesPolicy(source)) return false;
+  const holder = parent as
+    | { type: string; tagName?: string; properties?: Record<string, unknown>; children?: unknown[] }
+    | undefined;
+  if (holder === undefined || holder.type !== 'element') return false;
+  if (holder.tagName === 'a') return false;
+  if (holder.tagName === 'p' || holder.tagName === 'li') {
+    return hasOnlyContent(holder.children ?? [], node, false);
+  }
+  if (holder.tagName === 'figure') {
+    return (
+      asClassList(holder.properties?.['className']).includes('image-figure') &&
+      hasOnlyContent(holder.children ?? [], node, true)
+    );
+  }
+  return false;
+}
+
+function containsZoomableImage(node: { children?: readonly unknown[] }, parent?: unknown): boolean {
+  for (const raw of node.children ?? []) {
+    const child = raw as {
+      type: string;
+      tagName?: string;
+      properties?: Record<string, unknown>;
+      children?: unknown[];
+    };
+    if (child.type !== 'element') continue;
+    if (child.tagName === 'img' && zoomableImage(child, parent)) return true;
+    if (containsZoomableImage(child, child)) return true;
+  }
+  return false;
 }
 
 function isRenderedSource(item: { tagName?: string; properties?: Record<string, unknown> }): boolean {
@@ -334,8 +507,16 @@ export function headingPlugin(
   };
 }
 
-/** Obsidian callouts (`> [!note] Title`) become labelled blockquotes with `data-callout`. */
-export function calloutPlugin(): HastPluginDefinition {
+/**
+ * Obsidian callouts: labelled blockquotes, and native `<details>` when the
+ * marker carries `-` (collapsed) or `+` (expanded).
+ *
+ * A collapsible callout needs no script: `<details>` and `<summary>` are the
+ * browser's own disclosure widget, so a JavaScript-disabled reader can open and
+ * close it. A marker with no title gets a title derived from its kind, because
+ * an empty `<summary>` has no accessible name.
+ */
+export function calloutPlugin(calloutTitle: Translation['calloutTitle']): HastPluginDefinition {
   return {
     name: 'anc-callouts',
     element: {
@@ -346,46 +527,126 @@ export function calloutPlugin(): HastPluginDefinition {
         const paragraph = index === -1 ? undefined : children[index];
         if (!paragraph || paragraph.type !== 'element') return;
 
-        const [lead, ...rest] = paragraph.children ?? [];
+        const inline = [...(paragraph.children ?? [])];
+        const lead = inline[0];
         if (!lead || lead.type !== 'text') return;
-        const marker = /^\[!([A-Za-z][A-Za-z0-9-]{0,23})\][+-]?[ \t]*/.exec(lead.value);
+        const marker = /^\[!([A-Za-z][A-Za-z0-9-]{0,23})\]([+-]?)[ \t]*/.exec(lead.value);
         if (!marker) return;
 
         const kind = marker[1]!.toLowerCase();
-        const remainder = lead.value.slice(marker[0].length);
-        const breakAt = remainder.indexOf('\n');
-        const title = breakAt === -1 ? remainder : remainder.slice(0, breakAt);
-        const body = breakAt === -1 ? '' : remainder.slice(breakAt + 1);
+        const collapsible = marker[2] !== '';
+        const titleNodes: typeof inline = [];
+        const bodyNodes: typeof inline = [];
+        let inTitle = true;
+        for (const child of [{ ...lead, value: lead.value.slice(marker[0].length) }, ...inline.slice(1)]) {
+          if (!inTitle) {
+            bodyNodes.push(child);
+            continue;
+          }
+          if (child.type !== 'text') {
+            titleNodes.push(child);
+            continue;
+          }
+          const breakAt = child.value.indexOf('\n');
+          if (breakAt === -1) {
+            titleNodes.push(child);
+            continue;
+          }
+          const head = child.value.slice(0, breakAt);
+          if (head !== '') titleNodes.push({ ...child, value: head });
+          const tail = child.value.slice(breakAt + 1);
+          if (tail !== '') bodyNodes.push({ ...child, value: tail });
+          inTitle = false;
+        }
+        const titleIsBlank = titleNodes.every(
+          (child) => child.type === 'text' && child.value.trim() === '',
+        );
+        const calloutProperties = { className: ['callout', `callout-${kind}`], 'data-callout': kind };
+
+        if (collapsible) {
+          return {
+            type: 'element',
+            tagName: 'details',
+            properties: {
+              ...calloutProperties,
+              ...(marker[2] === '+' ? { open: true } : {}),
+            },
+            children: [
+              {
+                type: 'element',
+                tagName: 'summary',
+                properties: { className: ['callout-title'] },
+                children: titleIsBlank
+                  ? [{ type: 'text', value: calloutTitle(kind) }]
+                  : titleNodes,
+              },
+              ...(bodyNodes.length === 0
+                ? []
+                : [
+                    {
+                      type: 'element' as const,
+                      tagName: 'p',
+                      properties: {},
+                      children: bodyNodes,
+                    },
+                  ]),
+              ...children.slice(index + 1),
+            ],
+          };
+        }
 
         children[index] = {
           type: 'element',
           tagName: 'p',
           properties: {},
           children: [
-            ...(title
-              ? [
+            ...(titleIsBlank
+              ? []
+              : [
                   {
                     type: 'element' as const,
                     tagName: 'strong',
                     properties: { className: ['callout-title'] },
-                    children: [{ type: 'text' as const, value: title }],
+                    children: titleNodes,
                   },
                   { type: 'text' as const, value: '\n' },
-                ]
-              : []),
-            ...(body ? [{ type: 'text' as const, value: body }] : []),
-            ...rest,
+                ]),
+            ...bodyNodes,
           ],
         };
 
         return {
           type: 'element',
           tagName: 'blockquote',
-          properties: { className: ['callout', `callout-${kind}`], 'data-callout': kind },
+          properties: calloutProperties,
           children,
         };
       },
     },
+  };
+}
+
+/** One rendered fence: `figure.code-block > pre > code`, with the highlighted HTML inside. */
+function codeBlockFigure(language: string, highlighted: string): HastNode {
+  return {
+    type: 'element',
+    tagName: 'figure',
+    properties: { className: ['code-block'], 'data-code-language': language },
+    children: [
+      {
+        type: 'element',
+        tagName: 'pre',
+        properties: {},
+        children: [
+          {
+            type: 'element',
+            tagName: 'code',
+            properties: { className: [`language-${language}`] },
+            children: [{ type: 'raw', value: highlighted }],
+          },
+        ],
+      },
+    ],
   };
 }
 
@@ -404,6 +665,16 @@ export function codePlugin(
           const code = node.children?.find((child) => child.type === 'element' && child.tagName === 'code');
           if (!code || code.type !== 'element') return;
           if (asClassList(code.properties?.['className']).includes(`language-${MATH_LANGUAGE}`)) return;
+          const holder = ctx.parent(node);
+          if (
+            holder?.type === 'element' &&
+            holder.tagName === 'figure' &&
+            asClassList(holder.properties?.['className']).includes('code-block')
+          ) {
+            // `mathPlugin` renders an empty formula fence with this same figure;
+            // re-wrapping its `pre` would nest a second block inside it.
+            return;
+          }
 
           const language = fenceLanguage(code.data) ?? 'plaintext';
           const source = ctx.textContent(code).replace(/\n$/, '');
@@ -412,48 +683,78 @@ export function codePlugin(
             collected.hasMermaid = true;
             return diagramFigure(source, diagrams, caption);
           }
+          if (language === CSV_LANGUAGE || language === TSV_LANGUAGE) {
+            const table = parseDelimitedTable(source, language === CSV_LANGUAGE ? ',' : '\t');
+            if (table !== undefined) return delimitedTableNode(table);
+          }
+          if (language === TIMELINE_LANGUAGE) {
+            const entries = parseTimeline(source);
+            if (entries !== undefined) {
+              collected.hasTimeline = true;
+              return timelineNode(entries);
+            }
+          }
           collected.hasCode = true;
 
-          return {
-            type: 'element',
-            tagName: 'figure',
-            properties: {
-              className: ['code-block'],
-              'data-code-language': language,
-            },
-            children: [
-              {
-                type: 'element',
-                tagName: 'pre',
-                properties: {},
-                children: [
-                  {
-                    type: 'element',
-                    tagName: 'code',
-                    properties: { className: [`language-${language}`] },
-                    children: [{ type: 'raw', value: await highlight(source, language) }],
-                  },
-                ],
-              },
-            ],
-          };
+          return codeBlockFigure(language, await highlight(source, language));
         },
       },
     ],
   };
 }
 
-/** Replace math code nodes with placeholder-carrying spans resolved post-sanitization. */
+/**
+ * Replace math code nodes with placeholder-carrying spans resolved
+ * post-sanitization.
+ *
+ * A fenced `math` or `chem` block becomes a formula card: a semantic figure
+ * whose header carries an optional title and label, and whose body is the
+ * build-time MathML. `$$…$$` keeps the display span it has always had, and
+ * inline math stays inline. `chem` wraps raw chemistry in `\ce{…}` unless the
+ * author already wrote `\ce` or `\pu`. A fence with no expression left after
+ * its leading directives stays a literal code block, so an author's comment
+ * line is shown rather than replaced by an empty card.
+ */
 export function mathPlugin(collected: CollectedNoteMetadata, maths: MathRequest[]): HastPluginDefinition {
   return {
     name: 'anc-math',
     element: {
       filter: ['code'],
-      visit(node, ctx) {
+      async visit(node, ctx) {
         const classes = asClassList(node.properties?.['className']);
-        if (!classes.includes(`language-${MATH_LANGUAGE}`)) return;
-        collected.hasMath = true;
+        const language = fenceLanguage(node.data);
+        const fencedLanguage =
+          language === CHEM_LANGUAGE ? CHEM_LANGUAGE : language === MATH_LANGUAGE ? MATH_LANGUAGE : undefined;
+        if (fencedLanguage === undefined && !classes.includes(`language-${MATH_LANGUAGE}`)) return;
 
+        if (fencedLanguage !== undefined) {
+          const source = ctx.textContent(node).replace(/\n$/, '');
+          const parsed = formulaSource(source);
+          const parent = ctx.parent(node);
+          const target = parent?.type === 'element' && parent.tagName === 'pre' ? parent : node;
+          if (parsed.body === '') {
+            // No expression left after the leading directives: an empty card
+            // would render `<math></math>` and hide the author's comment line.
+            collected.hasCode = true;
+            ctx.replaceNode(target, codeBlockFigure(fencedLanguage, await highlight(source, fencedLanguage)));
+            return;
+          }
+          collected.hasMath = true;
+          const attributes = fenceAttributes(fenceMeta(node.data));
+          const kind = fencedLanguage === CHEM_LANGUAGE ? 'chem' : 'math';
+          const tex =
+            kind === 'chem' && !MHCHEM_COMMAND.test(parsed.body)
+              ? `\\ce{${parsed.body.replace(/\s*\n\s*/g, ' ')}}`
+              : parsed.body;
+          collected.hasFormulaCard = true;
+          ctx.replaceNode(
+            target,
+            formulaCard(kind, tex, attributes.title ?? parsed.title, attributes.label ?? parsed.label, maths),
+          );
+          return;
+        }
+
+        collected.hasMath = true;
         const isDisplay = classes.includes('math-display');
         const parent = ctx.parent(node);
         const target = parent?.type === 'element' && parent.tagName === 'pre' ? parent : node;
@@ -493,9 +794,20 @@ export function taskListPlugin(): HastPluginDefinition {
   };
 }
 
-/** Wrap tables in a keyboard-focusable scroll container and convert align styles to `data-align`. */
-export function tablePlugin(): HastPluginDefinition {
+/**
+ * Wrap every table in a keyboard-focusable scroll region and convert align
+ * styles to `data-align`.
+ *
+ * The region's accessible name is generated from its position, because a
+ * `role="region"` without a name is not exposed as a landmark at all. GFM
+ * tables and `csv`/`tsv` tables share this one wrapper and set `hasTable`.
+ */
+export function tablePlugin(
+  collected: CollectedNoteMetadata,
+  regionLabel: Translation['tableRegionLabel'],
+): HastPluginDefinition {
   const wrapped = new WeakSet<object>();
+  let index = 0;
   return {
     name: 'anc-tables',
     element: {
@@ -504,10 +816,17 @@ export function tablePlugin(): HastPluginDefinition {
         if (node.tagName === 'table') {
           if (wrapped.has(node)) return;
           wrapped.add(node);
+          collected.hasTable = true;
+          index += 1;
           ctx.replaceNode(node, {
             type: 'element',
             tagName: 'div',
-            properties: { className: ['table-scroll'], tabindex: '0' },
+            properties: {
+              className: ['table-scroll'],
+              tabindex: '0',
+              role: 'region',
+              'aria-label': regionLabel(index),
+            },
             children: [node],
           });
           return;
@@ -518,6 +837,23 @@ export function tablePlugin(): HastPluginDefinition {
         ctx.setProperty(node, 'style', null);
         if (align) ctx.setProperty(node, 'data-align', align[1]!.toLowerCase());
       },
+    },
+  };
+}
+
+/**
+ * Record whether the finished article contains an image a reader can ask to
+ * see full size: standalone, not inside a link, and carrying alternative text.
+ *
+ * The build only needs the boolean; `image-zoom.ts` applies the same rule to
+ * the real DOM and marks the images it finds. Keeping the marker at runtime
+ * leaves the article markup unchanged for every page that does not opt in.
+ */
+export function imageZoomPlugin(collected: CollectedNoteMetadata): HastPluginDefinition {
+  return {
+    name: 'anc-image-zoom',
+    before(root) {
+      collected.hasZoomableImage = containsZoomableImage(root);
     },
   };
 }

@@ -817,6 +817,24 @@ main:focus:not(:focus-visible) {
 }
 
 /*
+ * A collapsible callout is a native `<details>`; the disclosure triangle is the
+ * browser's own control, so no script is involved. The summary is the trigger,
+ * and it takes the callout title's colour for the same reason the blockquote's
+ * `<strong>` title does.
+ */
+details.callout > summary.callout-title {
+  cursor: pointer;
+}
+
+details.callout > summary.callout-title::marker {
+  color: var(--color-accent);
+}
+
+details.callout > :not(summary) {
+  margin-top: var(--space-2);
+}
+
+/*
  * Task lists. The checkboxes are `disabled` by the renderer — they are printed
  * state, not controls — so the list loses its bullet and the box sits in the
  * margin rather than indenting the text away from every other list.
@@ -1849,6 +1867,32 @@ main:focus:not(:focus-visible) {
   }
 
   .prose :is(pre, blockquote, table) {
+    break-inside: avoid;
+  }
+
+  /*
+   * A collapsed callout must print its body. `::details-content` is the
+   * standardized box a closed `<details>` hides with `content-visibility`;
+   * overriding it here is the one CSS-only way to reveal that content, and it
+   * is honoured by Chromium. Engines without the pseudo-element keep the
+   * disclosure control's own state, which is the same limit any print
+   * stylesheet has on a closed native disclosure.
+   */
+  details.callout::details-content {
+    content-visibility: visible;
+    display: block;
+  }
+
+  details.callout > summary.callout-title {
+    list-style: none;
+    cursor: default;
+  }
+
+  details.callout > summary.callout-title::-webkit-details-marker {
+    display: none;
+  }
+
+  .prose details.callout {
     break-inside: avoid;
   }
 }

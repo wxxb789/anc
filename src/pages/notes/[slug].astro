@@ -52,6 +52,10 @@ import codeStylesheet from '../../styles/code.css?url';
 import mathStylesheet from '../../styles/math.css?url';
 import diagramStylesheet from '../../styles/diagram.css?url';
 import graphStylesheet from '../../styles/graph.css?url';
+import zoomStylesheet from '../../styles/zoom.css?url';
+import tableStylesheet from '../../styles/table.css?url';
+import timelineStylesheet from '../../styles/timeline.css?url';
+import formulaStylesheet from '../../styles/formula.css?url';
 
 export function getStaticPaths() {
   return entries.map((entry) => ({ params: { slug: entry.slug }, props: { entry } }));
@@ -93,7 +97,17 @@ const lang = entry.language ?? NAV_LANGUAGE;
 // drops that one duplicate rather than the page rendering it twice. A body that
 // keeps some *other* `h1` is left alone and fails the "exactly one h1" gate,
 // which is the honest outcome — see `RenderOptions.pageTitle`.
-const { html, toc, hasCode, hasMath, hasMermaid } = await renderMarkdown(entry.markdown, {
+const {
+  html,
+  toc,
+  hasCode,
+  hasMath,
+  hasMermaid,
+  hasTable,
+  hasTimeline,
+  hasZoomableImage,
+  hasFormulaCard,
+} = await renderMarkdown(entry.markdown, {
   pageTitle: entry.title,
   routeForSlug: (slug) => (getEntry(slug) ? noteRoute(slug) : undefined),
   // The renderer's `img` transform refuses a local `src` this build did not
@@ -247,7 +261,8 @@ const graph = localGraph(entry, getEntry);
   {/*
     Owner decision 7, the live case. Each flag is true only when the body
     contains the construct, so each sheet reaches only the pages that render
-    one — four conditional `<link>` elements rather than one merged sheet.
+    one — one conditional `<link>` element per construct rather than a merged
+    sheet.
     The diagram sheet is small on purpose: a build-time render carries no
     `style` attribute and cannot theme itself; `diagram.css` is that renderer's
     stripped root block, mapped onto the site's tokens (`diagram.css:50-101`).
@@ -260,6 +275,10 @@ const graph = localGraph(entry, getEntry);
   {hasCode && <link slot="head" rel="stylesheet" href={codeStylesheet} />}
   {hasMath && <link slot="head" rel="stylesheet" href={mathStylesheet} />}
   {hasMermaid && <link slot="head" rel="stylesheet" href={diagramStylesheet} />}
+  {hasZoomableImage && <link slot="head" rel="stylesheet" href={zoomStylesheet} />}
+  {hasTable && <link slot="head" rel="stylesheet" href={tableStylesheet} />}
+  {hasTimeline && <link slot="head" rel="stylesheet" href={timelineStylesheet} />}
+  {hasFormulaCard && <link slot="head" rel="stylesheet" href={formulaStylesheet} />}
   {/* The graph sheet reaches only a note that actually draws one — a note with
       no neighbourhood renders a sentence and requests nothing. The published
       corpus's single note is exactly that case. `hasDrawableGraph` is the same
@@ -361,6 +380,34 @@ const graph = localGraph(entry, getEntry);
     data-code-copy={t.codeCopy}
     data-code-copied={t.codeCopied}
     data-code-copy-failed={t.codeCopyFailed}
+    {...(hasZoomableImage
+      ? {
+          'data-image-zoom': '',
+          'data-image-zoom-label': t.imageZoomLabel,
+          'data-image-zoom-dialog': t.imageZoomDialog,
+          'data-image-zoom-close': t.imageZoomClose,
+        }
+      : {})}
+    {...(hasTable
+      ? {
+          'data-table-enhance': '',
+          'data-table-expand': t.tableExpand,
+          'data-table-restore': t.tableRestore,
+          'data-table-close': t.tableClose,
+          'data-table-dialog-label': t.tableDialogLabel,
+          'data-table-filter-label': t.tableFilterLabel,
+          'data-table-filter-placeholder': t.tableFilterPlaceholder,
+          'data-table-sort-label': t.tableSortLabel,
+          'data-table-status': t.tableStatus,
+        }
+      : {})}
+    {...(hasFormulaCard
+      ? {
+          'data-formula-copy': t.formulaCopy,
+          'data-formula-copied': t.formulaCopied,
+          'data-formula-copy-failed': t.formulaCopyFailed,
+        }
+      : {})}
   >
     <div set:html={html} />
   </article>

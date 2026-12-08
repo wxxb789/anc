@@ -1,0 +1,66 @@
+/*
+ * Formula cards, loaded only on a note page that contains a `math` or `chem`
+ * fence. The MathML inside is build-time output; this sheet is the card shell
+ * and the copy control's placement. No script is needed to read the formula.
+ */
+
+.formula-card {
+  margin-block: var(--space-6);
+  margin-inline: 0;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  break-inside: avoid;
+}
+
+.formula-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: baseline;
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--color-line);
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+}
+
+.formula-card-label {
+  margin-left: auto;
+  color: var(--color-accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.formula-card-body {
+  padding: var(--space-4);
+  overflow-x: auto;
+}
+
+.formula-card-body math {
+  display: block;
+}
+
+.formula-card-actions {
+  padding: var(--space-2) var(--space-4) 0;
+  text-align: right;
+}
+
+.formula-copy {
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-alt);
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+@media print {
+  .formula-card {
+    border-color: var(--color-line-strong);
+  }
+
+  .formula-card-actions {
+    display: none;
+  }
+}

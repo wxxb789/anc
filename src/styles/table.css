@@ -1,0 +1,140 @@
+/*
+ * Table reading controls, loaded only on a note page that contains a table.
+ * Every control here is created by `table-enhance.ts`, so scripting off means
+ * the article shows the semantic table and nothing else.
+ */
+
+.table-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+  margin-bottom: var(--space-2);
+}
+
+.table-filter {
+  min-width: 12rem;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+}
+
+.table-status {
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+}
+
+.table-expand,
+.table-close {
+  margin-left: auto;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-alt);
+  color: var(--color-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.table-sort {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-align: inherit;
+  cursor: pointer;
+}
+
+.table-sort::after {
+  display: inline-block;
+  width: 1em;
+  color: var(--color-accent);
+}
+
+th[aria-sort='ascending'] .table-sort::after {
+  content: '\25B2';
+}
+
+th[aria-sort='descending'] .table-sort::after {
+  content: '\25BC';
+}
+
+.table-stand-in {
+  min-height: 8rem;
+  border: 1px dashed var(--color-line);
+  border-radius: var(--radius-sm);
+}
+
+.table-dialog {
+  width: min(94vw, 90rem);
+  max-height: 92vh;
+  padding: 0;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--elevation-2);
+}
+
+.table-dialog::backdrop {
+  background: color-mix(in srgb, var(--color-text) 72%, transparent);
+}
+
+.table-dialog-close {
+  margin: 0;
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--color-line);
+  text-align: right;
+}
+
+.table-dialog-body {
+  max-height: 84vh;
+  overflow: auto;
+  padding: var(--space-4);
+}
+
+.table-dialog-body .table-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0 0 var(--space-2);
+  padding: var(--space-2) 0;
+  background: var(--color-surface);
+}
+
+.table-dialog table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table-dialog :is(th, td) {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-line-strong);
+  text-align: left;
+}
+
+/* `tablePlugin` moves `text-align` to `data-align`, so the authored alignment
+   has to be restated for both the in-article and the expanded table. */
+.prose [data-align='center'],
+.table-dialog [data-align='center'] {
+  text-align: center;
+}
+
+.prose [data-align='right'],
+.table-dialog [data-align='right'] {
+  text-align: right;
+}
+
+@media print {
+  .table-toolbar,
+  .table-stand-in,
+  .table-dialog {
+    display: none;
+  }
+}
