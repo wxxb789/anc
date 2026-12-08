@@ -1,9 +1,8 @@
 # 0018 — Exact related-note ranking at linear cost, and zero-schema pagination tuning
 
-Status: in progress. Created: 2026-12-08. Source: the 2026-12-08 `v0.0.5`
-performance review, after [0015](archive/0015-linear-large-corpus-build-and-atomic-output.md)
-made the 10,000-note build linear. This record is the implementation stage; a
-simplify stage, a review stage, and a read-only review stage follow before merge.
+Status: completed 2026-12-09. Created: 2026-12-08. Source: the 2026-12-08
+`v0.0.5` performance review, after [0015](0015-linear-large-corpus-build-and-atomic-output.md)
+made the 10,000-note build linear.
 
 ## Purpose and advance
 
@@ -67,7 +66,7 @@ statistic: the same top five notes, in the same order, for every corpus.
 
 ## Completion record
 
-Implementation: branch `wxxb789/anc-0018` off `main` at `f4313a6`.
+Implementation: branch `wxxb789/anc-0018` off `main` at `02b11e8`.
 
 ### What changed
 
@@ -193,12 +192,12 @@ change produced the same file: SHA-256
 
 ### Verification
 
-- `pnpm run verify` (WSL Ubuntu-24.04, Node v24.18.1, pnpm 11.18.0, Gitleaks
-  8.30.1): **108 files / 1,441 passed / 38 skipped**, exit 0. `oxlint` reported
+- `pnpm run verify` (Linux x64, Node v24.18.1, pnpm 11.18.0, Gitleaks
+  8.30.1): **108 files / 1,442 passed / 38 skipped**, exit 0. `oxlint` reported
   0 warnings and 0 errors; `astro check` 0 errors and 2 hints; output inventory
   ok with 50 files; secret scan ok with 50 files and 0 findings; residue scan ok
   with 30 files and 0 findings.
-- `pnpm run build:fixture`: **108 files / 1,474 passed / 5 skipped**, exit 0;
+- `pnpm run build:fixture`: **108 files / 1,475 passed / 5 skipped**, exit 0;
   the 32-note fixture snapshot was written, output inventory ok with 136 files,
   secret scan ok with 136 files and 0 findings, every gate passed against
   `tests/fixtures/valid-corpus.json`, and the published build was restored.
@@ -210,7 +209,7 @@ change produced the same file: SHA-256
 - One host and one generator seed. Statement and relation numbers are medians;
   quantile method, repetition counts, and the corpus recipe are the ones stated
   above. The browser-side cost of the same operations remains
-  [0008](archive/0008-acceptable-browser-cost.md)'s instrument and is not
+  [0008](0008-acceptable-browser-cost.md)'s instrument and is not
   re-measured here.
 - The WASM figures use the pinned package's Node entry, not a Chromium page. They
   prove runtime cost and result parity through the same `oo1` surface the Worker

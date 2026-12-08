@@ -7,7 +7,8 @@
  * imported snapshot and compares every operation's answer; the second pins the
  * cache's shape (a fixed statement prepares once, a dynamic `IN (?, …)` string
  * is never cached); the third pins the no-`prepare` fallback the import tests'
- * fake depends on.
+ * fake depends on; the fourth pins that a failed reset never replaces the step
+ * error it follows.
  */
 
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -187,4 +188,34 @@ test('a driver without prepare falls back to object rows', () => {
   });
   assert.deepEqual(db.select(SNAPSHOT_QUERIES.previewNode, ['x']), [{ slug: 'x' }]);
   assert.equal(calls.length, 1, 'the fallback did not run the statement through selectObjects');
+});
+
+test('a failed reset never masks the step error it follows', () => {
+  const events: string[] = [];
+  const db = workerModule.createSnapshotDb({
+    pointer: 0,
+    exec: () => {},
+    selectValue: () => 1,
+    selectObjects: () => [],
+    prepare: () => ({
+      bind: () => {},
+      step: () => {
+        events.push('step');
+        throw new Error('step failed');
+      },
+      get: () => [],
+      getColumnNames: () => ['slug'],
+      reset: () => {
+        events.push('reset');
+        throw new Error('reset failed');
+      },
+    }),
+    close: () => {},
+  });
+  assert.throws(
+    () => db.select(SNAPSHOT_QUERIES.previewNode, ['x']),
+    /step failed/,
+    'the reset error replaced the step error',
+  );
+  assert.deepEqual(events, ['step', 'reset'], 'the failed statement was not reset');
 });

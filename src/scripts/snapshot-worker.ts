@@ -306,9 +306,14 @@ export function createSnapshotDb(database: SqliteDb): SnapshotDb {
         cache.set(sql, cached);
       }
       const { statement, columns, row } = cached;
+      // The pinned driver throws the failed `step()`'s own status from
+      // `reset(true)`; the reset still clears bindings and leaves the handle
+      // reusable, so it must not replace the step failure being diagnosed.
+      const rows: Record<string, unknown>[] = [];
+      let failed = false;
+      let failure: unknown;
       try {
         if (params !== undefined && params.length > 0) statement.bind(params);
-        const rows: Record<string, unknown>[] = [];
         while (statement.step()) {
           statement.get(row);
           const record: Record<string, unknown> = {};
@@ -317,10 +322,21 @@ export function createSnapshotDb(database: SqliteDb): SnapshotDb {
           }
           rows.push(record);
         }
-        return rows;
+      } catch (error) {
+        failed = true;
+        failure = error;
       } finally {
-        statement.reset(true);
+        try {
+          statement.reset(true);
+        } catch (resetError) {
+          if (!failed) {
+            failed = true;
+            failure = resetError;
+          }
+        }
       }
+      if (failed) throw failure;
+      return rows;
     },
   };
 }

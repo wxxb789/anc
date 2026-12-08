@@ -164,6 +164,14 @@ provenance exemption deleted, and the theme roster is the curated seven presets
 (`garden` default plus `songban`, `cyanotype`, `zettel`, `marginalia`,
 `instrument`, `interchange`) behind orthogonal `data-theme` / `data-scheme`.
 
+On 2026-12-09, [0018](archive/0018-exact-related-notes-and-wasm-sqlite-tuning.md)
+completed on branch `wxxb789/anc-0018` off `02b11e8`: `relatedNotes` returns the
+same top five in the same order as the pre-change rule at linear cost, the six
+paginated statements and the cursor boundary plan with zero `USE TEMP B-TREE`,
+and the producer still emits a byte-identical snapshot under an unchanged
+schema; the exactness matrix, the before/after measurements and the final gate
+counts are in the file.
+
 This goal set covers the accepted query-model initiative and its first-release
 acceptance. It is not a rewrite of every historical requirement or a promise that
 unrelated product requirements are complete. SQLite/WASM remains required for
@@ -171,17 +179,8 @@ unrelated product requirements are complete. SQLite/WASM remains required for
 
 ## Active goals
 
-`Ready` means the completion contract is specified, not that prerequisites are
-already delivered. The prerequisite column states material outcome dependencies,
-not a mandatory execution schedule. Numbers are stable identifiers.
-
-| Goal | Status | Single completion judgment | Material prerequisites |
-| --- | --- | --- | --- |
-| [0018 — Exact related-note ranking and zero-schema pagination tuning](0018-exact-related-notes-and-wasm-sqlite-tuning.md) | In progress | `relatedNotes` returns the identical top five in identical order while no longer scanning the corpus per page, and the six paginated statements plan without a sort under an unchanged schema, measured on the 10,000-note corpus | 0015 |
-
-All four `v0.1.0` readiness outcomes (`0014`–`0017`) are complete and archived;
-`0018` is the active follow-up. Release authorization, hosting, and npm registry
-publication remain separate owner actions.
+No goal is active. Release authorization, hosting, and npm registry publication
+remain separate owner actions.
 
 ## Image publishing goals — Issue #31 (2026-11-08)
 
@@ -239,6 +238,7 @@ adoption docs now describe the 0009–0011 implemented contracts rather than a t
 | [0013 — Optional managed image hosting](archive/0013-optional-managed-image-hosting.md) | 2026-11-10 | A deliberate R2 release mode uploads only approved image bytes and verifies CDN availability without changing same-origin defaults; the live R2/custom-domain round trip stays a disclosed, unverified gap in the file. Shipped in `0.0.3`. |
 | [0014 — Stranger-clean publication and privacy surface](archive/0014-stranger-clean-publication-surface.md) | 2026-12-08 | A foreign release build publishes Mock Service Worker prose and fences, every published raster (including passthrough JPEG/PNG/WebP/AVIF) loses EXIF/GPS/XMP/IPTC while keeping orientation, ICC colour and animation frames, wide tables scroll in a focusable container at 320 px, `/about/` and `/privacy/` follow `language: zh-CN`, and the owning docs, scanner deadweight and cache headers match live code — all recorded in the file. |
 | [0015 — Linear large-corpus build and atomic output](archive/0015-linear-large-corpus-build-and-atomic-output.md) | 2026-12-08 | Corpus-keyed indexes remove per-page full-corpus re-sorting, every corpus listing is bounded and statically paginated with `prev`/`next`/self-canonical head links, output promotion is a same-device rename swap that restores the previous site on failure, a read-only package root builds from a temporary workspace, and `gitDatesFor` streams instead of capping at 64 MiB — the before/after 1,000/10,000-note table, the script-free Chromium crawl and the gate results are in the file. |
+| [0018 — Exact related-note ranking and zero-schema pagination tuning](archive/0018-exact-related-notes-and-wasm-sqlite-tuning.md) | 2026-12-09 | Branch `wxxb789/anc-0018` off `02b11e8`; `relatedNotes` returns the pre-change top five in identical order at linear cost (the 9,612-note corpus, two adversarial corpora and 120 randomized corpora) at 128.3 ms cold / 36.7 ms warm against 25.0–26.0 s, the six paginated statements and the cursor boundary plan with zero `USE TEMP B-TREE`, and the producer emits a byte-identical snapshot (`sha256:d0b05f79…`) under an unchanged schema; `pnpm run verify` 108 files / 1,442 passed / 38 skipped, `pnpm run build:fixture` 108 files / 1,475 passed / 5 skipped, `pnpm run smoke:tarball` passed. |
 
 Schema creation, query-module code, Worker setup, and individual test files are
 means within these outcomes, not separate goals. Functional completion and
