@@ -1,0 +1,53 @@
+---
+/**
+ * `/tags/<key>/page/<n>/` — a tag page's bounded continuations.
+ *
+ * Every member of the tag reaches here through plain anchors from the tag's
+ * first page, so the bound costs a navigation step rather than reachability. The
+ * snapshot browser renders on the first page only: it enumerates the whole
+ * membership from the live index, and repeating it on every continuation would
+ * multiply one enhancement into hundreds of identical regions.
+ */
+import Layout from '../../../../layouts/Layout.astro';
+import NoteList from '../../../../components/NoteList.astro';
+import Pager from '../../../../components/Pager.astro';
+import { tagFacets } from '../../../../lib/content.ts';
+import { listPage, pageCount, pageLinks, tagRoute } from '../../../../lib/routes.ts';
+import { TITLE_SUFFIX } from '../../../../lib/site.ts';
+import { NAV_LANGUAGE, translate } from '../../../../lib/translations.ts';
+
+export function getStaticPaths() {
+  return tagFacets().flatMap((facet) => {
+    const pages = pageCount(facet.entries.length);
+    return Array.from({ length: pages - 1 }, (_, index) => ({
+      params: { tag: facet.key, page: String(index + 2) },
+      props: { facet, page: index + 2, pages },
+    }));
+  });
+}
+
+const { facet, page, pages } = Astro.props;
+const t = translate(NAV_LANGUAGE);
+const pagination = pageLinks(tagRoute(facet.key), page, pages)!;
+---
+
+<Layout
+  title={`${t.tagPageTitle(facet.label)} · ${t.paginationStatus(page, pages)}${TITLE_SUFFIX}`}
+  description={t.tagPageDescription(facet.label)}
+  pagination={pagination}
+>
+  <section aria-labelledby="tag-title">
+    <div class="section-heading">
+      <h1 id="tag-title">{t.tagPageTitle(facet.label)}</h1>
+      <span>{t.noteCount(facet.entries.length)}</span>
+    </div>
+    <p class="facet-note">
+      <a href="/tags/">{t.allTags}</a>
+      <span> · {t.paginationStatus(page, pages)}</span>
+    </p>
+    <div id="tag-static-list">
+      <NoteList entries={listPage(facet.entries, page)} level={2} lang={NAV_LANGUAGE} />
+      <Pager links={pagination} lang={NAV_LANGUAGE} />
+    </div>
+  </section>
+</Layout>

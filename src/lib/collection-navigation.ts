@@ -13,12 +13,21 @@
  * the fix for a rail that was quadratic in the corpus — it renders on every page
  * and listed every note, so a site paid n × n bytes — and the bound's own
  * comment carries the measurements. Nothing becomes unreachable: a bounded group
- * links its collection index, which lists every member, and the home page lists
- * the whole corpus.
+ * links its collection index, whose own bounded pages list every member, and the
+ * home page's paginated listing does the same for the corpus.
  *
  * Pure, like `routes.ts` and `relations.ts`: nothing here imports the artifact.
  * The caller passes the corpus and the path being viewed, so every rule below is
  * exercisable against synthetic fixtures without building the site.
+ *
+ * **The corpus index is computed once per build, not once per page.** This
+ * renders on every route, so a per-call grouping and sort was corpus × pages
+ * work — the quadratic half of a 10,000-note build. {@link navigationFor} keys
+ * one pre-sorted index on the entries array: `slug → entry`, the pre-sorted
+ * collection facets, the pre-sorted uncollected group, and `slug → position`
+ * inside each group. A page then slices one window per group and allocates only
+ * the members it draws. The entries array is the cache key, so a caller must not
+ * mutate it after the first lookup (the build hydrates entries before grouping).
  *
  * **What a deeper hierarchy would change, and what it would not.** `collection`
  * is validated as a *flat* slug (`src/lib/schema.ts`) and `routes.ts` has no
@@ -32,7 +41,7 @@
  */
 
 import type { ContentEntry } from './schema.ts';
-import { collectionFacets, collectionRoute } from './routes.ts';
+import { PAGE_SEGMENT, collectionFacetsFor, collectionRoute } from './routes.ts';
 import { byTitleThenSlug } from './relations.ts';
 import { noteRoute, noteSlugFromPath } from './route-path.ts';
 
@@ -104,9 +113,74 @@ export interface ExplorerGroup {
  */
 export const GROUP_WINDOW = 12;
 
+/** One pre-sorted group: its members and each member's position. */
+interface GroupIndex {
+  key?: string;
+  label: string;
+  route?: string;
+  members: readonly ContentEntry[];
+  positions: Map<string, number>;
+}
+
+/** Everything the rail needs from one corpus, computed once. */
+interface NavigationIndex {
+  bySlug: Map<string, ContentEntry>;
+  groups: readonly GroupIndex[];
+  uncollected?: GroupIndex;
+}
+
+const indexesByCorpus = new WeakMap<readonly ContentEntry[], NavigationIndex>();
+
+function positionsOf(members: readonly ContentEntry[]): Map<string, number> {
+  const positions = new Map<string, number>();
+  members.forEach((entry, at) => positions.set(entry.slug, at));
+  return positions;
+}
+
+function groupOf(label: string, key: string | undefined, route: string | undefined, members: readonly ContentEntry[]): GroupIndex {
+  return { ...(key === undefined ? {} : { key }), label, ...(route === undefined ? {} : { route }), members, positions: positionsOf(members) };
+}
+
+function navigationFor(entries: readonly ContentEntry[]): NavigationIndex {
+  const cached = indexesByCorpus.get(entries);
+  if (cached !== undefined) return cached;
+
+  const bySlug = new Map(entries.map((entry) => [entry.slug, entry]));
+  // Grouping comes from `collectionFacetsFor` rather than a second pass over
+  // `entry.collection`, so a group here is exactly a page under
+  // `/collections/`: same members, same order, same key. A private second
+  // grouping would let the rail show a collection the site does not publish.
+  const groups = collectionFacetsFor(entries).map((facet) =>
+    groupOf(facet.label, facet.key, collectionRoute(facet.key), facet.entries),
+  );
+  const uncollected = entries.filter((entry) => entry.collection === undefined);
+  const index: NavigationIndex = {
+    bySlug,
+    groups,
+    ...(uncollected.length === 0
+      ? {}
+      : {
+          uncollected: groupOf(
+            '',
+            undefined,
+            undefined,
+            // The same comparator `collectionFacets` gives a facet's members,
+            // imported rather than restated so the last group cannot come to
+            // read differently from every group above it.
+            [...uncollected].sort(byTitleThenSlug),
+          ),
+        }),
+  };
+  indexesByCorpus.set(entries, index);
+  return index;
+}
+
 /**
- * The window of `notes` a group draws, centred on the reader where it holds
- * them.
+ * The window of a group a page draws, by member positions.
+ *
+ * Returns the whole membership under the bound. Past it, the window is centred
+ * on the reader when the group holds them, and a group not holding the reader
+ * draws its first {@link GROUP_WINDOW}.
  *
  * Centred rather than truncated from the front, and that is the property the
  * bound exists for: a group's first {@link GROUP_WINDOW} notes are an
@@ -122,14 +196,22 @@ export const GROUP_WINDOW = 12;
  * sees until they open it, and what they get when they do is the collection's
  * beginning.
  */
-function windowAround(notes: readonly ExplorerNote[]): ExplorerNote[] {
-  if (notes.length <= GROUP_WINDOW) return [...notes];
-  const at = notes.findIndex((note) => note.isCurrent);
-  if (at < 0) return notes.slice(0, GROUP_WINDOW);
-  // Do not backfill at the tail: the current row must not drift down just to
-  // fill a window whose limit is a maximum, not a required number of siblings.
+function windowOf(group: GroupIndex, currentSlug: string | undefined): readonly ContentEntry[] {
+  const { members } = group;
+  if (members.length <= GROUP_WINDOW) return members;
+  const at = currentSlug === undefined ? undefined : group.positions.get(currentSlug);
+  if (at === undefined) return members.slice(0, GROUP_WINDOW);
   const start = Math.max(0, at - Math.floor(GROUP_WINDOW / 2));
-  return notes.slice(start, start + GROUP_WINDOW);
+  return members.slice(start, start + GROUP_WINDOW);
+}
+
+/** The pathname with percent-escapes decoded, or the raw path if it is not valid encoding. */
+function decodeRoutePath(pathname: string): string {
+  try {
+    return decodeURI(pathname);
+  } catch {
+    return pathname;
+  }
 }
 
 /**
@@ -167,10 +249,17 @@ export function collectionNavigation(
   uncollectedLabel: string,
 ): ExplorerGroup[] {
   const currentSlug = noteSlugFromPath(currentPath);
+  // `Astro.url.pathname` is percent-encoded; `collectionRoute` is not. Decoding
+  // once here is what lets a Unicode collection key match its own continuation.
+  // `decodeURI` leaves an encoded separator encoded, so no segment boundary can
+  // be forged by the comparison.
+  const currentRoutePath = decodeRoutePath(currentPath);
+  const index = navigationFor(entries);
   // The collection holding the note being read, when a note is being read.
   // Resolved from the entry rather than from the path, because a note route
   // never carries its collection in the URL.
-  const openCollection = entries.find((entry) => entry.slug === currentSlug)?.collection;
+  const openCollection =
+    currentSlug === undefined ? undefined : index.bySlug.get(currentSlug)?.collection;
 
   const note = (entry: ContentEntry): ExplorerNote => ({
     slug: entry.slug,
@@ -180,31 +269,32 @@ export function collectionNavigation(
     language: entry.language,
   });
 
-  const groups: ExplorerGroup[] = collectionFacets(entries).map((facet) => ({
-    label: facet.label,
-    route: collectionRoute(facet.key),
+  /** Whether this path addresses the group's own index or one of its pages. */
+  const onGroup = (route: string | undefined): boolean =>
+    route !== undefined &&
+    (route === currentRoutePath || currentRoutePath.startsWith(`${route}${PAGE_SEGMENT}/`));
+
+  const groups: ExplorerGroup[] = index.groups.map((group) => ({
+    label: group.label,
+    route: group.route,
     // Compared against the built route rather than a second regex over the
     // path: `collectionRoute` is where that shape is defined, so the two cannot
     // drift into disagreeing about a trailing slash.
-    isCurrent: collectionRoute(facet.key) === currentPath || facet.key === openCollection,
-    notes: windowAround(facet.entries.map(note)),
-    total: facet.entries.length,
+    isCurrent: onGroup(group.route) || group.key === openCollection,
+    notes: windowOf(group, currentSlug).map(note),
+    total: group.members.length,
   }));
 
-  const uncollected = entries.filter((entry) => entry.collection === undefined);
-  if (uncollected.length > 0) {
-    // The same comparator `collectionFacets` gives a facet's members, imported
-    // rather than restated so the last group cannot come to read differently
-    // from every group above it.
-    const notes = [...uncollected].sort(byTitleThenSlug).map(note);
+  const uncollected = index.uncollected;
+  if (uncollected !== undefined) {
     groups.push({
       label: uncollectedLabel,
-      notes: windowAround(notes),
-      total: notes.length,
+      notes: windowOf(uncollected, currentSlug).map(note),
+      total: uncollected.members.length,
       // Marked only by the note being read, and from the *whole* group rather
       // than from the window: a reader whose note the window happened to drop
       // would otherwise land in a group that closed itself around them.
-      isCurrent: notes.some((member) => member.isCurrent),
+      isCurrent: currentSlug !== undefined && uncollected.positions.has(currentSlug),
     });
   }
 

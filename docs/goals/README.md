@@ -153,8 +153,8 @@ are archived as of that date.
 On 2026-12-08 the `v0.0.5` architecture review proposed the four outcomes that stand
 between `v0.0.5` and a stranger-ready `0.1.0`, and the owner approved all four
 for consecutive PRs: [0014](archive/0014-stranger-clean-publication-surface.md)
-(completed 2026-12-08), [0015](0015-linear-large-corpus-build-and-atomic-output.md),
-[0016](0016-build-time-mathml-unification.md), and
+(completed 2026-12-08), [0015](archive/0015-linear-large-corpus-build-and-atomic-output.md)
+(completed 2026-12-08), [0016](0016-build-time-mathml-unification.md), and
 [0017](0017-selectable-built-in-themes.md). 0016 and 0017 were refined from the
 review's `provisional` drafts to `ready` with the owner's decisions recorded in
 each file: math is unified onto build-time MathML with the client runtime and
@@ -175,11 +175,10 @@ not a mandatory execution schedule. Numbers are stable identifiers.
 
 | Goal | Status | Single completion judgment | Material prerequisites |
 | --- | --- | --- | --- |
-| [0015 — Linear large-corpus build and atomic output](0015-linear-large-corpus-build-and-atomic-output.md) | Ready | 10,000-note build work is linear, no generated HTML document is unbounded, and promotion preserves the last valid site under interruption | None; independent of 0014 |
 | [0016 — Build-time MathML unification](0016-build-time-mathml-unification.md) | Ready | Math renders to build-time MathML with no client runtime, no vendor-provenance exemption, and readable no-JS output | None; independent of 0014 |
 | [0017 — Selectable built-in themes](0017-selectable-built-in-themes.md) | Ready | Seven curated presets behind orthogonal `data-theme` / `data-scheme`, publisher default from `publish.config.yaml`, reader control, and WCAG 2.2 AA parity for every preset × polarity | 0014 recommended for the localization baseline; technically independent |
 
-0015–0017 are the remaining accepted `0.1.0` outcomes. Completing them is a
+0016 and 0017 are the remaining accepted `0.1.0` outcomes. Completing them is a
 prerequisite for claiming `0.1.0`; it is not a release authorization, which
 remains a separate owner action along with hosting and registry publication.
 
@@ -238,6 +237,7 @@ adoption docs now describe the 0009–0011 implemented contracts rather than a t
 | [0012 — Safe SVG rasterization](archive/0012-safe-svg-rasterization.md) | 2026-11-10 | Branch `feat/0012-safe-svg-rasterization`, base `7d27414`, implementation commit `e32c75b` plus seven review-fix commits (`36d3b34`…`587c7a0`), PR #36 merged as `8b49d38`. A self-contained static local SVG becomes safe WebP through the pinned sharp renderer behind a fail-closed XML/CSS/resource boundary; the file records 39 hostile fixtures with distinct refusal reasons and byte-identical previous output, 17 benign fixtures rendered in real Chromium at 1×/2×, the `file://` canary and listening-socket probes, the `<use>`-expansion and filter-region budgets, fontconfig-faithful font discovery, the quality limits and cost figures, and Linux x64 as the only claimed platform. |
 | [0013 — Optional managed image hosting](archive/0013-optional-managed-image-hosting.md) | 2026-11-10 | A deliberate R2 release mode uploads only approved image bytes and verifies CDN availability without changing same-origin defaults; the live R2/custom-domain round trip stays a disclosed, unverified gap in the file. Shipped in `0.0.3`. |
 | [0014 — Stranger-clean publication and privacy surface](archive/0014-stranger-clean-publication-surface.md) | 2026-12-08 | A foreign release build publishes Mock Service Worker prose and fences, every published raster (including passthrough JPEG/PNG/WebP/AVIF) loses EXIF/GPS/XMP/IPTC while keeping orientation, ICC colour and animation frames, wide tables scroll in a focusable container at 320 px, `/about/` and `/privacy/` follow `language: zh-CN`, and the owning docs, scanner deadweight and cache headers match live code — all recorded in the file. |
+| [0015 — Linear large-corpus build and atomic output](archive/0015-linear-large-corpus-build-and-atomic-output.md) | 2026-12-08 | Corpus-keyed indexes remove per-page full-corpus re-sorting, every corpus listing is bounded and statically paginated with `prev`/`next`/self-canonical head links, output promotion is a same-device rename swap that restores the previous site on failure, a read-only package root builds from a temporary workspace, and `gitDatesFor` streams instead of capping at 64 MiB — the before/after 1,000/10,000-note table, the script-free Chromium crawl and the gate results are in the file. |
 
 Schema creation, query-module code, Worker setup, and individual test files are
 means within these outcomes, not separate goals. Functional completion and

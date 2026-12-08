@@ -270,14 +270,16 @@ test('tags differing only by case are one tag here, exactly as on the tag page',
 /**
  * The tag-grouping memo is keyed on the corpus, not shared across corpora.
  *
- * `facetsFor` caches `tagFacets` per call — without it the grouping runs twice
- * per page and a 900-entry build spends 8.9 s in this module
+ * `tagFacetsFor` caches the grouping per corpus — without it the grouping runs
+ * twice per page and a 900-entry build spends 8.9 s in this module
  * rather than 0.2 s. A cache is only safe here because it is keyed on the array
  * the caller passed: the fixture build, the published build, and this suite all
  * evaluate the module and pass *different* corpora, and a single cached value
  * would answer one build's question with another's data. That is the failure
  * this pins, and it is not hypothetical — the fixture build runs the whole
- * suite in the same process as its own artifact.
+ * suite in the same process as its own artifact. The related-note scorer is
+ * keyed the same way and reuses corpus-sized arrays, so it is only correct if
+ * those answers stay per-corpus too.
  */
 test('two different corpora get their own answers, not each other s', () => {
   const small = [entry('subject', { tags: ['shared'] }), entry('peer-a', { tags: ['shared'] })];

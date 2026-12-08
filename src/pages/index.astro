@@ -6,17 +6,28 @@
  * language — see `src/lib/translations.ts` for the rule, and for why the
  * alternative of borrowing some member's language would make a public page
  * change language because an unrelated note was published.
+ *
+ * **Bounded, and continuing under `/page/<n>/`.** Every published note stays one
+ * static anchor away: the first page links to page two, page two to pages one
+ * and three, and so on, with no script involved. `LIST_PAGE_SIZE` carries the
+ * measurement behind the bound.
  */
 import Layout from '../layouts/Layout.astro';
 import NoteList from '../components/NoteList.astro';
+import Pager from '../components/Pager.astro';
 import { entries } from '../lib/content.ts';
+import { listPage, pageCount, pageLinks } from '../lib/routes.ts';
 import { SITE_NAME } from '../lib/site.ts';
 import { NAV_LANGUAGE, translate } from '../lib/translations.ts';
 
 const t = translate(NAV_LANGUAGE);
+const page = 1;
+const pages = pageCount(entries.length);
+const pagination = pageLinks('/', page, pages);
+const notes = listPage(entries, page);
 ---
 
-<Layout title={SITE_NAME} description={t.homeDescription}>
+<Layout title={SITE_NAME} description={t.homeDescription} pagination={pagination}>
   <section class="hero">
     <p class="eyebrow">{t.homeEyebrow}</p>
     <h1>{t.homeHeading}</h1>
@@ -28,6 +39,7 @@ const t = translate(NAV_LANGUAGE);
       <h2 id="notes-title">{t.homeNotesHeading}</h2>
       <span>{t.publishedCount(entries.length)}</span>
     </div>
-    <NoteList entries={entries} lang={NAV_LANGUAGE} />
+    <NoteList entries={notes} lang={NAV_LANGUAGE} />
+    {pagination !== undefined && <Pager links={pagination} lang={NAV_LANGUAGE} />}
   </section>
 </Layout>

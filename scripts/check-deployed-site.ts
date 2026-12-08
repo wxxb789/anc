@@ -622,6 +622,9 @@ async function panelState(page: Page): Promise<string> {
  */
 const TAG_CONTINUATION_CAP = 200;
 
+/** Static listing pages this check will follow before refusing the route. */
+const TAG_STATIC_PAGE_CAP = 1000;
+
 /** Observation of one tag route, before and after every continuation. */
 interface TagRouteMeasurement {
   route: string;
@@ -672,12 +675,46 @@ interface TagRouteMeasurement {
  * that quietly stops short of its own membership fails.
  */
 async function measureTagRoute(page: Page, leg: BrowserLeg, route: string): Promise<TagRouteMeasurement> {
-  const started = Date.now();
-  const response = await page.goto(`${leg.origin}${route}`, { waitUntil: 'load', timeout: leg.timeoutMs });
-  const status = navigationStatus(response);
-  if (status !== '200') throw new DeployedCheckError(`the route answered ${status}`);
+  const load = async (path: string): Promise<void> => {
+    const response = await page.goto(`${leg.origin}${path}`, { waitUntil: 'load', timeout: leg.timeoutMs });
+    const status = navigationStatus(response);
+    if (status !== '200') throw new DeployedCheckError(`the route answered ${status}`);
+  };
+  await load(route);
+  // The static no-JS route is bounded, so its complete membership lives across
+  // the tag's own continuation pages. Read them all, then return to the first
+  // page for the client leg; the enhanced region exists only there.
+  const staticHrefs: string[] = [];
+  const visited = new Set<string>([route]);
+  let continued = false;
+  for (;;) {
+    staticHrefs.push(...(await noteHrefs(page, '#tag-static-list')));
+    const next = await page.evaluate(
+      () => document.querySelector<HTMLAnchorElement>('a.pager-next')?.getAttribute('href') ?? null,
+    );
+    if (next === null) break;
+    if (!next.startsWith('/')) {
+      throw new DeployedCheckError(`a static tag continuation is not a site path: ${JSON.stringify(next)}`);
+    }
+    if (visited.has(next)) {
+      throw new DeployedCheckError(`the static tag route links ${next} more than once`);
+    }
+    if (visited.size >= TAG_STATIC_PAGE_CAP) {
+      throw new DeployedCheckError(
+        `the static tag route continued past ${TAG_STATIC_PAGE_CAP} pages; this check will not report a bounded listing`,
+      );
+    }
+    visited.add(next);
+    continued = true;
+    await load(next);
+  }
+  const membership = [...new Set(staticHrefs)];
+  if (continued) await load(route);
   await page.locator('#tag-browser').waitFor({ state: 'visible', timeout: leg.timeoutMs });
-  const staticHrefs = await noteHrefs(page, '#tag-static-list');
+  // Starts the enhanced measurement, not the static-page crawl: with a
+  // paginated no-JS route the crawl can be dozens of navigations and would
+  // otherwise be reported as the browser's first-rows latency.
+  const started = Date.now();
   const start = page.locator('#tag-browse-start');
   if ((await start.count()) > 0) await start.click({ timeout: leg.timeoutMs });
   await page.waitForFunction(
@@ -700,12 +737,12 @@ async function measureTagRoute(page: Page, leg: BrowserLeg, route: string): Prom
     const invented: string[] = [];
     for (const href of windowRows) {
       observed.add(href);
-      if (!staticHrefs.includes(href)) invented.push(href);
+      if (!membership.includes(href)) invented.push(href);
     }
     if (invented.length > 0) {
       throw new DeployedCheckError(
         `window ${windowIndex} rendered row(s) the static list does not name: ${JSON.stringify(invented)} ` +
-          `(the static list names ${staticHrefs.length} row(s))`,
+          `(the static list names ${membership.length} row(s))`,
       );
     }
   };
@@ -744,10 +781,10 @@ async function measureTagRoute(page: Page, leg: BrowserLeg, route: string): Prom
     takeWindow(rows, moreClicks + 1);
   }
 
-  const missing = staticHrefs.filter((href) => !observed.has(href));
+  const missing = membership.filter((href) => !observed.has(href));
   if (missing.length > 0) {
     throw new DeployedCheckError(
-      `the enhanced list rendered ${observed.size} of the static list's ${staticHrefs.length} row(s) before it ` +
+      `the enhanced list rendered ${observed.size} of the static list's ${membership.length} row(s) before it ` +
         `stopped offering continuations; never rendered ${JSON.stringify(missing.slice(0, 3))}`,
     );
   }
@@ -758,7 +795,7 @@ async function measureTagRoute(page: Page, leg: BrowserLeg, route: string): Prom
     label: region.label,
     regionStatus: region.status,
     state: region.state,
-    staticHrefs,
+    staticHrefs: membership,
     rows,
     observed: [...observed],
     loaded,

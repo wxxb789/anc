@@ -115,11 +115,16 @@
  * product decision rather than a consequence of publishing article images.
  */
 
-import { cp, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { isAbsolute, join, relative, resolve } from 'node:path';
-import { pruneStaleBuildWorkspaces, removeBuildWorkspace } from '../scripts/build-workspace.ts';
+import {
+  prepareBuildWorkspace,
+  pruneStaleBuildWorkspaces,
+  removeBuildWorkspace,
+} from '../scripts/build-workspace.ts';
+import { promote } from '../scripts/promote-output.ts';
 import { failureFor, isDisclosureChecked, openReport, BuildFailure } from '../scripts/write-report.ts';
 
 /** This package's own root — the directory holding `astro.config.mjs`. */
@@ -410,6 +415,8 @@ async function build(options) {
 }
 
 async function buildInto(contentDirectory, outDirectory, report, release, media) {
+  /** The directory the user ran the command in, restored before a scratch root is removed. */
+  const callerDirectory = process.cwd();
   // Build inside the package, then copy out. Not an ad-hoc workaround but the
   // shape the two constraints in this file's header force: cwd must be inside
   // the package for prerender chunks to resolve their imports, Astro stages
@@ -420,7 +427,10 @@ async function buildInto(contentDirectory, outDirectory, report, release, media)
   //
   // Inside the package rather than in the OS temp directory for the same
   // reason: `mkdtemp` in `os.tmpdir()` is on `C:` while a checkout may be on
-  // `Q:`, which reproduces the very EXDEV this staging exists to avoid.
+  // `Q:`, which reproduces the very EXDEV this staging exists to avoid. The one
+  // case that has no choice is a read-only package root — see
+  // `prepareBuildWorkspace`, which keeps Astro's rename inside the temporary
+  // root and links the package's dependency tree into it.
   //
   // Per-run rather than a fixed name, so two builds cannot delete each other's
   // intermediate output. The `finally` removes the workspace on an ordinary
@@ -431,8 +441,12 @@ async function buildInto(contentDirectory, outDirectory, report, release, media)
   // from a checkout of this repository, where scratch state in the working tree
   // is one `git add -A` from being committed. `.gitignore` names the prefix for
   // that case.
+  // A read-only package root cannot host the workspace, which is the ordinary
+  // case for a dependency installed under `node_modules` with write permission
+  // withheld; the fallback never creates `.anc-build-*` inside the package.
   await pruneStaleBuildWorkspaces(PACKAGE_ROOT);
-  const workspace = await mkdtemp(join(PACKAGE_ROOT, '.anc-build-'));
+  const buildRoot = await prepareBuildWorkspace(PACKAGE_ROOT);
+  const workspace = buildRoot.workspace;
 
   // The `try` opens on the line after the directory exists, and deliberately
   // *before* the artifact is written. `writeArtifact` reads every note and runs
@@ -551,10 +565,12 @@ async function buildInto(contentDirectory, outDirectory, report, release, media)
     }
     await writeArtifact(discovery, artifact, { includeEdges: false });
 
-    // From here on the process runs as if it had been started in the package, so
-    // every consumer that resolves against cwd — `artifact-source.ts` first among
-    // them — sees the root it was written for.
-    process.chdir(PACKAGE_ROOT);
+    // From here on the process runs from this build's root — the package, or the
+    // isolated temporary root that stands in for it — so every consumer that
+    // resolves against cwd sees a directory the build owns. `CONTENT_ARTIFACT`
+    // and `SNAPSHOT_WORKSPACE` are absolute, so the workspace move changes no
+    // input.
+    process.chdir(buildRoot.root);
     process.env['CONTENT_ARTIFACT'] = artifact;
 
     const { validateBuildInputs } = await import('../scripts/validate-content.ts');
@@ -585,6 +601,10 @@ async function buildInto(contentDirectory, outDirectory, report, release, media)
     const { buildWasm } = await import('../scripts/build-wasm.ts');
     buildWasm(snapshotDirectory);
 
+    // Astro's root is always the process's cwd: the package for an ordinary
+    // build, or the copy `prepareBuildWorkspace` made for a read-only package.
+    // That copy is what keeps Astro's own `.astro/` writes inside the build's
+    // scratch tree.
     await astroBuild({ outDir: staging, logLevel: 'error' });
 
     const { copySnapshotToOutput } = await import('../scripts/copy-snapshot.ts');
@@ -651,10 +671,11 @@ async function buildInto(contentDirectory, outDirectory, report, release, media)
     // Only now is the output fit to hand over. Copying after the scans rather than
     // before means a build that fails a gate leaves the user's `dist/` untouched,
     // holding whatever last passed — the same property `validate-content.ts`
-    // argues for at the front of the chain.
-    await rm(outDirectory, { recursive: true, force: true });
-    await mkdir(outDirectory, { recursive: true });
-    await cp(staging, outDirectory, { recursive: true });
+    // argues for at the front of the chain. `promote` keeps that property when
+    // the copy or the swap fails too: it stages beside the destination, moves the
+    // old directory aside instead of deleting it first, and restores it on any
+    // failure.
+    await promote(staging, outDirectory);
     // No path. `site written to <outDirectory>` put a host path on a surface a
     // workflow log inherits, and restoring it as `options.out` would not help —
     // a user-typed argv value is not a safety class.
@@ -674,6 +695,22 @@ async function buildInto(contentDirectory, outDirectory, report, release, media)
     // build nobody can debug.
     if (!(await removeBuildWorkspace(workspace))) {
       console.error('staging cleanup deferred: 1 directory');
+    }
+    // The isolated root is this process's own scratch directory, so it never
+    // outlives the run. Restoring the caller's cwd first matters on Windows,
+    // which will not remove the directory a process is standing in.
+    if (buildRoot.isolated) {
+      try {
+        process.chdir(callerDirectory);
+      } catch {
+        // A vanished cwd cannot be restored; the removal below still runs.
+      }
+      await rm(buildRoot.scratch ?? buildRoot.root, {
+        recursive: true,
+        force: true,
+        maxRetries: 3,
+        retryDelay: 100,
+      }).catch(() => {});
     }
   }
 }

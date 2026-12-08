@@ -81,6 +81,12 @@ anc preview
 Two commands. The first writes `dist/`; the second serves it at
 `http://localhost:4321/` and stays in the foreground until Ctrl-C.
 
+`build` stages its output beside `--out` and swaps it in, so an interrupted or
+failed build leaves the previous site exactly as it was. The package's own
+`node_modules` may be read-only (a store mount, a hardened CI image); the build
+then keeps its private workspace in the OS temporary directory and writes
+nothing inside the package.
+
 `build` prints four lines and no filenames:
 
 ```text

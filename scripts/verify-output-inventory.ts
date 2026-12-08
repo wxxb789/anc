@@ -26,6 +26,8 @@ import {
   FIXED_ROUTES,
   TAGS_SEGMENT,
   collectionFacets,
+  pageCount,
+  pageRoute,
   tagFacets,
 } from '../src/lib/routes.ts';
 import { snapshotFileName } from '../src/lib/snapshot.ts';
@@ -89,9 +91,23 @@ function htmlFile(route: string): string {
 function expectedHtml(artifact: ContentArtifact): Set<string> {
   const routes = new Set<string>([...FIXED_ROUTES, WITHHELD_ROUTE, '/404.html']);
   for (const entry of artifact.entries) routes.add(noteRoute(entry.slug));
-  for (const facet of tagFacets(artifact.entries)) routes.add('/' + TAGS_SEGMENT + '/' + facet.key + '/');
+  // Every corpus listing is bounded, so its continuations are exactly the routes
+  // `pageRoute`/`pageCount` predict. Derived rather than read from `dist/`, which
+  // is the point of the inventory: a page the build forgot to emit, or one it
+  // emitted and nothing links, is a mismatch.
+  const continuation = (base: string, total: number): void => {
+    for (let page = 2; page <= pageCount(total); page += 1) routes.add(pageRoute(base, page));
+  };
+  for (const base of ['/', '/recent/']) continuation(base, artifact.entries.length);
+  for (const facet of tagFacets(artifact.entries)) {
+    const base = '/' + TAGS_SEGMENT + '/' + facet.key + '/';
+    routes.add(base);
+    continuation(base, facet.entries.length);
+  }
   for (const facet of collectionFacets(artifact.entries)) {
-    routes.add('/' + COLLECTIONS_SEGMENT + '/' + facet.key + '/');
+    const base = '/' + COLLECTIONS_SEGMENT + '/' + facet.key + '/';
+    routes.add(base);
+    continuation(base, facet.entries.length);
   }
   return new Set([...routes].map(htmlFile));
 }

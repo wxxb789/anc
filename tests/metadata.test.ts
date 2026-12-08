@@ -23,7 +23,7 @@ import { test } from 'vitest';
 
 import { entries } from '../src/lib/content.ts';
 import type { ContentEntry } from '../src/lib/schema.ts';
-import { WITHHELD_ROUTE, noteRoute } from '../src/lib/routes.ts';
+import { LIST_PAGE_SIZE, WITHHELD_ROUTE, noteRoute } from '../src/lib/routes.ts';
 import {
   FEED_PATH,
   SITEMAP_PATH,
@@ -377,6 +377,27 @@ test('the sitemap lists every public route once, and no non-route', () => {
       `the sitemap lists ${absent}, which is not a page`,
     );
   }
+});
+
+test('the sitemap lists every bounded listing continuation, and only the pages that exist', () => {
+  const corpus = Array.from({ length: LIST_PAGE_SIZE * 2 + 1 }, (_, index) =>
+    entry(`n${String(index).padStart(4, '0')}`, { tags: ['big'], collection: 'c' }),
+  );
+  const paths = publicRoutes(corpus).map((route) => route.path);
+  assert.equal(new Set(paths).size, paths.length, 'a continuation is listed twice');
+  for (const base of ['/', '/recent/', '/tags/big/', '/collections/c/']) {
+    assert.ok(paths.includes(base), `${base} is missing`);
+    assert.ok(paths.includes(`${base}page/2/`), `${base}page/2/ is missing`);
+    assert.ok(paths.includes(`${base}page/3/`), `${base}page/3/ is missing`);
+    assert.ok(!paths.includes(`${base}page/4/`), `${base}page/4/ claims a page that does not exist`);
+  }
+  // Exactly one page means no continuation, and an empty corpus is one page.
+  const onePage = publicRoutes(Array.from({ length: LIST_PAGE_SIZE }, (_, index) => entry(`p${index}`)));
+  assert.ok(!onePage.some((route) => route.path.startsWith('/page/')));
+  assert.deepEqual(
+    publicRoutes([]).map((route) => route.path),
+    ['/', '/recent/', '/tags/', '/collections/', '/graph/', '/about/', '/privacy/'],
+  );
 });
 
 test('lastmod is the artifact date, on note routes only', () => {

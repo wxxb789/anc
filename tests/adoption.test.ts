@@ -25,7 +25,7 @@
  * spawns `bin/anc.mjs`.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -40,6 +40,7 @@ import { CONFIG_FILENAME, parseConfig, DEFAULTS } from '../scripts/load-config.t
 import { SEEDED_ENTRIES, SEEDED_HEADER } from '../scripts/seed-gitignore.ts';
 import { compilePackage } from '../scripts/compile-package.ts';
 import { GROUP_WINDOW } from '../src/lib/collection-navigation.ts';
+import { pageCount } from '../src/lib/routes.ts';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const BINARY = join(ROOT, 'bin', 'anc.mjs');
@@ -944,7 +945,19 @@ test('the explorer bounds every collection independently of corpus size', () => 
   };
 
   /** Build `notes` synthetic notes through the binary and measure one note page. */
-  const measure = (notes: number): { bytes: number; links: number; counts: number[]; pages: number; cards: number } =>
+  const measure = (
+    notes: number,
+  ): {
+    bytes: number;
+    links: number;
+    counts: number[];
+    pages: number;
+    cards: number;
+    listingPages: number;
+    largest: number;
+    second: string;
+    sitemap: string;
+  } =>
     scratch(`tk36-scale-${notes}-`, (root) => {
       const corpus = join(root, 'notes');
       mkdirSync(corpus, { recursive: true });
@@ -973,14 +986,40 @@ test('the explorer bounds every collection independently of corpus size', () => 
       // its rail is closed disclosures and would measure the wrong thing.
       const rail = railOf(readFileSync(join(noteDirectory, slugs[0]!, 'index.html'), 'utf8'));
       assert.ok(rail, `the ${notes}-note build renders no rail at all, so nothing was measured`);
-      // The home page is the *only* surface listing every note once the rail is
-      // windowed, so it is the last link of the reachability argument — and it
-      // was the ungated one. `tests/built-routes.test.ts` asserts the note grid
-      // covers the corpus, but behind `requireMultiEntry`. Counted here too, on
-      // the build this scale gate already paid for.
-      const home = readFileSync(join(root, 'dist', 'index.html'), 'utf8');
-      const cards = (home.match(/<article class="note-card">/g) ?? []).length;
-      return { ...rail, pages: slugs.length, cards };
+      // The home page and every continuation it links are the only surfaces
+      // listing every note once the rail is windowed, so this is the last link
+      // of the reachability argument — and it was the ungated one. The crawl
+      // follows the rendered `pager-next` anchor, so a listing that paginated
+      // but did not link its continuation fails here rather than passing a
+      // count computed from the expected page names.
+      const visited = new Set<string>();
+      let cards = 0;
+      let route = '/';
+      for (;;) {
+        assert.ok(!visited.has(route), `the home listing revisits ${route}`);
+        visited.add(route);
+        const html = readFileSync(join(root, 'dist', route.slice(1), 'index.html'), 'utf8');
+        cards += (html.match(/<article class="note-card">/g) ?? []).length;
+        const next = /<a class="pager-next" href="([^"]+)"/.exec(html)?.[1];
+        if (next === undefined) break;
+        route = next;
+      }
+      // Bounded HTML: the page target the goal states, measured on every file
+      // this build emitted rather than on the home page alone.
+      let largest = 0;
+      const pending = [join(root, 'dist')];
+      while (pending.length > 0) {
+        const directory = pending.pop()!;
+        for (const entry of readdirSync(directory, { withFileTypes: true })) {
+          const path = join(directory, entry.name);
+          if (entry.isDirectory()) pending.push(path);
+          else if (entry.name.endsWith('.html')) largest = Math.max(largest, statSync(path).size);
+        }
+      }
+      const secondPath = join(root, 'dist', 'page', '2', 'index.html');
+      const second = existsSync(secondPath) ? readFileSync(secondPath, 'utf8') : '';
+      const sitemap = readFileSync(join(root, 'dist', 'sitemap.xml'), 'utf8');
+      return { ...rail, pages: slugs.length, cards, listingPages: visited.size, largest, second, sitemap };
     })!;
 
   const small = measure(60);
@@ -1024,20 +1063,66 @@ test('the explorer bounds every collection independently of corpus size', () => 
   );
 
   // **Nothing became unreachable.** Collection windows expand through their
-  // collection indexes; the uncollected window expands through the home page,
-  // which still lists every published note. Checked at both sizes because a grid
-  // that silently paginated past some threshold would satisfy the small one alone.
-  for (const [size, built] of [
-    [small.pages, small.cards],
-    [large.pages, large.cards],
+  // collection indexes; the uncollected window expands through the home page's
+  // paginated listing, which is crawled through its own anchors. Checked at both
+  // sizes because a grid that silently paginated past some threshold would
+  // satisfy the small one alone.
+  for (const [name, built] of [
+    ['small', small],
+    ['large', large],
   ] as const) {
     assert.equal(
-      built,
-      size,
-      `the home page lists ${built} of ${size} published notes — the rail is windowed, so a home ` +
-        'page that does not list the whole corpus makes the missing notes unreachable',
+      built.cards,
+      built.pages,
+      `${name}: the home listing links ${built.cards} of ${built.pages} published notes — the rail ` +
+        'is windowed, so a listing that does not reach the whole corpus makes the missing notes unreachable',
+    );
+    assert.ok(
+      built.largest <= 250 * 1024,
+      `${name}: the largest generated HTML document is ${built.largest} B, over the 250 KB bound`,
     );
   }
+  assert.ok(
+    large.listingPages > small.listingPages,
+    `the ${small.pages}-note build used ${small.listingPages} listing pages and the ${large.pages}-note ` +
+      `one ${large.listingPages} — the listing did not paginate with the corpus`,
+  );
+  // The head links the adjacent pages, and page two is its own canonical page
+  // rather than a duplicate of page one.
+  assert.match(
+    large.second,
+    /<link rel="canonical" href="[^"]*\/page\/2\/"/,
+    'page two does not declare itself canonical',
+  );
+  assert.match(
+    large.second,
+    /<link rel="prev" href="[^"]*\/"/,
+    'page two does not link its previous page in the document head',
+  );
+  assert.match(
+    large.second,
+    /<a class="pager-next" href="\/page\/3\/"/,
+    'page two does not link its next page with a static anchor',
+  );
+  // The sitemap names exactly the listing pages the build emitted. The 400-note
+  // corpus is the only gate corpus large enough to paginate, so this is where
+  // the sitemap's continuation set is checked against a real build.
+  const listingPages = pageCount(large.pages);
+  assert.ok(listingPages > 1, 'the 400-note corpus did not paginate, so the sitemap was not exercised');
+  for (const route of [
+    '/page/2/',
+    `/page/${listingPages}/`,
+    '/recent/page/2/',
+    `/recent/page/${listingPages}/`,
+  ]) {
+    // The origin is the build's own; matching the path inside `<loc>` keeps this
+    // gate out of the "no source file hardcodes the configured origin" rule.
+    assert.ok(large.sitemap.includes(`${route}</loc>`), `the sitemap omits ${route}`);
+  }
+  assert.ok(
+    !large.sitemap.includes(`/page/${listingPages + 1}/`),
+    'the sitemap lists a page that does not exist',
+  );
 }, 600_000);
 
 /**
@@ -1182,3 +1267,84 @@ test('the rail shows the reader their own position without scrolling', async (co
   }
 }, 600_000);
 });
+
+/**
+ * A dependency installed read-only still builds.
+ *
+ * `node_modules` is commonly mounted or chmodded read-only in CI images and in
+ * some package managers' stores, and the build used to create its private
+ * workspace with `mkdtemp(PACKAGE_ROOT/.anc-build-)` — so that install could not
+ * build at all. The fallback keeps every private intermediate outside the
+ * package: a copy of the project surface is Astro's root, and the package's
+ * ancestor `node_modules` chain is linked beside it.
+ *
+ * The package is copied so the repository's own directory is never chmodded. A
+ * POSIX directory mode refuses the write directly; Windows does not treat the
+ * read-only bit as a write barrier for directories, so an explicit deny ACE is
+ * applied there. Either way a probe proves the write is refused before the
+ * build runs, and a platform that still permits it skips with that reason rather
+ * than passing: `docs/gate-reading.md` case 3.
+ */
+test('a read-only package root builds through a temporary workspace', (context) => {
+  const root = mkdtempSync(join(tmpdir(), 'anc-readonly-root-'));
+  const pkg = join(root, 'package');
+  const user = join(root, 'notes-repo');
+  let restore = () => {};
+  try {
+    mkdirSync(pkg, { recursive: true });
+    for (const name of ['bin', 'scripts', 'src', 'public', 'astro.config.mjs', 'package.json', 'tsconfig.json']) {
+      cpSync(join(ROOT, name), join(pkg, name), { recursive: true });
+    }
+    symlinkSync(join(ROOT, 'node_modules'), join(pkg, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+    mkdirSync(join(user, 'notes'), { recursive: true });
+    writeFileSync(join(user, 'notes', 'note.md'), '# Note\n\nThe body.\n', 'utf8');
+
+    restore = process.platform === 'win32' ? denyWrites(pkg) : (chmodSync(pkg, 0o555), () => chmodSync(pkg, 0o755));
+    let enforced = false;
+    try {
+      const probe = mkdtempSync(join(pkg, '.probe-'));
+      rmSync(probe, { recursive: true, force: true });
+    } catch {
+      enforced = true;
+    }
+    if (!enforced) return context.skip('this platform does not refuse a directory write');
+
+    const result = spawnSync(
+      process.execPath,
+      [join(pkg, 'bin', 'anc.mjs'), 'build', '--content', 'notes', '--out', 'dist'],
+      { cwd: user, encoding: 'utf8', timeout: 300_000 },
+    );
+    assert.equal(result.status, 0, `the read-only package build failed:\n${result.stdout}${result.stderr}`);
+    assert.ok(existsSync(join(user, 'dist', 'index.html')), 'the build produced no home page');
+    assert.ok(existsSync(join(user, 'dist', 'notes', 'note', 'index.html')), 'the build produced no note page');
+    // The deny entry also blocks listing the directory, so restore first and
+    // then inspect what the build left behind.
+    restore();
+    const created = readdirSync(pkg).filter((name) => name.startsWith('.'));
+    assert.deepEqual(
+      created,
+      [],
+      `the build wrote inside the read-only package root: ${created.join(', ')}`,
+    );
+  } finally {
+    restore();
+    try {
+      chmodSync(pkg, 0o755);
+    } catch {
+      // The package directory may not exist if the copy failed early.
+    }
+    rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  }
+}, 300_000);
+
+/** Deny this user write access to a directory on Windows, returning the undo. */
+function denyWrites(directory: string): () => void {
+  const user = process.env.USERNAME ?? '';
+  // Non-inherited: the directory refuses new entries, while the files inside it
+  // (which the build only reads) keep their own access.
+  const applied = spawnSync('icacls', [directory, '/deny', `${user}:(W)`], { encoding: 'utf8' });
+  assert.equal(applied.status, 0, `could not deny writes on ${directory}: ${applied.stdout}${applied.stderr}`);
+  return () => {
+    spawnSync('icacls', [directory, '/remove:d', user], { encoding: 'utf8' });
+  };
+}

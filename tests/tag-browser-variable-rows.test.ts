@@ -87,6 +87,37 @@ async function loadedSize(page: Page): Promise<number> {
 }
 
 /**
+ * The tag's complete static membership, across its bounded pages.
+ *
+ * The static route is paginated, so one page names at most `LIST_PAGE_SIZE`
+ * members. The reference geometry needs the whole logical list, so this walks
+ * the rendered pager anchors and leaves the page on the first one for the
+ * enhanced leg.
+ */
+async function staticNotes(page: Page): Promise<{ href: string; title: string }[]> {
+  const seen = new Set<string>();
+  const notes: { href: string; title: string }[] = [];
+  for (;;) {
+    notes.push(
+      ...(await page.evaluate(() =>
+        [...document.querySelectorAll<HTMLAnchorElement>('#tag-static-list a[href^="/notes/"]')].map(
+          (link) => ({ href: link.getAttribute('href') ?? '', title: link.textContent ?? '' }),
+        ),
+      )).filter((note) => {
+        if (note.href === '' || seen.has(note.href)) return false;
+        seen.add(note.href);
+        return true;
+      }),
+    );
+    const next = await page.evaluate(
+      () => document.querySelector<HTMLAnchorElement>('a.pager-next')?.getAttribute('href') ?? null,
+    );
+    if (next === null) return notes;
+    await page.goto(`${site.origin}${next}`, { waitUntil: 'load' });
+  }
+}
+
+/**
  * Measure the complete logical list as enhanced rows.
  *
  * This runs before Start, while the results list is empty and visible. Every
@@ -95,25 +126,14 @@ async function loadedSize(page: Page): Promise<number> {
  * again before the reader starts the enhanced path.
  */
 async function referenceGeometry(page: Page): Promise<ReferenceRow[]> {
-  return page.evaluate(() => {
-    const seen = new Set<string>();
-    const notes = [
-      ...document.querySelectorAll<HTMLAnchorElement>('#tag-static-list a[href^="/notes/"]'),
-    ]
-      .filter((link) => {
-        const href = link.getAttribute('href') ?? '';
-        if (seen.has(href)) return false;
-        seen.add(href);
-        return true;
-      })
-      .map((link) => ({
-        href: link.getAttribute('href') ?? '',
-        title: link.textContent ?? '',
-      }));
-    // The static route sorts by title (`notesForSlugs`); `byTag` pages by slug.
-    // The logical list is slug-ordered, so the reference rows are too.
-    notes.sort((left, right) => (left.href < right.href ? -1 : left.href > right.href ? 1 : 0));
-    const titles = notes.map((note) => note.title);
+  const notes = await staticNotes(page);
+  await openTag(page);
+  return page.evaluate((staticRows) => {
+    const titles = [...staticRows]
+      // The static route sorts by title (`notesForSlugs`); `byTag` pages by
+      // slug. The logical list is slug-ordered, so the reference rows are too.
+      .sort((left, right) => (left.href < right.href ? -1 : left.href > right.href ? 1 : 0))
+      .map((note) => note.title);
     const list = document.querySelector<HTMLOListElement>('#tag-browser-results')!;
     const fragment = document.createDocumentFragment();
     titles.forEach((title, index) => {
@@ -135,7 +155,7 @@ async function referenceGeometry(page: Page): Promise<ReferenceRow[]> {
     }));
     list.replaceChildren();
     return geometry;
-  });
+  }, notes);
 }
 
 async function openTag(page: Page): Promise<void> {

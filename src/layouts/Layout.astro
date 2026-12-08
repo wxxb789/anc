@@ -13,7 +13,7 @@ import SiteMetadata from '../components/SiteMetadata.astro';
 import CollectionExplorer from '../components/CollectionExplorer.astro';
 import { entries } from '../lib/content.ts';
 import { collectionNavigation } from '../lib/collection-navigation.ts';
-import { PRIMARY_NAV, SITE_MAP } from '../lib/routes.ts';
+import { PRIMARY_NAV, SITE_MAP, type PageLinks } from '../lib/routes.ts';
 import { canonicalUrl, describe, SITE_NAME } from '../lib/site.ts';
 import {
   MESSAGE_DATASET,
@@ -29,9 +29,17 @@ interface Props {
   description?: string;
   /** BCP 47 tag from the document's own metadata, when the artifact carries one. */
   lang?: string;
+  /**
+   * The adjacent pages of a bounded listing, when this document is one.
+   *
+   * Passed through rather than derived: only the page knows which listing it
+   * belongs to, and the layout renders it on every route that is not paginated
+   * with no prop at all.
+   */
+  pagination?: PageLinks;
 }
 
-const { title, lang = NAV_LANGUAGE } = Astro.props;
+const { title, lang = NAV_LANGUAGE, pagination } = Astro.props;
 
 /**
  * This document's chrome, resolved from this document's own language.
@@ -133,9 +141,10 @@ const metaPolicy = (() => {
         the feed discovery link. Rendered here rather than by each page so that
         every route carries them by construction — a page that forgets to ask
         is the failure mode this prevents. It derives everything from
-        `Astro.site`, `Astro.url`, and the artifact; it takes no new props
-        beyond the three this layout already has. */}
-    <SiteMetadata title={title} description={description} lang={lang} />
+        `Astro.site`, `Astro.url`, and the artifact; the only props it takes are
+        the ones this layout already received, plus the bounded listing's
+        pagination links. */}
+    <SiteMetadata title={title} description={description} lang={lang} pagination={pagination} />
     {/* The one seam a page has into the document head.
         TK-15 fills it with the math stylesheet and font, gated on
         `RenderedNote.hasMath`, and the diagram stylesheet gated on

@@ -207,7 +207,7 @@ test('every hostile fixture is refused by the policy with its own reason', async
 
     await scratch(`svg-hostile-${name.replace(/[^a-z]+/gi, '-')}-`, async (directories) => {
       putBytes(directories.content, `assets/${name}`, bytes);
-      putDirectory(directories.content, 'page.md', `# Page\n\n![diagram](assets/${name})\n`);
+      putDirectory(directories.content, 'gallery.md', `# Page\n\n![diagram](assets/${name})\n`);
       const failure = await refusalFrom(directories);
       assert.match(failure.detail, new RegExp(`\\(${expectation.reason}(?::|\\()`), `${name}: ${failure.detail}`);
       assert.ok(
@@ -225,7 +225,7 @@ test('every benign fixture publishes one WebP at its declared layout size', asyn
     for (const name of BENIGN) putBytes(directories.content, `assets/${name}`, fixture('benign', name));
     putDirectory(
       directories.content,
-      'page.md',
+      'gallery.md',
       ['# Gallery', '', ...BENIGN.map((name) => `![${name}](assets/${name})`), ''].join('\n'),
     );
 
@@ -235,7 +235,7 @@ test('every benign fixture publishes one WebP at its declared layout size', asyn
 
     for (const name of BENIGN) {
       const expectation = EXPECTED[name]!;
-      const match = new RegExp(`!\\[${name}\\]\\((/[^)]+)\\)`).exec(produced.markdown.get('page')!);
+      const match = new RegExp(`!\\[${name}\\]\\((/[^)]+)\\)`).exec(produced.markdown.get('gallery')!);
       assert.ok(match, `${name}: no published URL`);
       const url = match[1]!;
       const declaration = assets.find((asset) => asset.url === url);
@@ -285,7 +285,7 @@ test('an SVG is authorized before its bytes are parsed', async () => {
   // the publication boundary — the policy runs on bytes this build may publish.
   await scratch('svg-authorized-', async (directories) => {
     putBytes(directories.content, 'assets/script.svg', fixture('hostile', 'script.svg'));
-    putDirectory(directories.content, 'page.md', '# Page\n\n![hidden](assets/script.svg)\n');
+    putDirectory(directories.content, 'gallery.md', '# Page\n\n![hidden](assets/script.svg)\n');
     const failure = await (async () => {
       try {
         await produce(directories, ['assets/script.svg']);
@@ -298,7 +298,7 @@ test('an SVG is authorized before its bytes are parsed', async () => {
   });
 
   await scratch('svg-missing-target-', async (directories) => {
-    putDirectory(directories.content, 'page.md', '# Page\n\n![absent](assets/absent.svg)\n');
+    putDirectory(directories.content, 'gallery.md', '# Page\n\n![absent](assets/absent.svg)\n');
     const failure = await (async () => {
       try {
         await produce(directories);
@@ -311,7 +311,7 @@ test('an SVG is authorized before its bytes are parsed', async () => {
   });
 
   await scratch('svg-outside-target-', async (directories) => {
-    putDirectory(directories.content, 'page.md', '# Page\n\n![outside](../../outside.svg)\n');
+    putDirectory(directories.content, 'gallery.md', '# Page\n\n![outside](../../outside.svg)\n');
     const failure = await (async () => {
       try {
         await produce(directories);
@@ -1480,7 +1480,7 @@ test('a document using a code point the host cannot draw fails with its own diag
 
   await scratch('svg-font-', async (directories) => {
     putBytes(directories.content, 'assets/unknown.svg', Buffer.from(svg));
-    putDirectory(directories.content, 'page.md', '# Page\n\n![label](assets/unknown.svg)\n');
+    putDirectory(directories.content, 'gallery.md', '# Page\n\n![label](assets/unknown.svg)\n');
     const failure = await refusalFrom(directories);
     assert.match(failure.detail, /svg-font: no installed font covers/);
     assert.ok(!failure.message.includes('U+'), 'the public message carried the private code point');
@@ -1496,7 +1496,7 @@ test('a UTF-16 document is reported unsupported, not parsed', async () => {
 
   await scratch('svg-utf16-', async (directories) => {
     putBytes(directories.content, 'assets/vector.svg', bytes);
-    putDirectory(directories.content, 'page.md', '# Page\n\n![utf16](assets/vector.svg)\n');
+    putDirectory(directories.content, 'gallery.md', '# Page\n\n![utf16](assets/vector.svg)\n');
     const failure = await refusalFrom(directories);
     assert.match(failure.detail, /\(unsupported\)/, `UTF-16 was not unsupported: ${failure.detail}`);
   });
@@ -1510,7 +1510,7 @@ test('a malformed document that is not recognisably SVG is still an unsupported 
 
   await scratch('svg-unsupported-', async (directories) => {
     putBytes(directories.content, 'assets/vector.svg', bytes);
-    putDirectory(directories.content, 'page.md', '# Page\n\n![prose](assets/vector.svg)\n');
+    putDirectory(directories.content, 'gallery.md', '# Page\n\n![prose](assets/vector.svg)\n');
     const failure = await refusalFrom(directories);
     assert.match(failure.detail, /\(unsupported\)/, `the prose file was not classified as unsupported: ${failure.detail}`);
   });

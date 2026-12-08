@@ -2,10 +2,11 @@
  * The public route model, and the versioned redirect map derived from it.
  *
  * This module is the in-repo record of every public route the site owns. It is
- * deliberately pure: it imports no artifact and holds no state, so every
- * function here can be exercised against synthetic fixtures, and so a client
- * script may import a route helper without pulling the content artifact into
- * the browser bundle. Pages pass `entries` in; this module never reaches for it.
+ * pure in behavior: it imports no artifact, and its only state is a per-corpus
+ * memo of the two groupings ({@link tagFacetsFor}), so every function here can
+ * be exercised against synthetic fixtures, and so a client script may import a
+ * route helper without pulling the content artifact into the browser bundle.
+ * Pages pass `entries` in; this module never reaches for it.
  *
  * Two properties are load-bearing:
  *
@@ -50,6 +51,75 @@ export function tagRoute(key: string): string {
 
 export function collectionRoute(key: string): string {
   return `/${COLLECTIONS_SEGMENT}/${key}/`;
+}
+
+/** The segment a bounded listing route's page number lives under. */
+export const PAGE_SEGMENT = 'page';
+
+/**
+ * Notes per bounded listing page.
+ *
+ * Every corpus-listing route (`/`, `/recent/`, a tag, a collection) draws at
+ * most this many cards, so the document stays bounded however large the corpus
+ * grows. An unbounded `/` broke the 250 KB page target at 954 notes (372 KB).
+ *
+ * The count is sized against the artifact contract, not the seeded corpus: a
+ * title is at most 300 characters and an excerpt 1000, and HTML escaping can
+ * spend six bytes on one character. Twenty cards' worst case is therefore
+ * ~156 KB of card text plus fixed chrome, still under 250 KB; at 100 cards a
+ * quote-heavy valid corpus would exceed it.
+ */
+export const LIST_PAGE_SIZE = 20;
+
+/** How many bounded pages a listing of `total` notes occupies; empty listings take one. */
+export function pageCount(total: number, size: number = LIST_PAGE_SIZE): number {
+  return Math.max(1, Math.ceil(total / size));
+}
+
+/** The notes one bounded listing page draws. */
+export function listPage<T>(
+  items: readonly T[],
+  page: number,
+  size: number = LIST_PAGE_SIZE,
+): readonly T[] {
+  const start = (page - 1) * size;
+  return items.slice(start, start + size);
+}
+
+/**
+ * A bounded listing's route: page one is the base route, later pages live under
+ * `/page/<n>/`.
+ *
+ * A segment rather than a query string so every page is a real static file that
+ * a reader reaches with JavaScript disabled, and a numbered segment rather than
+ * a bare one so a tag or collection whose own key is `2` cannot capture a page
+ * route.
+ */
+export function pageRoute(base: string, page: number): string {
+  return page <= 1 ? base : `${base}${PAGE_SEGMENT}/${page}/`;
+}
+
+/** The adjacent bounded pages of one listing, which the document head links. */
+export interface PageLinks {
+  page: number;
+  pages: number;
+  previous?: string;
+  next?: string;
+}
+
+/** The prev/next links for one bounded listing page, or `undefined` when it is the only page. */
+export function pageLinks(
+  base: string,
+  page: number,
+  pages: number,
+): PageLinks | undefined {
+  if (pages <= 1) return undefined;
+  return {
+    page,
+    pages,
+    ...(page > 1 ? { previous: pageRoute(base, page - 1) } : {}),
+    ...(page < pages ? { next: pageRoute(base, page + 1) } : {}),
+  };
 }
 
 /**
@@ -260,6 +330,44 @@ export function collectionFacets(entries: readonly ContentEntry[]): Facet[] {
     'collection',
     `/${COLLECTIONS_SEGMENT}/`,
   );
+}
+
+/**
+ * The two facet groupings, memoised per corpus.
+ *
+ * Grouping is a whole-corpus operation, and several per-route consumers ask for
+ * the same answer once per rendered page — the collection rail on every route,
+ * a note's collection neighbours, related-note selection. Recomputing it per
+ * page is notes × (sort + group) — the superlinear term Goal 0015 removed, which
+ * its before/after measurement over 1,000 and 10,000 notes records.
+ *
+ * Keyed on the entries array the caller passed, so two corpora never share an
+ * answer (the fixture build, the published build, and the tests all evaluate
+ * this module with different arrays) and a corpus nobody holds is collected.
+ * The result is immutable by construction — `facets` builds fresh arrays — and
+ * nothing here mutates it, so the memo is invisible to a caller. The key is the
+ * array reference, so a caller must not mutate that array after the first
+ * lookup: `content.ts` hydrates its entries before it exports or groups them.
+ */
+const tagFacetsByCorpus = new WeakMap<readonly ContentEntry[], Facet[]>();
+const collectionFacetsByCorpus = new WeakMap<readonly ContentEntry[], Facet[]>();
+
+/** {@link tagFacets}, computed once per corpus. */
+export function tagFacetsFor(entries: readonly ContentEntry[]): Facet[] {
+  const cached = tagFacetsByCorpus.get(entries);
+  if (cached !== undefined) return cached;
+  const computed = tagFacets(entries);
+  tagFacetsByCorpus.set(entries, computed);
+  return computed;
+}
+
+/** {@link collectionFacets}, computed once per corpus. */
+export function collectionFacetsFor(entries: readonly ContentEntry[]): Facet[] {
+  const cached = collectionFacetsByCorpus.get(entries);
+  if (cached !== undefined) return cached;
+  const computed = collectionFacets(entries);
+  collectionFacetsByCorpus.set(entries, computed);
+  return computed;
 }
 
 /**

@@ -10,15 +10,18 @@
  * The tag itself is interpolated into the heading and the title as artifact
  * text, unchanged.
  *
- * The complete static `NoteList` is always rendered. The enhanced region below it
- * is hidden until `tag-browser.ts` runs, so a reader with no scripting (or whose
- * chunk failed) sees the whole tag through the static route. The region itself,
- * with the browser's shared ids and status sentences, is `TagBrowser.astro`.
+ * **The static list is bounded and continues under `/tags/<key>/page/<n>/`.**
+ * The enhanced region below it is hidden until `tag-browser.ts` runs; that region
+ * enumerates the tag's full membership from the snapshot, while the paginated
+ * static route is the whole no-JS path to every member. The region itself, with
+ * the browser's shared ids and status sentences, is `TagBrowser.astro`.
  */
 import Layout from '../../layouts/Layout.astro';
 import NoteList from '../../components/NoteList.astro';
+import Pager from '../../components/Pager.astro';
 import TagBrowser from '../../components/TagBrowser.astro';
 import { tagFacets } from '../../lib/content.ts';
+import { listPage, pageCount, pageLinks, tagRoute } from '../../lib/routes.ts';
 import { TITLE_SUFFIX } from '../../lib/site.ts';
 import { NAV_LANGUAGE, translate } from '../../lib/translations.ts';
 
@@ -31,11 +34,15 @@ export function getStaticPaths() {
 
 const { facet } = Astro.props;
 const t = translate(NAV_LANGUAGE);
+const page = 1;
+const pages = pageCount(facet.entries.length);
+const pagination = pageLinks(tagRoute(facet.key), page, pages);
 ---
 
 <Layout
   title={`${t.tagPageTitle(facet.label)}${TITLE_SUFFIX}`}
   description={t.tagPageDescription(facet.label)}
+  pagination={pagination}
 >
   <section aria-labelledby="tag-title">
     <div class="section-heading">
@@ -45,12 +52,13 @@ const t = translate(NAV_LANGUAGE);
     <p class="facet-note"><a href="/tags/">{t.allTags}</a></p>
 
     <div id="tag-static-list">
-      <NoteList entries={facet.entries} level={2} lang={NAV_LANGUAGE} />
+      <NoteList entries={listPage(facet.entries, page)} level={2} lang={NAV_LANGUAGE} />
+      {pagination !== undefined && <Pager links={pagination} lang={NAV_LANGUAGE} />}
     </div>
 
-    {/* The complete static list above stays the no-JS route; the region below is
-        the enhanced browser, hidden until the script runs — which unhides the
-        static list on any failure. */}
+    {/* The paginated static list above stays the no-JS route; the region below
+        is the enhanced browser, hidden until the script runs — and on any
+        failure the script unhides the static list. */}
     <TagBrowser mode="fixed" tagKey={facet.key} />
   </section>
 </Layout>

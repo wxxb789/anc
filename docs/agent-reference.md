@@ -113,6 +113,16 @@ and to no secret or deployment step.
   assets are byte-bound to `public/`; Astro owns only flat hashed JS/CSS;
   Pagefind has an exact runtime allowlist and metadata-bound content-addressed
   index members.
+- **Bounded listings and atomic output (goal 0015)**: every corpus listing is
+  paginated from one derivation (`LIST_PAGE_SIZE`), the output inventory and
+  sitemap enumerate exactly the emitted continuation routes, and the head
+  carries `prev`/`next` beside a self-canonical page URL. Promotion copies
+  beside `--out` and swaps by rename, with injected copy and swap failures
+  proving the previous site is restored and no candidate directory survives
+  (`tests/promote-output.test.ts`). A read-only package root builds from a
+  temporary workspace with no `.anc-build-*` created inside it
+  (`tests/adoption.test.ts`; skipped only where the platform ignores directory
+  modes).
 - **Published images & SVG** (goals 0009–0014):
   - Every `/_assets/` file is declared by the content artifact, hashes to the
     SHA-256 in its URL, and matches the format its extension names; undeclared

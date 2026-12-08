@@ -75,7 +75,13 @@ const THEME_KEYS = ['themeLabel'] as const;
  * between a half-exercised key and a page reading "Drawing 3 of undefined
  * notes". Sampling the pairs is what makes the coverage real.
  */
-const COUNT_PAIR_KEYS = ['graphFigureLabel', 'graphBounded', 'graphBoundedLocal', 'explorerBounded'] as const;
+const COUNT_PAIR_KEYS = [
+  'graphFigureLabel',
+  'graphBounded',
+  'graphBoundedLocal',
+  'explorerBounded',
+  'paginationStatus',
+] as const;
 /** The one entry taking a title, a relationship, and a count. */
 const NODE_KEYS = ['graphNodeLabel'] as const;
 

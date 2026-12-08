@@ -230,6 +230,18 @@ export interface Translation {
   readNote: string;
   noNotesYet: string;
   noteCount: (count: number) => string;
+  /**
+   * The bounded-listing controls.
+   *
+   * Every corpus-listing route is paginated, so these are the names a reader
+   * hears on the navigation landmark and the two controls that move between
+   * pages. `paginationStatus` states where in the sequence they are, because a
+   * page reached without seeing the previous one otherwise gives no position.
+   */
+  paginationLabel: string;
+  paginationPrevious: string;
+  paginationNext: string;
+  paginationStatus: (page: number, pages: number) => string;
 
   // --- Home ------------------------------------------------------------------
   homeDescription: string;
@@ -270,7 +282,7 @@ export interface Translation {
   tagBrowseExhausted: string;
   /** The snapshot carries no such canonical tag. */
   tagBrowseUnknown: string;
-  /** A page could not be delivered; the static list remains. */
+  /** A page could not be delivered; the paginated static list remains the route. */
   tagBrowseFailed: string;
   collectionsTitle: string;
   collectionsDescription: string;
@@ -536,6 +548,11 @@ const EN = {
   noNotesYet: 'No notes are published yet.',
   noteCount: (count) => `${count} ${count === 1 ? 'note' : 'notes'}`,
 
+  paginationLabel: 'Pagination',
+  paginationPrevious: 'Previous page',
+  paginationNext: 'Next page',
+  paginationStatus: (page, pages) => `Page ${page} of ${pages}`,
+
   homeDescription: 'A collection of notes, published as static pages.',
   homeEyebrow: 'NOTES',
   homeHeading: 'Notes, in the open.',
@@ -567,7 +584,8 @@ const EN = {
   tagBrowseEmpty: 'No published note carries this tag in the live index.',
   tagBrowseExhausted: 'All matching notes are shown.',
   tagBrowseUnknown: 'That tag is not in the live index.',
-  tagBrowseFailed: 'The live index could not be loaded. The static list above is complete.',
+  tagBrowseFailed:
+    'The live index could not be loaded. Every note is still reachable through the paginated list above.',
   collectionsTitle: 'Collections',
   collectionsDescription: 'The collections published notes are grouped into.',
   collectionCount: (count) => `${count} ${count === 1 ? 'collection' : 'collections'}`,
@@ -750,6 +768,11 @@ const ZH_CN = {
   noNotesYet: '目前还没有公开的笔记。',
   noteCount: (count) => `${count} 篇笔记`,
 
+  paginationLabel: '分页',
+  paginationPrevious: '上一页',
+  paginationNext: '下一页',
+  paginationStatus: (page, pages) => `第 ${page} 页，共 ${pages} 页`,
+
   homeDescription: '一组以静态页面形式发布的笔记。',
   homeEyebrow: '笔记',
   homeHeading: '公开的笔记。',
@@ -781,7 +804,7 @@ const ZH_CN = {
   tagBrowseEmpty: '实时索引中没有公开笔记带有这个标签。',
   tagBrowseExhausted: '已显示全部匹配的笔记。',
   tagBrowseUnknown: '实时索引中没有这个标签。',
-  tagBrowseFailed: '实时索引加载失败；上方静态列表仍然完整。',
+  tagBrowseFailed: '实时索引加载失败；上方分页列表仍可到达全部笔记。',
   collectionsTitle: '合集',
   collectionsDescription: '公开笔记所归入的合集。',
   collectionCount: (count) => `${count} 个合集`,

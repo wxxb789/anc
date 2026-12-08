@@ -129,7 +129,7 @@ test('a host canary outside the content root cannot be read through any SVG refe
     `</svg>`,
   ].join('\n');
   put(root, 'notes/assets/leak.svg', hostile);
-  put(root, 'notes/page.md', '# Page\n\nA paragraph so the search index has text.\n\n![leak](assets/leak.svg)\n');
+  put(root, 'notes/gallery.md', '# Page\n\nA paragraph so the search index has text.\n\n![leak](assets/leak.svg)\n');
 
   // Layer 1: the policy refuses it, and the failure names the reason without
   // printing the host path or the scheme.
@@ -173,7 +173,7 @@ test('no request leaves the process, observed at a listening socket', async () =
       `<style>rect { fill: url("${origin}/pattern.svg#tile"); }</style>` +
       `</svg>`;
     put(root, 'notes/assets/network.svg', hostile);
-    put(root, 'notes/page.md', '# Page\n\nA paragraph so the search index has text.\n\n![network](assets/network.svg)\n');
+    put(root, 'notes/gallery.md', '# Page\n\nA paragraph so the search index has text.\n\n![network](assets/network.svg)\n');
 
     const failed = build(root, 'out');
     assert.notEqual(failed.status, 0, 'the build accepted a network reference');
@@ -196,7 +196,7 @@ test('no request leaves the process, observed at a listening socket', async () =
 test('a refused SVG leaves the previous output byte-identical and publishes nothing partial', async () => {
   const root = scratch('svg-preserve-');
   put(root, 'notes/assets/diagram.svg', readFileSync(join(BENIGN, 'line-art.svg')));
-  put(root, 'notes/page.md', '# Page\n\nA paragraph so the search index has text.\n\n![diagram](assets/diagram.svg)\n');
+  put(root, 'notes/gallery.md', '# Page\n\nA paragraph so the search index has text.\n\n![diagram](assets/diagram.svg)\n');
 
   const good = build(root, 'out');
   assert.equal(good.status, 0, `${good.stdout}${good.stderr}`);
@@ -225,7 +225,7 @@ test('the good build carries no SVG source, no .svg asset, no embedded data: ima
   }
   put(
     root,
-    'notes/page.md',
+    'notes/gallery.md',
     '# Page\n\nA paragraph of prose so the search index has text.\n\n![a diagram](assets/diagram.svg "A caption")\n\n![labels](assets/labels.svg)\n',
   );
   put(
