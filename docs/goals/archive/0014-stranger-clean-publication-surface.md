@@ -105,6 +105,10 @@ approved this goal and successors `0015`–`0017` on 2026-12-08.
 
 ## Completion record
 
+Implementation PR [#74](https://github.com/wxxb789/anc/pull/74), reviewed head
+`f12c561` (code at `903af79`; the two later commits are archive evidence only),
+squash-merged into `main`.
+
 Implemented and verified on Linux x64 (WSL Ubuntu 24.04, Node 24.18.1, pnpm
 11.18.0, Gitleaks 8.30.1) on 2026-12-08.
 
