@@ -152,6 +152,89 @@ mhchem once, rejects authored colours through the same output check as every
 other expression, and emits inline-style-free MathML. `$$…$$` keeps its display
 span and inline math stays inline.
 
+### Cards
+
+A ` ```cards ` fence contains a YAML sequence. A bare string is a note
+reference, or an `http:`/`https:` URL; an object carries `note:` or `slug:` with
+optional `label:`/`title:` and `description:`, or `url:` with optional `title:`,
+`description:` and `tag:`/`tags:`/`badge:`. A bare `[[Note]]` is what an author
+types and YAML reads as a flow sequence; the parser restores the single-string
+wikilink, so both spellings are the same reference. Any other scheme, unknown
+field, or malformed shape fails the build and names the item.
+
+A published reference is projected from the finalized artifact and the
+snapshot-hydrated entry: title (or the authored label), excerpt (or the authored
+description), tag links through the facet index, and the published backlink
+count from the entry's snapshot-hydrated reverse edges. A reference resolves by
+exact slug, then author-ordered alias, then title; matching is exact and then
+case-folded, and the first entry in artifact order wins a duplicate. This is an
+embed-resolution table, not a new prose-link tier.
+
+An unresolved reference fails closed as `<article class="note-card
+note-card-private">` linking to `/private/`: the author's written label and a
+generic "not published" sentence, and nothing else. A withheld note's title,
+excerpt, tags, and backlink count cannot enter the card because there is no
+target object to read. An empty block stays an ordinary code block; an empty
+sequence does too.
+
+### Inline graphs
+
+A ` ```graph ` fence is a YAML mapping with one of `center:`/`note:` (a note
+reference; the current note when absent), `tag:` (a published tag key or
+display label), or `notes:` (a sequence of note references). Optional `title:`
+or `caption:` names the figure and `limit:` is bounded by `GLOBAL_NODE_LIMIT`
+(60). At most one selection mode is accepted.
+
+The selection runs over published entries and their snapshot-hydrated
+`outgoing` edges. A withheld, missing, or ambiguous reference is omitted before
+selection, so it never enters `nodes`, `edges`, the SVG, or the table. A center
+that does not resolve renders only the translated empty state. The static
+figure is inline SVG with real anchors and the same solid/dashed/double-headed
+direction shapes as the note graph, followed by a native `<details>` containing
+the equivalent note, relationship, drawn-degree, and linked-to table. Graph
+references are not prose links and record no `edges` row; the table and figure
+are a projection, exactly like the static neighbour figure outside the article.
+An empty block remains code; malformed YAML fails the build.
+
+### Maps
+
+A ` ```geojson ` fence is RFC 7946: `FeatureCollection`, `Feature`, `Point`,
+`MultiPoint`, `LineString`, `MultiLineString`, `Polygon`, `MultiPolygon`, or
+`GeometryCollection`. Positions are `[lon, lat]` and may carry an altitude
+element; longitude is bounded to −180…180 and latitude to −90…90. Polygon rings
+must be closed. Source bytes, feature count, total positions, and
+`GeometryCollection` nesting are bounded, so hostile input fails with a named
+reason rather than exhausting the build. `properties.name`/`title`,
+`description`, and `category`/`group` become bounded text.
+
+A ` ```map ` fence is a YAML mapping: `title`, `projection` (the closed set is
+`mercator`), `zoom` (0–18), `center` (`[lat, lon]`), `tiles` (boolean), and
+`markers:`/`points:`, `lines:`/`routes:`, `polygons:`/`areas:`. Concise map
+coordinates are `[lat, lon]` — the opposite of GeoJSON — and a polygon ring is
+closed by repeating its first point. Markers carry `name`, numeric `lat` and
+`lon`/`lng`, and optional `description`/`category`; lines and areas carry
+`points`/`coords` and optional `name`/`description`. Unknown fields, missing
+names, out-of-range coordinates, and excess item counts fail the build.
+
+Both syntaxes project through Web Mercator (EPSG:3857, clamped to
+±85.05112878°) at build time. The SVG carries a background and graticule,
+polygons with hole rings via `fill-rule="evenodd"`, lines, markers, labels, and
+focusable feature groups; a native `<details>` holds the feature table (name,
+geometry, coordinates, description). The map is complete with scripting
+disabled and carries no `style` attribute. `src/scripts/map-viewer.ts` only
+changes `viewBox` and SVG geometry attributes for local pan/zoom/reset and
+feature inspection.
+
+`map.tiles` in `publish.config.yaml` is the only way a map emits an external
+tile URL. Its HTTPS template must contain exactly one each of `{z}`, `{x}`, and
+`{y}`, with no query, fragment, credentials, whitespace, or loopback host, and
+it requires a non-empty attribution. With no `map:` table, no map carries a
+tile attribute and no tile request is possible. With one, a `map` block still
+opts in through `tiles: true` (and `tiles: true` without the site table fails
+the build), while a `geojson` block uses the configured source; the attribution
+is rendered visibly beside the map. Tiles paint beneath the graticule and
+features, and a failed tile leaves the vector map readable.
+
 ## Notes, routes, and identity
 
 - Preserve the validated slug grammar and reserved routes in `src/lib/schema.ts`,
@@ -267,7 +350,10 @@ the HTML link, not in the DB. Embeds currently downgrade to links and have no
 distinct stored edge kind. Tags and collections are not synthetic `edges` rows.
 
 The defining equality is: the distinct published cross-note destinations in an
-article equal that note's outgoing DB query. Backlinks are the exact reverse query.
+article's authored links equal that note's outgoing DB query. Backlinks are the exact
+reverse query. An anchor produced by a build-time embedded surface — a `cards` card,
+a `graph` node — is a projection of the relation model, not an authored prose link,
+so it neither adds nor removes an `edges` row.
 Compare content anchors, excluding navigation, same-note links, and `/private/`.
 Do not parse rendered chrome to reconstruct the graph.
 

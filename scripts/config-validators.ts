@@ -8,9 +8,13 @@
 
 import { FIELD_LIMITS, isLanguageTag } from '../src/lib/schema.ts';
 import { THEME_PRESETS, isThemePreset } from '../src/lib/themes.ts';
+import { attributionProblem, tileTemplateProblem, type MapTilesConfig } from '../src/lib/map-tiles.ts';
 
 /** Every top-level key the config file may carry, in documented order. */
-export const KNOWN_KEYS = ['title', 'origin', 'exclude', 'language', 'theme', 'media'] as const;
+export const KNOWN_KEYS = ['title', 'origin', 'exclude', 'language', 'theme', 'media', 'map'] as const;
+
+/** Every key a `map:` table may carry. */
+export const MAP_KEYS = ['tiles', 'attribution'] as const;
 
 /** Every key a `media:` table may carry. */
 export const MEDIA_KEYS = [
@@ -377,6 +381,61 @@ export function checkMedia(
     publicBaseUrl: publicBaseUrl!,
     accessKeyIdEnv: accessKeyIdEnv!,
     secretAccessKeyEnv: secretAccessKeyEnv!,
+  };
+}
+
+/**
+ * Validate the opt-in `map:` table.
+ *
+ * `tiles` is the only thing that can make a built page request another origin,
+ * so both members are required together and both are validated by the same
+ * predicates the renderer reads. Diagnostics name a field and a closed-set
+ * reason, never the configured host or text.
+ */
+export function checkMap(
+  value: unknown,
+  line: number | undefined,
+  issues: string[],
+  details: string[],
+): MapTilesConfig | undefined {
+  const at = line === undefined ? 'map' : `map (line ${line})`;
+  if (!isPlainObject(value)) {
+    issues.push(`${at}: must be a table, found ${typeName(value)}`);
+    details.push(`map = ${JSON.stringify(value)}`);
+    return undefined;
+  }
+  const before = issues.length;
+  for (const key of Object.keys(value)) {
+    if ((MAP_KEYS as readonly string[]).includes(key)) continue;
+    const suggestion = suggestionFor(key, MAP_KEYS);
+    issues.push(
+      `${at}: unknown key is not allowed` +
+        (suggestion === undefined
+          ? `. The keys are ${MAP_KEYS.join(', ')}`
+          : `. Did you mean "${suggestion}"?`),
+    );
+    details.push(`unknown map key ${JSON.stringify(key)}`);
+  }
+  if (!('tiles' in value)) issues.push(`${at}.tiles: is required — a map table without it opts into nothing`);
+  if (!('attribution' in value)) {
+    issues.push(`${at}.attribution: is required when tiles are configured`);
+  }
+  const tilesProblem = 'tiles' in value ? tileTemplateProblem(value['tiles']) : undefined;
+  if (tilesProblem !== undefined) {
+    issues.push(`${at}.tiles: ${tilesProblem}`);
+    details.push('map.tiles was refused');
+  }
+  const attributionIssue = 'attribution' in value ? attributionProblem(value['attribution']) : undefined;
+  if (attributionIssue !== undefined) {
+    issues.push(`${at}.attribution: ${attributionIssue}`);
+    details.push('map.attribution was refused');
+  }
+  if (issues.length !== before) return undefined;
+  const tiles = value['tiles'] as string;
+  return {
+    tiles,
+    attribution: value['attribution'] as string,
+    origin: new URL(tiles.replace('{z}', '0').replace('{x}', '0').replace('{y}', '0')).origin,
   };
 }
 

@@ -1,0 +1,155 @@
+/**
+ * Reference resolution and shared context for embedded reading surfaces.
+ *
+ * `cards` and `graph` fences name notes by slug or wikilink. Their references
+ * are not prose links: the producer's traversal never sees them, so they create
+ * no `edges` rows. They are resolved here against the published artifact
+ * (slugs and author-ordered aliases), and every unresolved reference fails
+ * closed — a card links to `/private/` with only the author's written label,
+ * and a graph omits the node entirely.
+ *
+ * Pure and artifact-free like `relations.ts`: callers pass the corpus in.
+ */
+
+import { partLanguage, type Translation } from './translations.ts';
+import type { MapTilesConfig } from './map-tiles.ts';
+import type { ContentEntry } from './schema.ts';
+import { tagRoute, type Facet } from './routes.ts';
+
+/** Everything an embedded surface may read about the published corpus. */
+export interface EmbedContext {
+  readonly entries: readonly ContentEntry[];
+  readonly facets: readonly Facet[];
+  readonly current: ContentEntry;
+  readonly lang: string;
+  readonly t: Translation;
+  readonly mapTiles: MapTilesConfig | undefined;
+}
+
+/** A wikilink's path half and its optional written label. */
+export interface NoteReference {
+  readonly target: string;
+  readonly label: string;
+}
+
+interface Index {
+  readonly bySlug: ReadonlyMap<string, ContentEntry>;
+  readonly byAlias: ReadonlyMap<string, ContentEntry>;
+  readonly byTitle: ReadonlyMap<string, ContentEntry>;
+  readonly facetsByKey: ReadonlyMap<string, Facet>;
+  readonly facetsByLabel: ReadonlyMap<string, Facet>;
+}
+
+const indexes = new WeakMap<EmbedContext, Index>();
+
+function indexFor(context: EmbedContext): Index {
+  const existing = indexes.get(context);
+  if (existing !== undefined) return existing;
+  const bySlug = new Map<string, ContentEntry>();
+  const byAlias = new Map<string, ContentEntry>();
+  const byTitle = new Map<string, ContentEntry>();
+  for (const entry of context.entries) {
+    bySlug.set(entry.slug, entry);
+    if (!byTitle.has(entry.title)) byTitle.set(entry.title, entry);
+    const foldedTitle = entry.title.toLowerCase();
+    if (!byTitle.has(foldedTitle)) byTitle.set(foldedTitle, entry);
+    for (const alias of entry.aliases ?? []) {
+      // First occurrence wins, like the alias ordinal; an alias is display
+      // metadata here, not a second route, so a duplicate stays harmless.
+      if (!byAlias.has(alias)) byAlias.set(alias, entry);
+      const folded = alias.toLowerCase();
+      if (!byAlias.has(folded)) byAlias.set(folded, entry);
+    }
+  }
+  const facetsByKey = new Map(context.facets.map((facet) => [facet.key, facet]));
+  const facetsByLabel = new Map(context.facets.map((facet) => [facet.label, facet]));
+  const index = { bySlug, byAlias, byTitle, facetsByKey, facetsByLabel };
+  indexes.set(context, index);
+  return index;
+}
+
+/**
+ * Split `[[path|label]]` into its target and written label.
+ *
+ * A non-wikilink string is its own target and label, so `- my-slug` and
+ * `note: my-slug` are the same reference. The written label is what a withheld
+ * card may show; a published target's own title replaces it unless the author
+ * overrode the label.
+ */
+export function noteReference(raw: string): NoteReference {
+  const trimmed = raw.trim();
+  const wikilink = /^\[\[([\s\S]*)\]\]$/.exec(trimmed);
+  if (wikilink === null) return { target: trimmed, label: trimmed };
+  const inner = wikilink[1] ?? '';
+  const bar = inner.indexOf('|');
+  const target = (bar === -1 ? inner : inner.slice(0, bar)).trim();
+  const label = (bar === -1 ? inner : inner.slice(bar + 1)).trim();
+  return { target, label: label === '' ? target : label };
+}
+
+/**
+ * A bare `[[Note]]` in YAML is a flow sequence, not a string.
+ *
+ * `- [[Some Note]]` is exactly what an Obsidian author types, and YAML reads
+ * the brackets as nesting. Unwrap the single-string arrays the parser produced
+ * and restore the wikilink spelling so the same reference rules apply to both
+ * syntaxes. Any other array shape stays malformed.
+ */
+export function wikilinkScalar(value: unknown): string | undefined {
+  let current = value;
+  let wrapped = false;
+  while (Array.isArray(current) && current.length === 1) {
+    current = current[0];
+    wrapped = true;
+  }
+  return wrapped && typeof current === 'string' ? `[[${current}]]` : undefined;
+}
+
+/** The published note a reference names, or `undefined`. */
+export function resolveNote(context: EmbedContext, raw: string): ContentEntry | undefined {
+  const { target } = noteReference(raw);
+  if (target === '') return undefined;
+  const index = indexFor(context);
+  return (
+    index.bySlug.get(target) ??
+    index.byAlias.get(target) ??
+    index.byAlias.get(target.toLowerCase()) ??
+    index.byTitle.get(target) ??
+    index.byTitle.get(target.toLowerCase())
+  );
+}
+
+/** A published entry by exact slug, from the context's shared index. */
+export function publishedEntry(context: EmbedContext, slug: string): ContentEntry | undefined {
+  return indexFor(context).bySlug.get(slug);
+}
+
+/** The published tag facet a reference names, by key or display label. */
+export function resolveFacet(context: EmbedContext, raw: string): Facet | undefined {
+  const text = noteReference(raw).target;
+  const index = indexFor(context);
+  return index.facetsByKey.get(text) ?? index.facetsByLabel.get(text) ?? index.facetsByLabel.get(text.toLowerCase());
+}
+
+/** The published backlink count, from the snapshot-hydrated entry. */
+export function backlinkCount(entry: ContentEntry): number {
+  return entry.backlinks.length;
+}
+
+/** The route for a tag's display label, through the facet index's own key. */
+export function tagRouteForLabel(context: EmbedContext, label: string): string | undefined {
+  const facet = resolveFacet(context, label);
+  return facet === undefined ? undefined : tagRoute(facet.key);
+}
+
+/** `lang` for prose in a note's own language, or `undefined` for the page's. */
+export function noteLanguage(entry: ContentEntry, pageLanguage: string): string | undefined {
+  return partLanguage(entry.language, pageLanguage);
+}
+
+/** Collapse whitespace and bound by Unicode code points. */
+export function boundText(value: string, limit: number): string {
+  const collapsed = value.replace(/\s+/g, ' ').trim();
+  const characters = [...collapsed];
+  return characters.length <= limit ? collapsed : `${characters.slice(0, limit).join('')}…`;
+}

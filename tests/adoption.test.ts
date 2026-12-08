@@ -253,6 +253,7 @@ test('the config init writes changes nothing about the build', () => {
       language: DEFAULTS.language,
       theme: DEFAULTS.theme,
       media: DEFAULTS.media,
+      map: DEFAULTS.map,
     },
     'the seeded template configures something — an absent file and this file must build the same site',
   );

@@ -1,0 +1,364 @@
+/**
+ * Cards, inline graphs and maps in a real Chromium under the shipped CSP.
+ *
+ * Two generated sites: one that configured no tile source, and one that did.
+ * The first proves zero external tile requests and zero SQLite bytes before an
+ * explicit graph action. The second proves the opt-in layer renders beneath the
+ * vector features with visible attribution, and that a failed tile leaves the
+ * vector map legible.
+ */
+
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
+import assert from 'node:assert/strict';
+import { afterAll, beforeAll, test } from 'vitest';
+import type { Browser, BrowserContext, Page } from 'playwright';
+
+import {
+  WORKER_CHUNK_PATTERN,
+  buildSite,
+  removeWorkspace,
+  serveDist,
+  sqliteAssetRequests,
+  type BuiltSite,
+  type ServedSite,
+} from './support/browser-site.ts';
+import { PNG_UNICODE } from './support/media.ts';
+
+const CARD_BLOCK = [
+  '```cards',
+  '- beta',
+  '- [[Missing Note|Written Label]]',
+  '- https://example.org/a',
+  '```',
+].join('\n');
+
+const GRAPH_BLOCK = ['```graph', 'center: alpha', '```'].join('\n');
+
+const MAP_BLOCK = [
+  '```map',
+  'title: Sketch',
+  'markers:',
+  '  - name: One',
+  '    lat: 10',
+  '    lon: 20',
+  'lines:',
+  '  - name: Road',
+  '    points: [[0, 0], [5, 5]]',
+  'areas:',
+  '  - name: Yard',
+  '    points: [[0, 0], [4, 0], [4, 4]]',
+  '```',
+].join('\n');
+
+const GEOJSON = JSON.stringify({
+  type: 'FeatureCollection',
+  features: [
+    {
+      type: 'Feature',
+      properties: { name: 'Region' },
+      geometry: {
+        type: 'Polygon',
+        coordinates: [
+          [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]],
+          [[2, 2], [2, 4], [4, 4], [4, 2], [2, 2]],
+        ],
+      },
+    },
+    { type: 'Feature', properties: { name: 'Route' }, geometry: { type: 'LineString', coordinates: [[0, 0], [5, 5]] } },
+    { type: 'Feature', properties: { name: 'Pin' }, geometry: { type: 'Point', coordinates: [3, 4] } },
+  ],
+});
+
+const CORPUS: Record<string, string> = {
+  'alpha.md': [
+    '---',
+    'title: Alpha Note',
+    'tags: [shared]',
+    '---',
+    '',
+    '# Alpha Note',
+    '',
+    'Alpha links [[beta]].',
+    '',
+    CARD_BLOCK,
+    '',
+    GRAPH_BLOCK,
+    '',
+  ].join('\n'),
+  'beta.md': [
+    '---',
+    'title: Beta Note',
+    'language: zh-CN',
+    'tags: [shared]',
+    '---',
+    '',
+    '# Beta Note',
+    '',
+    'Beta excerpt.',
+    '',
+    'Beta links [[alpha]].',
+    '',
+  ].join('\n'),
+  'links.md': [
+    '# Links',
+    '',
+    '```graph',
+    'tag: shared',
+    '```',
+    '',
+    '```graph',
+    'notes:',
+    '  - alpha',
+    '  - beta',
+    '  - withheld-note',
+    '```',
+    '',
+  ].join('\n'),
+  'maps.md': ['# Maps', '', `\`\`\`geojson\n${GEOJSON}\n\`\`\``, '', MAP_BLOCK, ''].join('\n'),
+  'plain.md': '# Plain\n\nOnly prose here, no cards, graph, or map.\n',
+};
+
+const TILED = {
+  ...CORPUS,
+  'publish.config.yaml': [
+    'title: Tiles',
+    'map:',
+    '  tiles: "https://tile.example.test/{z}/{x}/{y}.png"',
+    '  attribution: "© Example Map Contributors"',
+    '',
+  ].join('\n'),
+  'maps.md': ['# Maps', '', '```map', 'title: Tiled', 'tiles: true', 'markers:', '  - name: One', '    lat: 10', '    lon: 20', '```', ''].join('\n'),
+};
+
+let plainSite: BuiltSite;
+let tiledSite: BuiltSite;
+let plainServer: ServedSite;
+let tiledServer: ServedSite;
+let browser: Browser;
+let context: BrowserContext;
+
+function violations(page: Page): Promise<string[]> {
+  return page.evaluate(() => (window as unknown as { __violations: string[] }).__violations ?? []);
+}
+
+async function prepare(page: Page, origin: string, path: string): Promise<void> {
+  await page.addInitScript(() => {
+    const state = window as unknown as { __violations: string[] };
+    state.__violations = [];
+    document.addEventListener('securitypolicyviolation', (event) => {
+      state.__violations.push(`${event.effectiveDirective} ${event.blockedURI}`);
+    });
+  });
+  await page.goto(`${origin}${path}`, { waitUntil: 'load' });
+}
+
+function sumCssGzip(dist: string): number {
+  const directory = join(dist, '_astro');
+  return readdirSync(directory)
+    .filter((name) => name.endsWith('.css'))
+    .reduce((total, name) => total + gzipSync(readFileSync(join(directory, name))).length, 0);
+}
+
+beforeAll(async () => {
+  plainSite = buildSite(CORPUS);
+  tiledSite = buildSite(TILED);
+  plainServer = await serveDist(plainSite.dist);
+  tiledServer = await serveDist(tiledSite.dist);
+  const { chromium } = await import('playwright');
+  browser = await chromium.launch();
+  context = await browser.newContext();
+}, 600_000);
+
+afterAll(async () => {
+  await context?.close();
+  await browser?.close();
+  await plainServer?.close();
+  await tiledServer?.close();
+  if (plainSite !== undefined) removeWorkspace(plainSite.workspace);
+  if (tiledSite !== undefined) removeWorkspace(tiledSite.workspace);
+}, 600_000);
+
+test('cards render published metadata, a private fallback, and an external link', async () => {
+  const page = await context.newPage();
+  await prepare(page, plainServer.origin, '/notes/alpha/');
+  const cards = page.locator('.note-cards .note-card');
+  assert.equal(await cards.count(), 3);
+  assert.equal(await page.locator('.note-card-title a').nth(0).textContent(), 'Beta Note');
+  assert.match((await cards.nth(0).textContent()) ?? '', /Beta excerpt/);
+  assert.match((await cards.nth(0).textContent()) ?? '', /1 backlink/);
+  assert.match((await cards.nth(0).getAttribute('lang')) ?? '', /zh-CN/);
+  assert.equal(await page.locator('.note-card-private a').getAttribute('href'), '/private/');
+  assert.equal(await page.locator('.note-card-private a').textContent(), 'Written Label');
+  assert.doesNotMatch((await page.locator('.note-card-private').textContent()) ?? '', /Hidden Note/);
+  assert.equal(await page.locator('.note-card-external a').getAttribute('href'), 'https://example.org/a');
+  assert.deepEqual(await violations(page), []);
+  assert.equal(await page.evaluate(() => document.querySelectorAll('[style]').length), 0);
+  await page.close();
+});
+
+test('the inline graph is complete without script and requests no SQLite bytes before intent', async () => {
+  const page = await context.newPage();
+  const sqlite = sqliteAssetRequests(page);
+  await prepare(page, plainServer.origin, '/notes/alpha/');
+  assert.equal(await page.locator('.inline-graph .graph-nodes a').count(), 2);
+  assert.equal(await page.locator('.inline-graph .graph-table tbody tr').count(), 2);
+  assert.deepEqual(sqlite, [], 'an ordinary load started the snapshot Worker');
+
+  await page.locator('.inline-graph [data-graph-activate]').click();
+  await page.waitForFunction(() => {
+    const status = document.querySelector('.inline-graph .graph-status');
+    return status !== null && (status.textContent ?? '').trim() !== '';
+  });
+  assert.ok(sqlite.length > 0, 'the explicit graph action requested no snapshot bytes');
+  const workerRequests = sqlite.filter((url) => WORKER_CHUNK_PATTERN.test(url));
+  assert.equal(workerRequests.length, 1, 'the inline graph created more than one Worker');
+
+  await page.locator('section[data-graph-region="note-graph"] [data-graph-activate]').click();
+  await page.waitForFunction(() => {
+    const status = document.querySelector('section[data-graph-region="note-graph"] [data-graph-status]');
+    return status !== null && (status.textContent ?? '').trim() !== '';
+  });
+  assert.equal(
+    sqlite.filter((url) => WORKER_CHUNK_PATTERN.test(url)).length,
+    1,
+    'the bottom graph created a second Worker instead of sharing the first',
+  );
+  assert.deepEqual(await violations(page), []);
+  await page.close();
+});
+
+test('tag and notes graphs draw only published notes and never a literal wikilink', async () => {
+  const page = await context.newPage();
+  await prepare(page, plainServer.origin, '/notes/links/');
+  const figures = page.locator('figure.inline-graph');
+  assert.equal(await figures.count(), 2);
+  const first = await figures.nth(0).textContent();
+  assert.match(first ?? '', /Alpha Note/);
+  assert.match(first ?? '', /Beta Note/);
+  assert.doesNotMatch(first ?? '', /\[\[/);
+  const second = await figures.nth(1).textContent();
+  assert.doesNotMatch(second ?? '', /withheld-note/);
+  assert.match(second ?? '', /Alpha Note/);
+  assert.equal(await page.locator('figure.inline-graph svg').count(), 2);
+  await page.close();
+});
+
+test('maps are static vector SVG with an equivalent table and no external request', async () => {
+  const page = await context.newPage();
+  const external: string[] = [];
+  page.on('request', (request) => {
+    const url = request.url();
+    if (url.startsWith('http') && !url.startsWith(plainServer.origin)) external.push(url);
+  });
+  await prepare(page, plainServer.origin, '/notes/maps/');
+  assert.equal(await page.locator('figure.geo-map svg .map-feature').count(), 6);
+  assert.equal(await page.locator('figure.geo-map').first().locator('details.map-features tbody tr').count(), 3);
+  assert.equal(await page.locator('figure.geo-map').nth(1).locator('details.map-features tbody tr').count(), 3);
+  assert.equal(await page.locator('.map-tiles').count(), 0, 'an unconfigured site created a tile layer');
+  assert.deepEqual(external, [], 'an unconfigured map requested an external resource');
+  assert.equal(await page.evaluate(() => document.querySelectorAll('[style]').length), 0);
+  assert.deepEqual(await violations(page), []);
+  await page.close();
+});
+
+test('map pan, zoom, reset and feature inspection use geometry attributes only', async () => {
+  const page = await context.newPage();
+  await prepare(page, plainServer.origin, '/notes/maps/');
+  const svg = page.locator('figure.geo-map').first().locator('svg.map-svg');
+  const initial = await svg.getAttribute('viewBox');
+  await page.locator('figure.geo-map').first().locator('.map-control-zoom-in').click();
+  const zoomed = await svg.getAttribute('viewBox');
+  assert.notEqual(zoomed, initial, 'zoom-in did not change the viewBox');
+
+  await page.locator('figure.geo-map').first().locator('.map-canvas').focus();
+  await page.keyboard.press('ArrowRight');
+  const panned = await svg.getAttribute('viewBox');
+  assert.notEqual(panned, zoomed, 'a keyboard arrow did not pan the map');
+  await page.locator('figure.geo-map').first().locator('.map-control-reset').click();
+  assert.equal(await svg.getAttribute('viewBox'), initial, 'reset did not restore the initial framing');
+
+  await page.locator('figure.geo-map').first().locator('.map-feature').first().focus();
+  const status = await page.locator('figure.geo-map').first().locator('.map-status').textContent();
+  assert.ok((status ?? '').trim() !== '', 'focusing a feature announced nothing');
+  assert.equal(await page.evaluate(() => document.querySelectorAll('[style]').length), 0);
+  assert.deepEqual(await violations(page), []);
+  await page.close();
+});
+
+test('the configured tile layer sits beneath the vector features with visible attribution', async () => {
+  const tiledContext = await browser.newContext();
+  await tiledContext.route('https://tile.example.test/**', (route) =>
+    route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from(PNG_UNICODE) }),
+  );
+  const page = await tiledContext.newPage();
+  await prepare(page, tiledServer.origin, '/notes/maps/');
+  await page.waitForFunction(() => document.querySelectorAll('.map-tiles image').length > 0);
+  const attribution = await page.locator('.map-attribution').textContent();
+  assert.match(attribution ?? '', /Example Map Contributors/);
+  const order = await page.evaluate(() => {
+    const svg = document.querySelector('svg.map-svg');
+    const background = svg?.querySelector('.map-background');
+    const tiles = svg?.querySelector('.map-tiles');
+    const graticule = svg?.querySelector('.map-graticule');
+    if (!background || !tiles || !graticule) return false;
+    return (
+      (background.compareDocumentPosition(tiles) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 &&
+      (tiles.compareDocumentPosition(graticule) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    );
+  });
+  assert.equal(order, true, 'the tile layer is not beneath the vector features');
+  assert.deepEqual(await violations(page), []);
+  await page.close();
+  await tiledContext.close();
+});
+
+test('a failed tile request leaves the vector map legible', async () => {
+  const blocked = await browser.newContext();
+  await blocked.route('https://tile.example.test/**', (route) => route.abort());
+  const page = await blocked.newPage();
+  await prepare(page, tiledServer.origin, '/notes/maps/');
+  await page.waitForTimeout(750);
+  assert.equal(await page.locator('.map-feature').count(), 1);
+  assert.equal(await page.locator('details.map-features tbody tr').count(), 1);
+  assert.equal(await page.locator('dialog[open]').count(), 0, 'a tile failure opened an error dialog');
+  await page.close();
+  await blocked.close();
+});
+
+test('the reading path works with scripting disabled', async () => {
+  const noScript = await browser.newContext({ javaScriptEnabled: false });
+  const page = await noScript.newPage();
+  await page.goto(`${plainServer.origin}/notes/alpha/`, { waitUntil: 'load' });
+  assert.equal(await page.locator('.note-cards .note-card').count(), 3);
+  assert.equal(await page.locator('.inline-graph .graph-nodes a').count(), 2);
+  assert.equal(await page.locator('.inline-graph .graph-table tbody tr').count(), 2);
+
+  await page.goto(`${plainServer.origin}/notes/maps/`, { waitUntil: 'load' });
+  assert.equal(await page.locator('.map-feature').count(), 6);
+  assert.equal(await page.locator('details.map-features tbody tr').count(), 6);
+  await page.close();
+  await noScript.close();
+});
+
+test('a page without an embed requests none of its stylesheets or scripts', async () => {
+  const page = await context.newPage();
+  const requested: string[] = [];
+  page.on('request', (request) => requested.push(new URL(request.url()).pathname));
+  await prepare(page, plainServer.origin, '/notes/plain/');
+  for (const path of requested) {
+    assert.doesNotMatch(path, /\/cards\.|\/map\.|map-viewer/, `a plain note requested ${path}`);
+    assert.doesNotMatch(path, /graph-client|\/graph\./, `a plain note requested ${path}`);
+  }
+  for (const path of ['/notes/alpha/', '/notes/maps/']) {
+    assert.doesNotThrow(() => readFileSync(join(plainSite.dist, path, 'index.html')), `missing ${path}`);
+  }
+  await page.close();
+});
+
+test('the non-Pagefind stylesheet budget stays under 40 KB gzip', () => {
+  const total = sumCssGzip(plainSite.dist);
+  assert.ok(total > 0, 'the stylesheet total measured nothing');
+  assert.ok(total < 40 * 1024, `the stylesheet total is ${total} bytes, over the 40 KB budget`);
+});

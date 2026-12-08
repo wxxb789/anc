@@ -89,6 +89,12 @@ Reading and scrolling alone are not database intent. Start loading after the
 existing hover-intent delay or keyboard focus on an eligible note link, or an
 explicit graph/relationship action. A scroll past a graph does not start it.
 
+An inline `graph` embed is the same kind of surface: its build-time SVG and
+table are complete without scripting, and its "Explore interactively" control is
+the explicit intent that starts the shared Worker. Several graphs on one page —
+inline embeds and the note's own graph — each keep their own selection state but
+share the one initialization promise, Worker, and imported snapshot.
+
 Use one shared initialization promise and one Worker per document/snapshot for
 preview, graph, and tag consumers. The small main-thread client dynamically loads
 the Worker; the Worker owns DB download, validation, WASM allocation, and SQL.
@@ -199,6 +205,17 @@ and actual host CSP enforcement. SQLite adds no `unsafe-eval`, inline scripts, o
 cross-origin isolation requirement. Test the already-existing
 `script-src 'self' 'wasm-unsafe-eval'`, `worker-src 'self'`, and `connect-src 'self'`
 policy. The strict `style-src 'self'` does not authorize new script allowances.
+
+Maps add no runtime database surface. `geojson` and `map` blocks are projected
+to inline SVG at build time, and `src/scripts/map-viewer.ts` changes only the
+SVG `viewBox` attribute and element geometry. The shipped `img-src 'self' data:
+https:` policy already admits an HTTPS tile origin; configuring `map.tiles`
+requires no `_headers` or `<meta>` change and unset configuration changes
+neither. The config loader validates the template and attribution and passes
+them through `PUBLISH_MAP_TILES` / `PUBLISH_MAP_ATTRIBUTION`; a page emits the
+template only when a map asks for tiles. That is an explicit external image
+request disclosed by the provider's attribution beside the map, not a default
+network dependency.
 
 ## Deployment snapshots and withdrawal
 

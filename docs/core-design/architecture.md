@@ -112,8 +112,11 @@ Obsidian callout marker, and a standard fenced code block:
 - The built-in fence languages are `csv` and `tsv` (RFC 4180 data, first row is
   the header), `timeline` (a YAML sequence, or `date: title` pairs), `math` and
   `chem` (TeX with optional `title`/`label` in the info string or leading
-  `% title:` / `% label:` comments), and the existing `mermaid`. An unknown
-  fence remains a highlighted code block.
+  `% title:` / `% label:` comments), `cards` (a YAML sequence of note or link
+  cards), `graph` (a YAML mapping selecting a bounded induced subgraph),
+  `geojson` (RFC 7946) and `map` (a concise YAML mapping projected to GeoJSON
+  geometry), and the existing `mermaid`. An unknown fence remains a highlighted
+  code block.
 - A callout with `-` or `+` after its marker is a native `<details>`; every
   other callout remains a labelled `<blockquote>`. Both are build-time markup.
 - Reading controls are enhancements, never the content: the MathML, diagram,
@@ -123,10 +126,10 @@ Obsidian callout marker, and a standard fenced code block:
   disclosure.
 - Capability gating is per construct and per page. `RenderedNote` records
   `hasCode`, `hasMath`, `hasMermaid`, `hasTable`, `hasTimeline`,
-  `hasZoomableImage` and `hasFormulaCard`; the note page links only the
-  matching stylesheets, and the one shared client module requests a feature
-  module only after finding that feature's marker in the document. A page with
-  none of them requests no feature bytes.
+  `hasZoomableImage`, `hasFormulaCard`, `hasCards`, `hasInlineGraph` and
+  `hasMap`; the note page links only the matching stylesheets, and the shared
+  client dispatcher requests a feature module only after finding that feature's
+  marker in the document. A page with none of them requests no feature bytes.
 - `style-src 'self'` is absolute: built markup carries no `style` attribute,
   client code never assigns one, and every appearance is a class rule over the
   theme tokens. Text fonts are `local()` sources; the one shipped font file is
@@ -136,9 +139,23 @@ Obsidian callout marker, and a standard fenced code block:
   colours and rules. Print also reveals a collapsed callout body with
   `::details-content` where the engine supports it.
 - The sanitizer allowlist, not a component's markup code, is the security exit.
-  New elements (`details`, `summary`) and classes are admitted narrowly, and a
+  New elements (`details`, `summary`, `article`) and classes are admitted narrowly, and a
   client-created control carries its labels as build-time `data-*` attributes
   rather than a locale table.
+- Cards and inline graphs read the finalized published corpus at build time; a
+  reference that does not resolve to a published note never contributes a card
+  title, excerpt, tag, backlink count, node, or edge. Graph nodes and card links
+  are link *surfaces* over that projection, not new prose edges: the producer
+  records no `edges` row for a fence, and the DB remains the authored-link
+  truth. Inline graphs are static SVG plus an equivalent table, and their
+  optional explorer shares the one lazy snapshot Worker with the page graph;
+  no SQLite, Worker, WASM, or DB byte is requested before an explicit action.
+- Maps are build-time vector SVG plus an equivalent feature table. No tile URL
+  exists unless `publish.config.yaml` carries an explicitly validated `map:`
+  table; an unconfigured site emits no tile attribute and makes no external
+  request. A configured tile source is passed to pages that carry a map and is
+  disclosed beside it, while vector features remain the complete readable
+  artifact if a tile fails.
 
 ## Why page bodies stay out of SQLite
 

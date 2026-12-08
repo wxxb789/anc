@@ -325,6 +325,9 @@ const metaPolicy = (() => {
       if (document.querySelector('[data-graph-controls]')) {
         void import('../scripts/graph-client.ts');
       }
+      if (document.querySelector('[data-map-controls]')) {
+        void import('../scripts/map-viewer.ts');
+      }
     </script>
   </body>
 </html>

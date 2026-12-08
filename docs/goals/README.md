@@ -190,7 +190,11 @@ unrelated product requirements are complete. SQLite/WASM remains required for
 
 ## Active goals
 
-No goal is active.
+One goal is active; it is implemented on its branch and has not been merged.
+
+| Goal | Status | Single completion judgment |
+| --- | --- | --- |
+| [0020 — Built-in note cards, inline graph embeds, and M2 maps](0020-note-cards-inline-graph-and-m2-maps.md) | Implemented on `wxxb789/anc-0020`; active pending review and merge | `cards`, `graph`, `geojson` and `map` fences render build-time reading surfaces with fail-closed withheld handling, zero SQLite bytes before an explicit graph action, and no tile request or header change unless `map.tiles` is explicitly configured |
 
 Release authorization, hosting, and npm registry publication remain separate
 owner actions.

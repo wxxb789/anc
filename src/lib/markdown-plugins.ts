@@ -46,6 +46,9 @@ export interface CollectedNoteMetadata {
   hasTimeline: boolean;
   hasZoomableImage: boolean;
   hasFormulaCard: boolean;
+  hasCards: boolean;
+  hasInlineGraph: boolean;
+  hasMap: boolean;
 }
 
 /**

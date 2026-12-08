@@ -129,9 +129,10 @@ exclude:
   - "clients/**"
 ```
 
-Six keys — `title`, `origin`, `exclude`, `language` (see
-[Filenames and URLs](#filenames-and-urls)), `theme`, and the optional `media:` table described
-under managed hosting — and every one is optional. With no file at all you get
+Seven keys — `title`, `origin`, `exclude`, `language` (see
+[Filenames and URLs](#filenames-and-urls)), `theme`, the optional `media:` table described
+under managed hosting, and the optional `map:` table described under maps — and every one is
+optional. With no file at all you get
 `title: Notes`, no exclusions, English, the `garden` theme, and a preview origin — the build
 succeeds and the site is complete.
 
@@ -154,6 +155,24 @@ Correct it, or delete it.
 `draft/**` typed for `drafts/**` matches nothing, and without this rule the build is green and
 the drafts are live. If a pattern is legitimately empty — a folder you have not created yet —
 delete the line until you need it.
+
+**Map tiles (`map:`).** A `geojson` or `map` block draws an offline vector map by default:
+no tile URL, no external request, and no change to the shipped `_headers` policy. If you
+explicitly want a slippy-map background, configure its HTTPS template and the provider's
+required attribution together:
+
+```yaml
+map:
+  tiles: "https://tile.example.org/{z}/{x}/{y}.png"
+  attribution: "© Example Map Contributors"
+```
+
+The template must contain one each of `{z}`, `{x}`, and `{y}`, and must not carry a query,
+fragment, credentials, whitespace, or a loopback host. With this table configured, a `map`
+block still opts in per block with `tiles: true`; a `geojson` block uses the configured source.
+The attribution is printed beside the map, tiles paint beneath the vector features, and a
+failed tile leaves the vector map readable. Configuring this table causes the reader's browser
+to request images from that tile origin; leaving it out requests nothing.
 
 A key you spell wrong also fails, by line and with a suggestion:
 

@@ -1,0 +1,310 @@
+/**
+ * Built-in cards, inline graphs and maps.
+ *
+ * The expected values are authored here: titles, excerpts, the one published
+ * backlink, a withheld label that must survive while nothing else about the
+ * target does, and geometry coordinates. Rendering the same fixture twice and
+ * comparing would prove consistency, not correctness.
+ */
+
+import assert from 'node:assert/strict';
+import { test } from 'vitest';
+
+import type { ContentEntry } from '../src/lib/schema.ts';
+import { tagFacets } from '../src/lib/routes.ts';
+import { translate } from '../src/lib/translations.ts';
+import { renderMarkdown } from '../src/lib/markdown.ts';
+import type { EmbedContext } from '../src/lib/embed-targets.ts';
+import { needsLongitudeShift, projectPosition } from '../src/lib/geo-projection.ts';
+import { CardsError } from '../src/lib/note-cards.ts';
+import { InlineGraphError } from '../src/lib/inline-graph.ts';
+import { GeoMapError } from '../src/lib/geo-map.ts';
+import type { MapTilesConfig } from '../src/lib/map-tiles.ts';
+
+const ALPHA: ContentEntry = {
+  slug: 'alpha',
+  title: 'Alpha Note',
+  excerpt: 'Alpha excerpt',
+  markdown: '',
+  outgoing: ['beta'],
+  backlinks: [],
+  tags: ['shared'],
+  language: 'en',
+};
+const BETA: ContentEntry = {
+  slug: 'beta',
+  title: 'Beta Note',
+  excerpt: 'Beta excerpt',
+  markdown: '',
+  outgoing: ['alpha'],
+  backlinks: ['alpha'],
+  tags: ['shared'],
+  language: 'zh-CN',
+};
+const GAMMA: ContentEntry = {
+  slug: 'gamma',
+  title: 'Gamma Note',
+  excerpt: 'Gamma excerpt',
+  markdown: '',
+  outgoing: [],
+  backlinks: ['alpha', 'beta'],
+  tags: ['other'],
+  language: 'en',
+};
+const ENTRIES: ContentEntry[] = [ALPHA, BETA, GAMMA];
+
+function context(mapTiles?: MapTilesConfig): EmbedContext {
+  return {
+    entries: ENTRIES,
+    facets: tagFacets(ENTRIES),
+    current: ALPHA,
+    lang: 'en',
+    t: translate('en'),
+    mapTiles,
+  };
+}
+
+const TILES: MapTilesConfig = {
+  tiles: 'https://tile.example.test/{z}/{x}/{y}.png',
+  attribution: '© Example Map Contributors',
+  origin: 'https://tile.example.test',
+};
+
+function render(markdown: string, mapTiles?: MapTilesConfig): ReturnType<typeof renderMarkdown> {
+  return renderMarkdown(markdown, { pageTitle: 'Page', embeds: context(mapTiles), chrome: translate('en') });
+}
+
+// --- Cards ------------------------------------------------------------------
+
+test('a published card carries its title, excerpt, tags and exact backlink count', async () => {
+  const { html, hasCards } = await render('```cards\n- gamma\n- beta\n```\n');
+  assert.ok(hasCards, 'a valid cards block did not set hasCards');
+  assert.match(html, /<section class="note-cards-grid"><ul class="note-cards">/);
+  assert.match(html, /<article class="note-card"><p class="note-card-title"><a class="note-card-link" href="\/notes\/gamma\/">Gamma Note<\/a><\/p>/);
+  assert.match(html, /<p class="note-card-excerpt">Gamma excerpt<\/p>/);
+  assert.match(html, /<p class="note-card-backlinks">2 backlinks<\/p>/, 'gamma has two published backlinks');
+  assert.match(html, /<article class="note-card" lang="zh-CN">/, 'beta declares another language');
+  assert.match(html, /<p class="note-card-backlinks">1 backlink<\/p>/, 'beta has one published backlink');
+  assert.match(html, /<ul class="note-card-tags"><li><a href="\/tags\/shared\/">shared<\/a><\/li><\/ul>/);
+});
+
+test('an unresolved card fails closed with only the authored label and /private/', async () => {
+  const { html } = await render('```cards\n- [[Hidden Note|Written Label]]\n- [[Not Published]]\n```\n');
+  assert.match(html, /<article class="note-card note-card-private">/);
+  assert.match(html, /<a class="note-card-link" href="\/private\/">Written Label<\/a>/);
+  assert.match(html, /This note is not published\./);
+  assert.ok(!html.includes('[['), 'a literal wikilink reached the page');
+  assert.doesNotMatch(html, /Hidden Note/, 'the withheld title leaked into the card');
+  assert.doesNotMatch(html, /note-card-backlinks/, 'a private card claimed a backlink count');
+  assert.doesNotMatch(html, /note-card-tags/, 'a private card claimed tags');
+});
+
+test('external cards accept http and https and refuse another scheme', async () => {
+  const { html } = await render(
+    '```cards\n- https://example.org/a\n- url: http://example.org/b\n  title: B\n  tag: Docs\n```\n',
+  );
+  assert.match(html, /href="https:\/\/example.org\/a"/);
+  assert.match(html, /href="http:\/\/example.org\/b"/);
+  assert.match(html, /<span class="note-card-badge">Docs<\/span>/);
+  assert.match(html, /<span class="note-card-badge">External link<\/span>/);
+
+  await assert.rejects(render('```cards\n- javascript:alert(1)\n```\n'), CardsError);
+  await assert.rejects(render('```cards\n- url: data:text/html,hi\n```\n'), CardsError);
+});
+
+test('an empty cards block stays a code block and malformed YAML fails', async () => {
+  const empty = await render('```cards\n\n```\n');
+  assert.ok(!empty.hasCards);
+  assert.match(empty.html, /<figure class="code-block" data-code-language="cards">/);
+  await assert.rejects(render('```cards\nnote: [unclosed\n```\n'), CardsError);
+  await assert.rejects(render('```cards\n- note: alpha\n  url: https://example.org/\n```\n'), CardsError);
+});
+
+// --- Inline graphs ----------------------------------------------------------
+
+test('a center graph draws the local neighbourhood and its accessible table', async () => {
+  const { html, hasInlineGraph } = await render('```graph\ncenter: alpha\n```\n');
+  assert.ok(hasInlineGraph);
+  assert.match(html, /<figure class="inline-graph">/);
+  assert.match(html, /<svg class="graph-svg"/);
+  assert.match(html, /href="\/notes\/beta\/"/);
+  assert.match(html, /<details class="graph-table"><summary>The same notes and links, as a table<\/summary>/);
+  assert.match(html, /<td>linked both ways<\/td>/);
+  assert.doesNotMatch(html, /\[\[/);
+  assert.doesNotMatch(html, /\sstyle\s*=/, 'an SVG shape carried a style attribute');
+  assert.doesNotMatch(html, /renderedInlineGraphPlaceholder/);
+});
+
+test('tag and notes graphs are induced over published entries only', async () => {
+  const tagged = await render('```graph\ntag: shared\n```\n');
+  assert.match(tagged.html, /<a class="graph-node[^"]*" href="\/notes\/alpha\/"/);
+  assert.match(tagged.html, /<a class="graph-node[^"]*" href="\/notes\/beta\/"/);
+  assert.doesNotMatch(tagged.html, /href="\/notes\/gamma\/"/);
+
+  const named = await render('```graph\nnotes:\n  - alpha\n  - "[[Beta Note]]"\n  - withheld-note\n```\n');
+  assert.match(named.html, /href="\/notes\/alpha\/"/);
+  assert.match(named.html, /href="\/notes\/beta\/"/);
+  assert.doesNotMatch(named.html, /withheld-note/);
+  assert.doesNotMatch(named.html, /\[\[/);
+});
+
+test('an unresolvable center renders the empty state and no figure', async () => {
+  const { html, hasInlineGraph } = await render('```graph\ncenter: withheld-note\n```\n');
+  assert.ok(!hasInlineGraph);
+  assert.match(html, /<p class="empty-state">Nothing is published to draw here\.<\/p>/);
+  assert.doesNotMatch(html, /<svg/);
+});
+
+test('a graph limit is bounded and a malformed block fails', async () => {
+  await assert.rejects(render('```graph\ncenter: alpha\nlimit: 1000\n```\n'), InlineGraphError);
+  await assert.rejects(render('```graph\ncenter: alpha\ntag: shared\n```\n'), InlineGraphError);
+  await assert.rejects(render('```graph\ncenter: alpha\nunknown: value\n```\n'), InlineGraphError);
+});
+
+// --- Maps -------------------------------------------------------------------
+
+test('GeoJSON points, lines and polygons with holes become an SVG and a table', async () => {
+  const geojson = JSON.stringify({
+    type: 'FeatureCollection',
+    features: [
+      {
+        type: 'Feature',
+        properties: { name: 'Region' },
+        geometry: {
+          type: 'Polygon',
+          coordinates: [
+            [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]],
+            [[2, 2], [2, 4], [4, 4], [4, 2], [2, 2]],
+          ],
+        },
+      },
+      { type: 'Feature', properties: { name: 'Route' }, geometry: { type: 'LineString', coordinates: [[0, 0], [5, 5]] } },
+      { type: 'Feature', properties: { name: 'Pin' }, geometry: { type: 'Point', coordinates: [3, 4] } },
+    ],
+  });
+  const { html, hasMap } = await render(`\`\`\`geojson\n${geojson}\n\`\`\`\n`);
+  assert.ok(hasMap);
+  assert.match(html, /<figure class="geo-map"><figcaption>Map of 3 features<\/figcaption>/);
+  assert.match(html, /<path class="map-polygon" fill-rule="evenodd" d="[^"]*Z [^"]*Z" \/>/);
+  assert.match(html, /<path class="map-line" d="/);
+  assert.match(html, /<circle class="map-marker"/);
+  assert.match(html, /<details class="map-features"><summary>The same map features, as a table<\/summary>/);
+  assert.match(html, /<th scope="row">Region<\/th><td>Polygon<\/td>/);
+  assert.match(html, /<td>Point<\/td><td>4.0000, 3.0000<\/td>/);
+  assert.doesNotMatch(html, /\sstyle\s*=/);
+});
+
+test('a concise map block reads [lat, lon] and closes an open ring', async () => {
+  const { html } = await render(
+    [
+      '```map',
+      'title: Sketch',
+      'markers:',
+      '  - name: One',
+      '    lat: 10',
+      '    lon: 20',
+      'lines:',
+      '  - name: Road',
+      '    points: [[0, 0], [5, 5]]',
+      'areas:',
+      '  - name: Yard',
+      '    points: [[0, 0], [4, 0], [4, 4]]',
+      '```',
+      '',
+    ].join('\n'),
+  );
+  assert.match(html, /<figcaption>Sketch<\/figcaption>/);
+  assert.match(html, /<figcaption>Sketch<\/figcaption>/);
+  assert.match(html, /<td>10.0000, 20.0000<\/td>/, 'marker [lat, lon] was read in the wrong order');
+  assert.match(html, /<th scope="row">Yard<\/th><td>Polygon<\/td>/);
+  assert.match(html, /0\.0000, 0\.0000 · 4\.0000, 0\.0000 · 4\.0000, 4\.0000 · 0\.0000, 0\.0000/, 'the open ring was not closed');
+});
+
+test('GeoJSON coordinates are bounds-checked and the document is bounded', async () => {
+  await assert.rejects(
+    render('```geojson\n{"type":"Point","coordinates":[0,91]}\n```\n'),
+    GeoMapError,
+  );
+  await assert.rejects(
+    render('```geojson\n{"type":"Point","coordinates":[0,"x"]}\n```\n'),
+    GeoMapError,
+  );
+  const empty = await render('```geojson\n{"type":"FeatureCollection","features":[]}\n```\n');
+  assert.ok(!empty.hasMap, 'an empty collection claimed the map capability');
+  assert.match(empty.html, /<p class="empty-state">This map has no features to draw\.<\/p>/);
+  const positions = Array.from({ length: 4001 }, (_, index) => [index / 100, 0]);
+  const oversized = JSON.stringify({ type: 'LineString', coordinates: positions });
+  await assert.rejects(render(`\`\`\`geojson\n${oversized}\n\`\`\`\n`), GeoMapError);
+  await assert.rejects(render(`\`\`\`geojson\n{"type":"Point","coordinates":[0,0,0,0]}\n\`\`\`\n`), GeoMapError);
+});
+
+test('tile configuration is opt-in and passed to the map only when configured', async () => {
+  await assert.rejects(
+    render('```map\nmarkers:\n  - name: One\n    lat: 1\n    lon: 2\ntiles: true\n```\n'),
+    GeoMapError,
+  );
+
+  const configured = await render(
+    '```map\nmarkers:\n  - name: One\n    lat: 1\n    lon: 2\ntiles: true\n```\n',
+    TILES,
+  );
+  assert.match(configured.html, /data-map-tiles="https:\/\/tile\.example\.test\/\{z\}\/\{x\}\/\{y\}\.png"/);
+  assert.match(configured.html, /<p class="map-attribution">© Example Map Contributors<\/p>/);
+
+  const geojson = await render('```geojson\n{"type":"Point","coordinates":[0,0]}\n```\n', TILES);
+  assert.match(geojson.html, /data-map-tiles=/);
+});
+
+// --- Shared properties ------------------------------------------------------
+
+test('every block is off by default and a plain page requests no capability', async () => {
+  const { html, hasCards, hasInlineGraph, hasMap, hasCode } = await renderMarkdown(
+    '```cards\n- alpha\n```\n',
+  );
+  assert.ok(!hasCards && !hasInlineGraph && !hasMap);
+  assert.ok(hasCode, 'without embed context a cards fence is ordinary code');
+  assert.match(html, /<figure class="code-block" data-code-language="cards">/);
+});
+
+test('a date-line crossing is projected as a narrow frame', () => {
+  const positions = [
+    [179, 0],
+    [-179, 0],
+  ] as const;
+  assert.equal(needsLongitudeShift(positions), true);
+  const west = projectPosition([179, 0], true);
+  const east = projectPosition([-179, 0], true);
+  assert.ok(east.x - west.x < 10, 'the date line was projected the long way around');
+  assert.ok(projectPosition([0, 90], false).y >= 0);
+});
+
+// --- Configuration ----------------------------------------------------------
+
+test('map.tiles accepts only an HTTPS template with placeholders and an attribution', async () => {
+  const { parseConfig } = await import('../scripts/load-config.ts');
+  const { MAP_TILES_VARIABLE, MAP_ATTRIBUTION_VARIABLE } = await import('../src/lib/map-tiles.ts');
+  assert.equal(MAP_TILES_VARIABLE, 'PUBLISH_MAP_TILES');
+  assert.equal(MAP_ATTRIBUTION_VARIABLE, 'PUBLISH_MAP_ATTRIBUTION');
+
+  const loaded = parseConfig(
+    'map:\n  tiles: "https://tile.example.test/{z}/{x}/{y}.png"\n  attribution: "© Example"\n',
+  );
+  assert.deepEqual(loaded.map, {
+    tiles: 'https://tile.example.test/{z}/{x}/{y}.png',
+    attribution: '© Example',
+    origin: 'https://tile.example.test',
+  });
+
+  for (const text of [
+    'map:\n  tiles: "http://tile.example.test/{z}/{x}/{y}.png"\n  attribution: "©"\n',
+    'map:\n  tiles: "https://tile.example.test/{z}/{x}.png"\n  attribution: "©"\n',
+    'map:\n  tiles: "https://tile.example.test/{z}/{x}/{y}.png?key=secret"\n  attribution: "©"\n',
+    'map:\n  tiles: "https://user:pass@tile.example.test/{z}/{x}/{y}.png"\n  attribution: "©"\n',
+    'map:\n  tiles: "https://localhost/{z}/{x}/{y}.png"\n  attribution: "©"\n',
+    'map:\n  tiles: "https://tile.example.test/{z}/{x}/{y}.png"\n',
+    'map:\n  attribution: "©"\n',
+    'map:\n  tiles: "https://tile.example.test/{z}/{x}/{y}.png"\n  attribution: "©"\n  extra: 1\n',
+  ]) {
+    assert.throws(() => parseConfig(text), /config-invalid|map/, `accepted:\n${text}`);
+  }
+});

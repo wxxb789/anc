@@ -56,6 +56,8 @@ const COUNT_KEYS = [
   'collectionCount',
   'publishedCount',
   'tableRegionLabel',
+  'noteCardBacklinks',
+  'mapCaption',
 ] as const;
 const TEXT_KEYS = [
   'publishedAt',

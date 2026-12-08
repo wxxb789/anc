@@ -46,7 +46,7 @@ const POLICY: sanitizeHtml.IOptions = {
     'abbr', 'small', 'span', 'q', 'cite', 'kbd', 'samp', 'var', 'time',
     'bdi', 'bdo', 'wbr', 'ruby', 'rt', 'rp', 'dfn',
     'ul', 'ol', 'li', 'dl', 'dt', 'dd',
-    'blockquote', 'pre', 'code', 'figure', 'figcaption', 'section', 'div',
+    'blockquote', 'pre', 'code', 'figure', 'figcaption', 'section', 'div', 'article',
     'details', 'summary',
     'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption', 'colgroup', 'col',
     'a', 'img', 'input',
@@ -70,6 +70,7 @@ const POLICY: sanitizeHtml.IOptions = {
     ul: ['class'],
     ol: ['class', 'start'],
     section: ['class', 'data-footnotes'],
+    article: ['class', 'lang'],
     blockquote: ['class', 'cite', 'data-callout'],
     figure: ['class', 'data-code-language', 'data-diagram', 'data-formula-kind', 'data-formula-tex'],
     figcaption: ['class'],
@@ -88,24 +89,35 @@ const POLICY: sanitizeHtml.IOptions = {
     q: ['cite'],
   },
   allowedClasses: {
-    a: ['heading-anchor', 'data-footnote-backref'],
+    a: ['heading-anchor', 'data-footnote-backref', 'note-card-link'],
     code: ['language-*'],
     h2: ['sr-only'],
-    ul: ['contains-task-list'],
-    section: ['footnotes'],
+    ul: ['contains-task-list', 'note-cards', 'note-card-tags', 'graph-joined'],
+    section: ['footnotes', 'note-cards-grid'],
     blockquote: ['callout', 'callout-*'],
-    details: ['callout', 'callout-*'],
+    details: ['callout', 'callout-*', 'graph-table', 'map-features'],
     summary: ['callout-title'],
-    figure: ['code-block', 'diagram', 'image-figure', 'formula-card'],
+    figure: ['code-block', 'diagram', 'image-figure', 'formula-card', 'inline-graph', 'geo-map'],
     figcaption: ['formula-card-header'],
-    div: ['diagram-canvas', 'table-scroll', 'formula-card-body'],
+    div: ['diagram-canvas', 'table-scroll', 'formula-card-body', 'graph-canvas', 'map-canvas'],
     pre: [],
     strong: ['callout-title', 'vertical-timeline-title'],
     ol: ['vertical-timeline'],
     li: ['task-list-item', 'vertical-timeline-item'],
     time: ['vertical-timeline-date'],
-    span: ['token', 'token-*', 'math-inline', 'math-display', 'vertical-timeline-tag', 'formula-card-label'],
-    p: ['vertical-timeline-body'],
+    span: [
+      'token', 'token-*', 'math-inline', 'math-display', 'vertical-timeline-tag', 'formula-card-label',
+      'note-card-badge', 'graph-none',
+    ],
+    article: ['note-card', 'note-card-private', 'note-card-external'],
+    p: [
+      'vertical-timeline-body',
+      'note-card-title',
+      'note-card-excerpt',
+      'note-card-backlinks',
+      'note-card-badges',
+      'empty-state',
+    ],
   },
   allowedSchemes: ['http', 'https', 'mailto'],
   allowedSchemesByTag: { img: ['http', 'https', 'data'] },
@@ -332,7 +344,11 @@ export function sanitizeRenderedHtml(
         const classes = (attribs['class'] ?? '').split(/\s+/);
         const isTableRegion = classes.includes('table-scroll');
         const isScrollable =
-          isTableRegion || classes.includes('diagram-canvas') || classes.includes('formula-card-body');
+          isTableRegion ||
+          classes.includes('diagram-canvas') ||
+          classes.includes('formula-card-body') ||
+          classes.includes('graph-canvas') ||
+          classes.includes('map-canvas');
         const name = typeof label === 'string' ? boundLabel(label) : '';
         return {
           tagName,
