@@ -136,6 +136,14 @@ test('a wikilink-shaped expression stays inside its math', async () => {
     assert.equal(result.markdown, body, 'the producer rewrote an expression');
     assert.deepEqual(result.outgoing, [], 'math produced a link edge');
   }
+
+  // A `$$` a note is *documenting* is code, not a math boundary. Pairing it as
+  // math would swallow the ordinary wikilink between two literal delimiters.
+  const documented = await traverse('The delimiter `$$` is documented here. See [[beta]]. Another `$$` example.');
+  assert.match(documented.markdown, /See \[beta\]\(\/notes-beta\/\)\./);
+
+  const fenced = await traverse('```\n$$\n```\n\nSee [[beta]].\n\n```\n$$\n```\n');
+  assert.match(fenced.markdown, /See \[beta\]\(\/notes-beta\/\)\./);
 });
 
 test('one traversal produces the edge and the href, for every form at once', async () => {

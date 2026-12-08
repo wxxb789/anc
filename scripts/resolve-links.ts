@@ -556,17 +556,40 @@ function spanOf(node: MdastNode | undefined): { start: number; end: number; line
   return { start: start.offset, end: end.offset, line: start.line };
 }
 
+/** The source ranges covered by code spans and fences. */
+function codeSourceRanges(tree: MdastNode): [number, number][] {
+  const ranges: [number, number][] = [];
+  const walk = (node: MdastNode): void => {
+    const item = node as { type: string; children?: MdastNode[] };
+    if (item.type === 'code' || item.type === 'inlineCode') {
+      const span = spanOf(node);
+      if (span !== undefined) ranges.push([span.start, span.end]);
+      return;
+    }
+    for (const child of item.children ?? []) walk(child);
+  };
+  walk(tree);
+  return ranges.sort(([left], [right]) => left - right);
+}
+
 /**
  * The source ranges covered by `$$…$$`, paired left to right.
  *
- * The same pairing the renderer performs. An odd trailing delimiter opens no
- * range, so the leftovers stay prose for `titleFor`/the residue rules as before.
+ * The same pairing the renderer performs, minus delimiters inside code spans or
+ * fences: those are literal text a note may be documenting, and treating them as
+ * math would skip a real link between two of them. An odd trailing delimiter
+ * opens no range, so leftovers stay prose for `titleFor`/the residue rules as
+ * before.
  */
-function delimitedMathRanges(markdown: string): [number, number][] {
+function delimitedMathRanges(markdown: string, code: readonly [number, number][]): [number, number][] {
   const ranges: [number, number][] = [];
   let open = -1;
   for (let index = 0; index < markdown.length - 1; index += 1) {
     if (markdown[index] !== '$' || markdown[index + 1] !== '$') continue;
+    if (insideRanges(code, index)) {
+      index += 1;
+      continue;
+    }
     if (open === -1) open = index;
     else {
       ranges.push([open, index + 2]);
@@ -694,7 +717,7 @@ export async function resolveLinksIn(
   // inside `$$…$$` is left exactly as authored. Parsing math here instead was
   // measured to strip `$$…$$` from an image's `alt`, a real content loss; the
   // range check keeps the parser's alt text while shielding the expression.
-  const mathRanges = delimitedMathRanges(markdown);
+  const mathRanges = delimitedMathRanges(markdown, codeSourceRanges(tree));
   const nodes: MdastNode[] = [];
   const nestedNodes = new Set<MdastNode>();
   const definitionNodes: MdastNode[] = [];
