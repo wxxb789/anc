@@ -104,6 +104,19 @@ SQLite binary Unicode order is not automatically the same as JavaScript UTF-16
 ordering. Apply graph selection
 limits after its documented ranking/order, not before sorting an arbitrary slice.
 
+**`nodes.id` is that same order.** The producer assigns `1..N` to entries sorted
+by `compareSlugs`, so `id` order and canonical `slug` order are one sequence
+(`a.id < b.id` exactly when `a.slug < b.slug` under `BINARY`). Cursor pagination
+uses the isomorphism: statements order by the integer key
+(`node_tags.node_id`, `edges.target_id`, `edges.source_id`), and an exclusive
+string cursor is translated once through the slug index —
+`SELECT id FROM nodes WHERE slug > :cursor ORDER BY slug LIMIT 1` — into an
+inclusive id bound. No row needs to exist at the cursor; no row's slug is
+compared per candidate. The producer and its tests assert the invariant, and the
+Worker does not rescan `nodes` to re-derive it on cold start. A new index, a
+stored sort key, or a return to text ordering would be a schema or query change
+under the evidence rule, not an optimization detail.
+
 ### Preview
 
 ```sql
@@ -128,14 +141,18 @@ SELECT n.slug, n.title, n.language
 FROM edges AS e
 JOIN nodes AS n ON n.id = e.target_id
 WHERE e.source_id = :node_id
-ORDER BY n.slug;
+ORDER BY e.target_id;
 
 SELECT n.slug, n.title, n.language
 FROM edges AS e
 JOIN nodes AS n ON n.id = e.source_id
 WHERE e.target_id = :node_id
-ORDER BY n.slug;
+ORDER BY e.source_id;
 ```
+
+Both orders are the edge key's own order (the primary key in one direction, the
+reverse index in the other) and equal canonical slug order by the `id`
+invariant above, so the sort step disappears rather than moving.
 
 The reverse index is required because every page has a backlink consumer. Do not
 store `backlinks`, `in_degree`, or an inverse edge copy. Complete static lists can
@@ -146,16 +163,19 @@ ceiling of 500 backlinks. UI drawing limits must not reject or truncate DB facts
 
 ```sql
 SELECT n.slug, n.title, n.language
-FROM tags AS t
-JOIN node_tags AS nt ON nt.tag_id = t.id
+FROM node_tags AS nt
 JOIN nodes AS n ON n.id = nt.node_id
-WHERE t.key = :tag_key
-ORDER BY n.slug;
+WHERE nt.tag_id = :tag_id
+ORDER BY nt.node_id;
 ```
 
-For a browser page, omit the cursor predicate on the first page; otherwise add
-`n.slug > :after_slug`, with a bound `LIMIT :page_size_plus_one`. This same rule
-applies to outgoing/backlink enumeration. Return at most the requested page size.
+`:tag_id` is the id the identity lookup below already resolved. For a browser
+page, omit the cursor predicate on the first page; otherwise add
+`nt.node_id >= :after_id`, where `:after_id` is the id of the first existing slug
+above the cursor (or no rows, when the cursor is past the end), with a bound
+`LIMIT :page_size_plus_one`. This same rule applies to outgoing/backlink
+enumeration, whose id column is `e.target_id` or `e.source_id`. Return at most
+the requested page size.
 If an extra row exists, `nextCursor` is the **last returned** slug, not the extra
 row's slug; otherwise it is null. A cursor is an exclusive lower bound within this
 operation and snapshot, not a requirement that the named row still be a member.

@@ -92,14 +92,14 @@ const NODE_DEGREES = `
 
 /**
  * The tag-scoped form of {@link NODE_DEGREES}; both endpoints must be members.
- * The `?` is the tag key.
+ * The `?` is the resolved tag id, so the membership CTE is one primary-key
+ * range scan rather than a `tags` lookup repeated by each union branch.
  */
 const TAG_NODE_DEGREES = `
   WITH members(id) AS (
-    SELECT nt.node_id
-    FROM tags AS t
-    JOIN node_tags AS nt ON nt.tag_id = t.id
-    WHERE t.key = ?
+    SELECT node_id
+    FROM node_tags
+    WHERE tag_id = ?
   )
   SELECT node_id AS id, COUNT(DISTINCT neighbour) AS degree FROM (
     SELECT e.source_id AS node_id, e.target_id AS neighbour
@@ -136,15 +136,15 @@ export const SNAPSHOT_QUERIES = {
     FROM edges AS e
     JOIN nodes AS n ON n.id = e.target_id
     WHERE e.source_id = ?
-    ORDER BY n.slug
+    ORDER BY e.target_id
     LIMIT ?`.trim(),
 
   outgoingAfter: `
     SELECT n.slug, n.title, n.language
     FROM edges AS e
     JOIN nodes AS n ON n.id = e.target_id
-    WHERE e.source_id = ? AND n.slug > ?
-    ORDER BY n.slug
+    WHERE e.source_id = ? AND e.target_id >= ?
+    ORDER BY e.target_id
     LIMIT ?`.trim(),
 
   backlinksFirst: `
@@ -152,15 +152,15 @@ export const SNAPSHOT_QUERIES = {
     FROM edges AS e
     JOIN nodes AS n ON n.id = e.source_id
     WHERE e.target_id = ?
-    ORDER BY n.slug
+    ORDER BY e.source_id
     LIMIT ?`.trim(),
 
   backlinksAfter: `
     SELECT n.slug, n.title, n.language
     FROM edges AS e
     JOIN nodes AS n ON n.id = e.source_id
-    WHERE e.target_id = ? AND n.slug > ?
-    ORDER BY n.slug
+    WHERE e.target_id = ? AND e.source_id >= ?
+    ORDER BY e.source_id
     LIMIT ?`.trim(),
 
   // The membership count rides the identity lookup as one aggregate over the
@@ -173,21 +173,34 @@ export const SNAPSHOT_QUERIES = {
 
   byTagFirst: `
     SELECT n.slug, n.title, n.language
-    FROM tags AS t
-    JOIN node_tags AS nt ON nt.tag_id = t.id
+    FROM node_tags AS nt
     JOIN nodes AS n ON n.id = nt.node_id
-    WHERE t.key = ?
-    ORDER BY n.slug
+    WHERE nt.tag_id = ?
+    ORDER BY nt.node_id
     LIMIT ?`.trim(),
 
   byTagAfter: `
     SELECT n.slug, n.title, n.language
-    FROM tags AS t
-    JOIN node_tags AS nt ON nt.tag_id = t.id
+    FROM node_tags AS nt
     JOIN nodes AS n ON n.id = nt.node_id
-    WHERE t.key = ? AND n.slug > ?
-    ORDER BY n.slug
+    WHERE nt.tag_id = ? AND nt.node_id >= ?
+    ORDER BY nt.node_id
     LIMIT ?`.trim(),
+
+  /**
+   * The numeric boundary of an exclusive string cursor.
+   *
+   * `nodes.id` is assigned in the exact `slug` order SQLite's BINARY collation
+   * gives, so `slug > ?` and `id >= <this row>` select the same nodes. A cursor
+   * need not name a row: this is the first *existing* slug above it, or no row
+   * when the cursor is already past the end.
+   */
+  nodeIdAfterSlug: `
+    SELECT id
+    FROM nodes
+    WHERE slug > ?
+    ORDER BY slug
+    LIMIT 1`.trim(),
 
   /**
    * One-hop neighbours, incoming and outgoing unioned once. The union is over
@@ -275,6 +288,12 @@ export const SNAPSHOT_QUERIES = {
     FROM tags AS t
     JOIN node_tags AS nt ON nt.tag_id = t.id
     WHERE t.key = ?`.trim(),
+
+  /** The id a tag-filtered global ranking resolves once and binds as `?`. */
+  tagIdByKey: `
+    SELECT id
+    FROM tags
+    WHERE key = ?`.trim(),
 
   /**
    * The unfiltered global ranking's candidate rows.

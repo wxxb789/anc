@@ -177,11 +177,11 @@ not a mandatory execution schedule. Numbers are stable identifiers.
 
 | Goal | Status | Single completion judgment | Material prerequisites |
 | --- | --- | --- | --- |
-| *(none)* | — | All accepted `0.1.0` goals (`0002`–`0017`) are archived under [`archive/`](archive/README.md). | — |
+| [0018 — Exact related-note ranking and zero-schema pagination tuning](0018-exact-related-notes-and-wasm-sqlite-tuning.md) | In progress | `relatedNotes` returns the identical top five in identical order while no longer scanning the corpus per page, and the six paginated statements plan without a sort under an unchanged schema, measured on the 10,000-note corpus | 0015 |
 
-All four `v0.1.0` readiness outcomes (`0014`–`0017`) are now complete and
-archived. Release authorization, hosting, and npm registry publication remain
-separate owner actions.
+All four `v0.1.0` readiness outcomes (`0014`–`0017`) are complete and archived;
+`0018` is the active follow-up. Release authorization, hosting, and npm registry
+publication remain separate owner actions.
 
 ## Image publishing goals — Issue #31 (2026-11-08)
 

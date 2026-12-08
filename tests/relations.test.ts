@@ -15,7 +15,8 @@ import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
 import type { ContentEntry } from '../src/lib/schema.ts';
-import { collectionFacets, tagFacets } from '../src/lib/routes.ts';
+import { collectionFacets, tagFacets, type Facet } from '../src/lib/routes.ts';
+import { compareSlugs } from '../src/lib/route-path.ts';
 import {
   RELATED_LIMIT,
   byTitleThenSlug,
@@ -304,6 +305,220 @@ test('the ranking is stable under a reordering of the artifact', () => {
     slugsOf(relatedNotes(subject, corpus)),
     slugsOf(relatedNotes(subject, reversed)),
     'the same artifact in a different order produced a different related list',
+  );
+});
+
+// --- Exactness oracle --------------------------------------------------------
+
+/**
+ * The pre-goal-0018 definition, restated verbatim as an oracle.
+ *
+ * The implementation now ranks integers and skips most of the corpus, so an
+ * assertion about its *own* selection would prove the new code agrees with
+ * itself. This restates the documented rule the slow way — every facet of the
+ * subject, every member, sets and string comparators — and the randomized
+ * corpora below hold the two to the same output. It also gives `hasTagPeer` an
+ * oracle (`some facet with more than one member`).
+ */
+function referenceRelated(
+  entry: ContentEntry,
+  entries: readonly ContentEntry[],
+  facets: readonly Facet[],
+): ContentEntry[] {
+  const excluded = new Set([entry.slug, ...entry.outgoing, ...entry.backlinks]);
+  const positions = new WeakMap<ContentEntry, number>();
+  const bySlug = new Map<string, number>();
+  entries.forEach((item, at) => {
+    positions.set(item, at);
+    bySlug.set(item.slug, at);
+  });
+  const membership = new Map<string, Facet[]>();
+  for (const facet of facets) {
+    for (const member of facet.entries) {
+      const groups = membership.get(member.slug);
+      if (groups === undefined) membership.set(member.slug, [facet]);
+      else if (!groups.includes(facet)) groups.push(facet);
+    }
+  }
+  const rarest = new Map<number, number>();
+  const shared = new Map<number, number>();
+  const seen: number[] = [];
+  for (const facet of membership.get(entry.slug) ?? []) {
+    const size = facet.entries.length;
+    for (const candidate of facet.entries) {
+      if (excluded.has(candidate.slug)) continue;
+      const at = positions.get(candidate) ?? bySlug.get(candidate.slug);
+      if (at === undefined) continue;
+      if (!rarest.has(at)) {
+        rarest.set(at, size);
+        shared.set(at, 1);
+        seen.push(at);
+        continue;
+      }
+      if (size < rarest.get(at)!) rarest.set(at, size);
+      shared.set(at, shared.get(at)! + 1);
+    }
+  }
+  const collectionRank = (other: ContentEntry): number =>
+    entry.collection !== undefined && other.collection === entry.collection ? 0 : 1;
+  const ranksBefore = (left: number, right: number): boolean => {
+    if (rarest.get(left) !== rarest.get(right)) return rarest.get(left)! < rarest.get(right)!;
+    if (shared.get(left) !== shared.get(right)) return shared.get(left)! > shared.get(right)!;
+    const difference = collectionRank(entries[left]!) - collectionRank(entries[right]!);
+    if (difference !== 0) return difference < 0;
+    return byTitleThenSlug(entries[left]!, entries[right]!) < 0;
+  };
+  const chosen: number[] = [];
+  for (const at of seen) {
+    let slot = chosen.length;
+    while (slot > 0 && ranksBefore(at, chosen[slot - 1]!)) slot -= 1;
+    if (slot >= RELATED_LIMIT) continue;
+    chosen.splice(slot, 0, at);
+    if (chosen.length > RELATED_LIMIT) chosen.pop();
+  }
+  return chosen.map((at) => entries[at]!);
+}
+
+function referenceHasTagPeer(entry: ContentEntry, facets: readonly Facet[]): boolean {
+  return facets.some(
+    (facet) => facet.entries.length > 1 && facet.entries.some((member) => member.slug === entry.slug),
+  );
+}
+
+/** Deterministic PRNG; a corpus that varied between runs would prove nothing. */
+function seeded(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const TAG_POOL = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', '笔记', 'Ops'];
+const COLLECTION_POOL = ['one', 'two', 'three'];
+
+/** A corpus with duplicate titles, missing collections, and partial edge lists. */
+function randomCorpus(random: () => number): ContentEntry[] {
+  const count = 3 + Math.floor(random() * 68);
+  const corpus: ContentEntry[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const tags = Array.from({ length: Math.floor(random() * 5) }, () => {
+      const tag = TAG_POOL[Math.floor(random() * TAG_POOL.length)]!;
+      return random() < 0.15 ? tag.toUpperCase() : tag;
+    });
+    corpus.push(
+      entry(`n-${String(index).padStart(3, '0')}`, {
+        title: random() < 0.15 ? 'Same Title' : `Title ${Math.floor(random() * 500)}`,
+        tags,
+        ...(random() < 0.45 ? { collection: COLLECTION_POOL[Math.floor(random() * COLLECTION_POOL.length)]! } : {}),
+      }),
+    );
+  }
+  for (const item of corpus) {
+    if (random() < 0.5) {
+      const target = corpus[Math.floor(random() * corpus.length)]!;
+      if (target.slug !== item.slug && !item.outgoing.includes(target.slug)) item.outgoing.push(target.slug);
+    }
+  }
+  const backlinks = new Map(corpus.map((item) => [item.slug, [] as string[]]));
+  for (const item of corpus) {
+    for (const target of item.outgoing) backlinks.get(target)!.push(item.slug);
+  }
+  for (const item of corpus) item.backlinks = backlinks.get(item.slug)!.sort(compareSlugs);
+  return corpus;
+}
+
+/**
+ * The same tags, rebuilt as facets of cloned entries in shuffled order.
+ *
+ * This is the caller shape `relatedNotes`' signature has always admitted: a
+ * facet index from elsewhere, whose entry objects are not the corpus objects
+ * and whose member order is not title order.
+ */
+function rebuiltFacets(corpus: readonly ContentEntry[], random: () => number): Facet[] {
+  const groups = new Map<string, { label: string; members: ContentEntry[] }>();
+  for (const item of corpus) {
+    for (const tag of item.tags ?? []) {
+      const key = tag.toLowerCase();
+      const group = groups.get(key) ?? { label: tag, members: [] };
+      if (tag < group.label) group.label = tag;
+      if (!group.members.some((member) => member.slug === item.slug)) {
+        group.members.push({ ...item, outgoing: item.outgoing, backlinks: item.backlinks });
+      }
+      groups.set(key, group);
+    }
+  }
+  return [...groups].map(([key, group]) => {
+    const entries = [...group.members];
+    for (let at = entries.length - 1; at > 0; at -= 1) {
+      const swap = Math.floor(random() * (at + 1));
+      [entries[at], entries[swap]] = [entries[swap]!, entries[at]!];
+    }
+    return { key, label: group.label, entries };
+  });
+}
+
+test('the index reproduces the rule over randomized corpora and rebuilt facets', () => {
+  const random = seeded(0x5eed0018);
+  let compared = 0;
+  for (let round = 0; round < 120; round += 1) {
+    const corpus = randomCorpus(random);
+    for (const facets of [tagFacets(corpus), rebuiltFacets(corpus, random)]) {
+      for (const subject of corpus) {
+        assert.deepEqual(
+          slugsOf(relatedNotes(subject, corpus, facets)),
+          slugsOf(referenceRelated(subject, corpus, facets)),
+          `round ${round}, subject ${subject.slug}: the ranked selection diverged`,
+        );
+        assert.equal(
+          hasTagPeer(subject, corpus, facets),
+          referenceHasTagPeer(subject, facets),
+          `round ${round}, subject ${subject.slug}: the tag-peer answer diverged`,
+        );
+        compared += 1;
+      }
+    }
+  }
+  assert.ok(compared > 1_000, `the randomized matrix compared only ${compared} subjects`);
+});
+
+test('the mega-tier fast paths agree with the rule under heavy exclusion', () => {
+  // Two equal-frequency mega tags start the subject's tag list and a third mega
+  // tag follows, so the same call exercises the tier union and the last-tag
+  // path. Almost every candidate is excluded, so the traversal must hand over
+  // to the next frequency rather than stopping at the first mega tier.
+  const corpus: ContentEntry[] = [];
+  for (let index = 0; index < 420; index += 1) {
+    const slug = `mega-${String(index).padStart(3, '0')}`;
+    corpus.push(
+      entry(slug, {
+        title: `Mega ${String(419 - index).padStart(3, '0')}`,
+        tags: ['wide-a', 'wide-b', ...(index % 4 === 0 ? ['wide-c'] : []), ...(index % 7 === 0 ? ['tail'] : [])],
+        ...(index % 3 === 0 ? { collection: 'shared' } : {}),
+      }),
+    );
+  }
+  corpus[0]!.tags = ['wide-a', 'wide-b', 'wide-c', 'tail', 'rare'];
+  corpus[0]!.collection = 'shared';
+  corpus[0]!.outgoing = corpus.slice(3, 410).map((item) => item.slug);
+  corpus.push(entry('rare-peer', { title: 'Rare Peer', tags: ['wide-a', 'wide-b', 'wide-c', 'tail', 'rare'] }));
+
+  const facets = tagFacets(corpus);
+  const expected = slugsOf(referenceRelated(corpus[0]!, corpus, facets));
+  assert.ok(expected.length > 0, 'the adversarial corpus produced no expected answer');
+  assert.deepEqual(slugsOf(relatedNotes(corpus[0]!, corpus, facets)), expected);
+  assert.equal(hasTagPeer(corpus[0]!, corpus, facets), referenceHasTagPeer(corpus[0]!, facets));
+
+  // The last-tag path alone: a subject whose only tag groups most of the corpus.
+  const tailSubject = entry('tail-subject', { title: 'Tail Subject', tags: ['tail'] });
+  const withTail = [...corpus, tailSubject];
+  const tailFacets = tagFacets(withTail);
+  assert.deepEqual(
+    slugsOf(relatedNotes(tailSubject, withTail, tailFacets)),
+    slugsOf(referenceRelated(tailSubject, withTail, tailFacets)),
   );
 });
 

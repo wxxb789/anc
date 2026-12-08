@@ -17,6 +17,7 @@ import { test } from 'vitest';
 
 import { validateArtifact, type ContentArtifact } from '../src/lib/schema.ts';
 import { tagFacets } from '../src/lib/routes.ts';
+import { compareSlugs } from '../src/lib/route-path.ts';
 import { NAV_LANGUAGE } from '../src/lib/translations.ts';
 import {
   SNAPSHOT_APPLICATION_ID,
@@ -245,6 +246,10 @@ test('representative queries use their declared access structures', () => {
           .map((row) => row.detail)
           .join(' | ');
       const tagKey = tagFacets(artifact.entries)[0]?.key ?? 'unused-tag-key';
+      const tagId = Number(
+        (database.prepare('SELECT id FROM tags WHERE key = ?').get(tagKey) as { id: number } | undefined)?.id ??
+          Number.NaN,
+      );
 
       const outgoing = plan(SNAPSHOT_QUERIES.outgoingFirst, [1, 10]);
       assert.match(
@@ -257,11 +262,10 @@ test('representative queries use their declared access structures', () => {
       const backlinks = plan(SNAPSHOT_QUERIES.backlinksFirst, [1, 10]);
       assert.match(backlinks, /edges_by_target/, `backlinks does not use the reverse index: ${backlinks}`);
 
-      const byTag = plan(SNAPSHOT_QUERIES.byTagFirst, [tagKey, 10]);
-      assert.match(byTag, /tags/, `tag lookup does not reach the tags table: ${byTag}`);
+      const byTag = plan(SNAPSHOT_QUERIES.byTagFirst, [tagId, 10]);
       assert.match(
         byTag,
-        /SEARCH nt USING PRIMARY KEY/,
+        /SEARCH nt USING PRIMARY KEY \(tag_id=\?\)/,
         `tag lookup does not seek the membership primary key: ${byTag}`,
       );
       assert.doesNotMatch(byTag, /SCAN/, `tag lookup scans instead of seeking: ${byTag}`);
@@ -283,7 +287,7 @@ test('representative queries use their declared access structures', () => {
       // edges: one seek per member through each edge access path plus a
       // membership probe on the far endpoint, never a scan of the corpus' edge
       // set and never a member-by-member cross product.
-      const tagDegrees = plan(SNAPSHOT_QUERIES.tagNodeDegrees, [tagKey]);
+      const tagDegrees = plan(SNAPSHOT_QUERIES.tagNodeDegrees, [tagId]);
       assert.match(
         tagDegrees,
         /SEARCH e USING PRIMARY KEY/,
@@ -296,7 +300,7 @@ test('representative queries use their declared access structures', () => {
       );
       assert.match(
         tagDegrees,
-        /SEARCH nt USING PRIMARY KEY \(tag_id=\? AND node_id=\?\)/,
+        /SEARCH node_tags USING PRIMARY KEY \(tag_id=\? AND node_id=\?\)/,
         `tag degrees do not test the far endpoint's membership by primary key: ${tagDegrees}`,
       );
       // The distinct-neighbour semantics are gated by returned rows in
@@ -356,6 +360,70 @@ test('representative queries use their declared access structures', () => {
         /edges_by_target/,
         `nodeDegrees does not aggregate through the reverse index: ${nodeDegrees}`,
       );
+    } finally {
+      database.close();
+    }
+  });
+});
+
+test('node ids follow the canonical slug order the cursor queries bind', () => {
+  // `docs/core-design/sqlite-contract.md` makes pagination order canonical slug
+  // order, and the paginated statements order by the integer key to avoid a
+  // sort. That rewrite is exact only while `nodes.id` is assigned in the same
+  // order SQLite's BINARY collation gives `slug`; the producer's `compareSlugs`
+  // is the other spelling of that order. This reads both back from the file.
+  withSnapshot((path) => {
+    const database = new DatabaseSync(path, { readOnly: true });
+    try {
+      const ordered = database.prepare('SELECT id, slug FROM nodes ORDER BY slug').all() as {
+        id: number;
+        slug: string;
+      }[];
+      assert.ok(ordered.length > 1, 'the fixture corpus is too small to order');
+      ordered.forEach((row, at) => {
+        assert.equal(row.id, at + 1, `id ${row.id} is out of BINARY slug order at ${row.slug}`);
+        if (at > 0) {
+          assert.ok(
+            compareSlugs(ordered[at - 1]!.slug, row.slug) < 0,
+            `compareSlugs disagrees with SQLite BINARY order at ${row.slug}`,
+          );
+        }
+      });
+    } finally {
+      database.close();
+    }
+  });
+});
+
+test('no paginated statement sorts a result set', () => {
+  // The contract's pagination order is canonical slug order. Ordering by the
+  // integer key is only equivalent because of the invariant above; a plan that
+  // still carries a temp B-tree means the statement kept sorting text and the
+  // rewrite did not take.
+  withSnapshot((path) => {
+    const database = new DatabaseSync(path, { readOnly: true });
+    try {
+      const plan = (sql: string, params: readonly unknown[] = []): string =>
+        (database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...(params as never[])) as unknown as { detail: string }[])
+          .map((row) => row.detail)
+          .join(' | ');
+      const tagKey = tagFacets(artifact.entries)[0]?.key ?? 'unused-tag-key';
+      const tagId = Number(
+        (database.prepare('SELECT id FROM tags WHERE key = ?').get(tagKey) as { id: number } | undefined)?.id ??
+          Number.NaN,
+      );
+      const statements: readonly (readonly [string, string, readonly unknown[]])[] = [
+        ['byTagFirst', SNAPSHOT_QUERIES.byTagFirst, [tagId, 10]],
+        ['byTagAfter', SNAPSHOT_QUERIES.byTagAfter, [tagId, 1, 10]],
+        ['outgoingFirst', SNAPSHOT_QUERIES.outgoingFirst, [1, 10]],
+        ['outgoingAfter', SNAPSHOT_QUERIES.outgoingAfter, [1, 1, 10]],
+        ['backlinksFirst', SNAPSHOT_QUERIES.backlinksFirst, [1, 10]],
+        ['backlinksAfter', SNAPSHOT_QUERIES.backlinksAfter, [1, 1, 10]],
+      ];
+      for (const [name, sql, params] of statements) {
+        const detailed = plan(sql, params);
+        assert.doesNotMatch(detailed, /TEMP B-TREE/, `${name} sorts its result instead of using key order: ${detailed}`);
+      }
     } finally {
       database.close();
     }
