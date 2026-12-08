@@ -338,11 +338,10 @@ async function reencodeOriented(
       : format === 'png'
         ? // A 16-bit PNG stays 16-bit; sharp's PNG encoder defaults to 8-bit,
           // which would be a visible reduction on the row whose whole reason
-          // for passthrough is bit depth.
-          (metadata.depth === 'ushort'
-            ? pipeline.toColourspace(metadata.hasAlpha ? 'rgba16' : 'rgb16')
-            : pipeline
-          )
+          // for passthrough is bit depth. `rgb16` is the 16-bit colourspace;
+          // alpha is an extra channel, not an `rgba16` colourspace libvips
+          // does not have.
+          (metadata.depth === 'ushort' ? pipeline.toColourspace('rgb16') : pipeline)
             .png()
             .toBuffer()
         : isLosslessWebp(bytes)

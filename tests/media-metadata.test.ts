@@ -324,6 +324,18 @@ test('an oriented 16-bit PNG is rotated upright and stays 16-bit', async () => {
   assert.ok(!result.image.bytes.includes(Buffer.from(EXIF_MARKER)), 'the text marker survived');
 });
 
+test('an oriented 16-bit PNG with alpha keeps its alpha channel', async () => {
+  const source = await orientedSixteenBitPng(6, true);
+  const sourceMetadata = await sharp(source).metadata();
+  assert.equal(sourceMetadata.depth, 'ushort', 'the fixture is not 16-bit');
+  assert.equal(sourceMetadata.hasAlpha, true, 'the fixture has no alpha channel');
+  const result = await prepareImage(source, 'png');
+  assert.ok(result.ok, `an oriented 16-bit alpha PNG was refused: ${result.ok ? '' : result.reason}`);
+  const metadata = await sharp(result.image.bytes).metadata();
+  assert.equal(metadata.depth, 'ushort', 'the re-encode reduced the image to 8-bit');
+  assert.equal(metadata.hasAlpha, true, 'the re-encode dropped the alpha channel');
+});
+
 test('a PNG eXIf chunk is read and removed, not only tEXt', async () => {
   const source = await taggedFixture('png');
   assert.ok(source.includes(Buffer.from('eXIf')), 'the fixture has no eXIf chunk');

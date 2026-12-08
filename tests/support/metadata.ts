@@ -199,10 +199,11 @@ function tiffOrientation(orientation: number): Buffer {
 }
 
 /** A 16-bit PNG with an `eXIf` orientation and a text marker. */
-export async function orientedSixteenBitPng(orientation: number): Promise<Buffer> {
-  const raw = Buffer.alloc(16 * 8 * 3 * 2);
+export async function orientedSixteenBitPng(orientation: number, alpha = false): Promise<Buffer> {
+  const channels = alpha ? 4 : 3;
+  const raw = Buffer.alloc(16 * 8 * channels * 2);
   for (let index = 0; index < raw.length; index += 1) raw[index] = (index * 37 + 11) & 0xff;
-  const base = await sharp(raw, { raw: { width: 16, height: 8, channels: 3 } })
+  const base = await sharp(raw, { raw: { width: 16, height: 8, channels } })
     .toColourspace('rgb16')
     .png()
     .toBuffer();
