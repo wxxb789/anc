@@ -525,13 +525,13 @@ test('the residue scan fails on each marker it exists to catch', () => {
 
     // Raster data is the one allowed data: form. The second control is a
     // first-party source line carrying the same escaped-slash spelling a
-    // JavaScript regex writes: `SAFE_IMAGE_DATA_URI` in `src/lib/markdown.ts`
+    // JavaScript regex writes: `SAFE_IMAGE_DATA_URI` in `src/lib/markdown-sanitize.ts`
     // escapes its slash as `\/`, which must not turn the same allowlist into a
     // false positive. (The line this control read before P3 —
     // `src/scripts/diagram.ts`'s `isInlineRaster` — was deleted with the client
     // diagram runtime.) Read the actual line so this cannot pass on a fixture
     // that drifted away from the source.
-    const rasterSource = readFileSync(new URL('src/lib/markdown.ts', ROOT), 'utf8');
+    const rasterSource = readFileSync(new URL('src/lib/markdown-sanitize.ts', ROOT), 'utf8');
     const rasterGuard = rasterSource.split('\n').find((line) => line.includes('SAFE_IMAGE_DATA_URI = '));
     assert.ok(rasterGuard !== undefined, 'the source no longer carries the raster guard under test');
     assert.ok(rasterGuard.includes('data:image\\/'), 'the raster guard no longer escapes its slash');

@@ -1,96 +1,28 @@
 /**
- * Every chrome string the site renders, in both public languages.
+ * Built-in chrome strings in both public locales (`en`, `zh-CN`), resolved at
+ * build time per document (never per site, never via a client-side locale table).
  *
- * **Chrome, never content.** A title, an excerpt, a tag, a collection name, and
- * an article body are the author's words in the author's language, and they are
- * reproduced verbatim on every page regardless of which locale resolved around
- * them. A tag reading `security` stays `security` on a Chinese page. What lives
- * here is the interface the site wraps that content in — the words this
- * repository authored rather than the ones the artifact carried.
- *
- * **Per document, not per site.** {@link translate} is keyed on one document's
- * own `language` field, so a zh-CN note renders Chinese chrome and an English
- * note renders English chrome *in the same build*. That is the structural
- * difference from Quartz, whose `cfg.locale` is a single global read by every
- * plugin: there a zh-CN document renders `lang="zh"` around English chrome,
- * because the document's language and the interface language cannot disagree
- * when only one of them exists. Here `language` is a per-entry field on a
- * validated contract (`src/lib/schema.ts`), so the two are separate facts and
- * the interface follows the document.
- *
- * **Which routes are documents.** A route that renders exactly one artifact
- * entry — `/notes/<slug>/` — resolves its chrome from that entry. Every other
- * route resolves to {@link NAV_LANGUAGE}: the home page, `/recent/`, the tag and
- * collection indexes, a facet page, and the 404 each aggregate many entries or
- * none, so there is no single document language to read. Picking one member's
- * language would make the chrome of `/tags/gardening/` depend on which note
- * sorts first, which is a public page changing language because an unrelated
- * note was published.
- *
- * **The contract is compile-checked.** Each locale ends `as const satisfies
- * Translation`, so a key added to {@link Translation} and forgotten in either
- * locale is a type error at `pnpm run check` — never a runtime fallback that
- * renders the key name to a reader. `tests/translations.test.ts` proves that
- * property by type-checking a locale with a key removed.
- *
- * **No ICU runtime, and none needed.** The strings that carry a count are
- * functions. English pluralises and Chinese does not, and a function-valued
- * entry expresses both without a plural-rules library — and without the defect a
- * shared `count === 1 ? singular : plural` helper would bake in, which is that
- * it produces nonsense the moment it is applied to a language with no plural.
- * Each locale states its own rule.
- *
- * **Zero client-side locale lookup.** Resolution happens during the build. The
- * scripts that write text — theme, search status, and code copy — read strings
- * the build already resolved out of `data-` attributes, so none ships a locale
- * table or knows a locale exists.
+ * Each locale ends `as const satisfies Translation`, so missing or unknown keys
+ * fail `pnpm run check` (verified by `tests/translations.test.ts`).
  */
 
 import { SCHEME_NAMES, type SchemeName, type ThemePreset } from './themes.ts';
 
 export { SCHEME_NAMES, type SchemeName };
 
-/**
- * The `dataset` key carrying each color-scheme's label, and each search state's
- * sentence, on the element the build writes them to.
- *
- * These pair a *script's* lookup with an *attribute* in the markup, and neither
- * side type-checks the other: `dataset[key]` is `string | undefined` for any
- * string, so a rename on either side is a toggle rendering the raw English state
- * name inside Chinese chrome, or a status line that silently goes blank.
- *
- * They live here, in the module with no DOM, rather than beside the scripts that
- * index them, for two reasons. The gate over `dist/` has to read *these objects*
- * to check the pairing, and importing a client script under Node runs its
- * top-level `document` access. And the layout writes its attributes from the
- * same values through {@link datasetAttribute}, so the two spellings are now
- * derived from one string rather than written twice — a rename here changes
- * both sides together, which is what makes the divergence impossible rather
- * than merely detectable.
- *
- * Restating the keys in the test instead was tried and is not equivalent: it
- * catches a rename in the markup and misses one in the script, which is the
- * direction that ships the defect. Verified by mutation.
- */
+/** Shared `dataset` keys pairing build-time `data-*` attributes with client scripts. */
 export const SCHEME_DATASET: Readonly<Record<SchemeName, string>> = {
   system: 'labelSystem',
   light: 'labelLight',
   dark: 'labelDark',
 };
 
-/**
- * The attribute name the DOM maps a `dataset` key from: `messageIdle` becomes
- * `data-message-idle`.
- *
- * The layout writes attributes through this and the scripts read the keys
- * directly, so the two spellings are derived from one value rather than written
- * twice — which is what makes a rename impossible to get half-right.
- */
+/** Map a `dataset` camelCase key (e.g. `messageIdle`) to its HTML `data-*` attribute name. */
 export function datasetAttribute(key: string): string {
   return `data-${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
 }
 
-/** The four announceable search states. `ready` renders no sentence — see `announce`. */
+/** Announceable search dialog states (`ready` renders no sentence). */
 export const MESSAGE_DATASET = {
   idle: 'messageIdle',
   loading: 'messageLoading',
@@ -98,7 +30,7 @@ export const MESSAGE_DATASET = {
   failed: 'messageFailed',
 } as const;
 
-/** The tag browser's live-status sentences, carried from the build as data attributes. */
+/** Tag browser live-status sentences carried as build-time `data-*` attributes. */
 export const TAG_BROWSE_DATASET = {
   loading: 'tagBrowseLoading',
   empty: 'tagBrowseEmpty',
@@ -107,74 +39,34 @@ export const TAG_BROWSE_DATASET = {
   failed: 'tagBrowseFailed',
 } as const;
 
-/**
- * The environment variable carrying the configured site `language` into the
- * build: `configForBuild` in `scripts/load-config.ts` sets it from
- * `publish.config.yaml`, beside the site title, for the reason
- * `SITE_TITLE_VARIABLE` in `site.ts` records.
- */
+/** Environment variable passing the validated site `language` into the build. */
 export const SITE_LANGUAGE_VARIABLE = 'PUBLISH_SITE_LANGUAGE';
 
-/** The interface's own default when no site language is configured. */
+/** Fallback site navigation language when none is configured. */
 export const DEFAULT_NAV_LANGUAGE = 'en';
 
 /**
- * The site navigation language: what a route that is not one document renders,
- * and what a document carrying no `language` falls back to.
- *
- * The configured site `language` when there is one — already validated as
- * BCP 47 by the loader — else {@link DEFAULT_NAV_LANGUAGE}. Read through
- * `globalThis.process` rather than `process`, because browser scripts import
- * this module (`partLanguage`) and have no `process`: there it is always the
- * default, which is harmless because every note the browser receives from the
- * snapshot already carries its effective language. The producer writes the
- * configured default into every undeclared entry, so a note page, its
- * `nodes.language` row, and its Pagefind index never depend on this fallback
- * in a configured build.
+ * Navigation-route language and fallback for notes declaring no `language`.
+ * Reads `globalThis.process` so browser imports (`partLanguage`) never throw.
  */
 export const NAV_LANGUAGE: string =
   (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.[
     SITE_LANGUAGE_VARIABLE
   ] || DEFAULT_NAV_LANGUAGE;
 
-/**
- * Every string the interface says to a reader.
- *
- * Grouped by the surface that renders it, which is also the order the surfaces
- * appear in the document. A string used by two surfaces is named for what it
- * says rather than for either one.
- */
+/** Complete interface chrome contract implemented by every locale. */
 export interface Translation {
-  // --- Document shell --------------------------------------------------------
+  // Document shell
   skipToContent: string;
-  /** Accessible name of the header's `<nav>`. */
   primaryNavLabel: string;
-  /** Accessible name of the footer's `<nav>`. */
   siteMapLabel: string;
   siteSubtitle: string;
-  /** The `<meta name="description">` a page falls back to when it has none. */
   siteDescription: string;
-  /** The printed page's own address, since a printed page has no address bar. */
   publishedAt: (url: string) => string;
-  /**
-   * The feed's name, as the `<link rel="alternate">` in every page's head states
-   * it. A reader's feed client shows this when subscribing, so it is chrome that
-   * reaches a person even though no page renders it visibly.
-   */
   feedTitle: (siteName: string) => string;
-  /**
-   * Alternative text for the social card image.
-   *
-   * The card is one rendering of the site's own mark, identical on every route,
-   * so the text says what it *is* rather than describing the page. It is read
-   * aloud by a client that cannot show the image, which makes it chrome a person
-   * meets in whatever language the document is in.
-   */
   socialCardAlt: (siteName: string) => string;
 
-  // --- Navigation labels -----------------------------------------------------
-  // `routes.ts` holds the hrefs and names one of these keys per item; the label
-  // itself is resolved here so a route is not also a string in one language.
+  // Navigation labels (referenced by `routes.ts`)
   navHome: string;
   navNotes: string;
   navRecent: string;
@@ -184,19 +76,15 @@ export interface Translation {
   navAbout: string;
   navPrivacy: string;
 
-  // --- Toggles ---------------------------------------------------------------
+  // Header controls
   searchToggle: string;
-  /** Accessible name of the search trigger; states the keyboard shortcut. */
   searchToggleLabel: string;
-  /** Accessible label for the built-in theme preset selector. */
   themeSelectLabel: string;
-  /** Visible option label for each built-in theme preset. */
   themePresetLabel: (preset: ThemePreset) => string;
-  /** Visible label for the color-scheme polarity toggle (`system`/`light`/`dark`). */
   schemeLabel: (scheme: SchemeName) => string;
   readerToggle: string;
 
-  // --- Search dialog ---------------------------------------------------------
+  // Search dialog
   searchDialogLabel: string;
   searchClose: string;
   searchFieldLabel: string;
@@ -205,50 +93,24 @@ export interface Translation {
   searchEmpty: string;
   searchFailed: string;
 
-  // --- Explorer rail ---------------------------------------------------------
+  // Explorer rail
   explorerHeading: string;
-  /** Link to a collection's own index, from inside its group. */
   explorerIndex: (collection: string) => string;
-  /** The group holding notes that carry no collection. */
   uncollected: string;
-  /**
-   * What a windowed group states: how many of its notes the rail drew.
-   *
-   * The same shape `graphBounded` uses, for the same reason — a bounded view has
-   * to say it is bounded, or the count beside the label and the rows under it
-   * are a contradiction the reader has to resolve. `GROUP_WINDOW` carries why
-   * the rail is bounded at all.
-   */
   explorerBounded: (shown: number, total: number) => string;
-  /**
-   * The expansion action on a group with no collection index to link.
-   *
-   * The uncollected group has no route of its own. Root-level notes still land
-   * there because the producer derives collections only from a first folder, so
-   * a bounded group needs a way out. It points at the home page, which lists
-   * every published note.
-   */
   explorerExpand: string;
   explorerExpandLabel: string;
 
-  // --- Note lists ------------------------------------------------------------
+  // Note lists & pagination
   readNote: string;
   noNotesYet: string;
   noteCount: (count: number) => string;
-  /**
-   * The bounded-listing controls.
-   *
-   * Every corpus-listing route is paginated, so these are the names a reader
-   * hears on the navigation landmark and the two controls that move between
-   * pages. `paginationStatus` states where in the sequence they are, because a
-   * page reached without seeing the previous one otherwise gives no position.
-   */
   paginationLabel: string;
   paginationPrevious: string;
   paginationNext: string;
   paginationStatus: (page: number, pages: number) => string;
 
-  // --- Home ------------------------------------------------------------------
+  // Home
   homeDescription: string;
   homeEyebrow: string;
   homeHeading: string;
@@ -256,47 +118,34 @@ export interface Translation {
   homeNotesHeading: string;
   publishedCount: (count: number) => string;
 
-  // --- Recent ----------------------------------------------------------------
+  // Recent
   recentTitle: string;
   recentDescription: string;
-  /** How the list is ordered, when the artifact carries dates. */
   recentOrderedByDate: string;
-  /** How it is ordered when it does not, said plainly rather than implied. */
   recentOrderedBySlug: string;
 
-  // --- Tag and collection indexes -------------------------------------------
+  // Tag & collection indexes
   tagsTitle: string;
   tagsDescription: string;
   tagCount: (count: number) => string;
   tagsEmpty: string;
-  /** Heading over the in-page tag browser. */
   tagBrowseHeading: string;
-  /** Visible text of the control that starts an enumeration. */
   tagBrowseStart: string;
-  /** Accessible label of the tag chooser. */
   tagBrowseSelectLabel: string;
-  /** The chooser's placeholder option, before a tag is chosen. */
   tagBrowsePrompt: string;
-  /** Visible text of the next-page control. */
   tagBrowseMore: string;
-  /** Status while a page is in flight. */
   tagBrowseLoading: string;
-  /** A canonical tag the snapshot carries but whose page is empty. */
   tagBrowseEmpty: string;
-  /** Every result page has been delivered. */
   tagBrowseExhausted: string;
-  /** The snapshot carries no such canonical tag. */
   tagBrowseUnknown: string;
-  /** A page could not be delivered; the paginated static list remains the route. */
   tagBrowseFailed: string;
   collectionsTitle: string;
   collectionsDescription: string;
   collectionCount: (count: number) => string;
   collectionsEmpty: string;
-  /** Why the collections here are not a private folder structure. */
   collectionsNote: string;
 
-  // --- Facet pages -----------------------------------------------------------
+  // Facet pages
   tagPageTitle: (tag: string) => string;
   tagPageDescription: (tag: string) => string;
   allTags: string;
@@ -304,7 +153,7 @@ export interface Translation {
   collectionPageDescription: (collection: string) => string;
   allCollections: string;
 
-  // --- Note page -------------------------------------------------------------
+  // Note page
   breadcrumbLabel: string;
   metaPublished: string;
   metaUpdated: string;
@@ -312,201 +161,81 @@ export interface Translation {
   metaTags: string;
   metaAliases: string;
   tocHeading: string;
-  /**
-   * Accessible name of a heading's own anchor link.
-   *
-   * Rendered by the Markdown pipeline into the *article*, once per heading, and
-   * it is chrome rather than content: the heading text inside it is the
-   * author's, the words around it are this repository's. `renderMarkdown` takes
-   * it as an option, which is why it reaches a per-document locale at all.
-   */
   headingAnchorLabel: (heading: string) => string;
   codeCopy: string;
   codeCopied: string;
   codeCopyFailed: string;
-  /**
-   * The heading that opens the footnotes section, which GFM emits at the end of
-   * an article that has any. Visually hidden, so a screen reader is the only
-   * reader who meets it — which makes its language an accessibility property.
-   */
   footnotesHeading: string;
-  /**
-   * Accessible name of the arrow that returns from a footnote to the passage
-   * citing it. `reference` is the citation's number, or `n-K` where one footnote
-   * is cited more than once; it is a positional label, not prose, so it is
-   * interpolated rather than described.
-   */
   footnoteBackLabel: (reference: string) => string;
-  /**
-   * A diagram's caption when the diagram declares no title of its own.
-   *
-   * The kind — "Flowchart", "Sequence" — comes from the Mermaid fence and stays
-   * as written; only the noun after it is chrome. A page with three untitled
-   * diagrams would otherwise give a screen reader three identically named
-   * figures, which is the defect the caption exists to avoid.
-   */
   diagramCaption: (kind: string) => string;
   outgoingHeading: string;
   outgoingEmpty: string;
   backlinksHeading: string;
   backlinksEmpty: string;
   relatedHeading: string;
-  /** How the related list was derived, since nobody authored it. */
   relatedDerivation: string;
-  /** Nothing shares a tag with this note. */
   relatedNoTagPeer: string;
-  /** Everything that shares a tag is already rendered above. */
   relatedAlreadyListed: string;
-  /** Accessible name of the collection pager. */
   moreInCollection: (collection: string) => string;
   pagerPrevious: string;
   pagerNext: string;
   noteProvenance: string;
   canonicalUrlLine: (url: string) => string;
 
-  // --- Graph -----------------------------------------------------------------
-  // The figure is inline SVG with real links, so every one of these is read by
-  // somebody: as a heading, as an accessible name inside the SVG, or as a
-  // column in the equivalent table requirements section 17 requires.
+  // Graph & interactive graph explorer templates
   graphHeading: string;
   graphTitle: string;
   graphDescription: string;
-  /** How the picture was built, since a reader cannot see a layout rule. */
   graphLocalDerivation: string;
   graphGlobalDerivation: string;
-  /**
-   * Accessible name of the figure itself, naming what it draws.
-   *
-   * An `<svg role="group">` needs a name or a screen reader announces an
-   * unnamed container and the counts go unsaid. It states them because the
-   * picture's size is the first thing a sighted reader takes in and the one
-   * thing a non-visual reader cannot.
-   */
   graphFigureLabel: (nodes: number, edges: number) => string;
-  /**
-   * A node's accessible name: the note, how it relates, and how many links the
-   * figure draws touching it.
-   *
-   * `relation` is one of the three direction words below, already resolved.
-   * Assembled by the locale rather than concatenated at the call site because
-   * Chinese puts the relation before the title and English after it.
-   */
   graphNodeLabel: (title: string, relation: string, degree: number) => string;
-  /** The note the reader is on, which has no direction relative to itself. */
   graphSubjectRelation: string;
   graphOutgoingRelation: string;
   graphIncomingRelation: string;
   graphMutualRelation: string;
-  /** No direction at all: `/graph/` has no subject to be relative to. */
   graphLinkedRelation: string;
-  // --- Interactive graph explorer (goal 0005). Templates for the client. ---
-  /** Visible text of the control that starts live exploration. */
   graphExplorerOpen: string;
-  /** Visible text of the reset control. */
   graphExplorerReset: string;
-  /** Visible text of a re-center control. */
   graphExplorerRecenter: string;
-  /**
-   * Accessible name of a re-center control, naming the note it acts on.
-   *
-   * The visible text is identical on every row, so a table of these controls
-   * gives a screen-reader user one "Re-center" after another with nothing to
-   * choose between them; the note's own title is what distinguishes them.
-   * `{title}` is an ordinary interpolated token, like the status sentences:
-   * both locales place it among their own words, `NoteGraph.astro` emits the
-   * template, and the client fills each row's title — so the build resolves
-   * the word order and the browser bundle still ships no locale table.
-   */
   graphExplorerRecenterLabel: string;
-  /** Accessible label of the tag filter chooser. */
   graphExplorerFilterLabel: string;
-  /** The filter's "no filter" option. */
   graphExplorerFilterAll: string;
-  /** Live status: local scope. `{shown}` and `{total}` are numbers. */
   graphExplorerStatusLocal: string;
-  /** Live status: global scope. */
   graphExplorerStatusGlobal: string;
-  /** Live status: tag-filtered global scope. `{tag}` is artifact text. */
   graphExplorerStatusFiltered: string;
-  /** A live graph is loading; announced through the polite status region. */
   graphExplorerLoading: string;
-  /** A live graph could not be produced; the static figure remains. */
   graphExplorerFailed: string;
-  /** The requested center is not in the snapshot. */
   graphExplorerUnknownCenter: string;
-  /** A tag filter matched nothing. */
   graphExplorerEmptyFilter: string;
-  /** Enhanced node label, plural. `{title}`, `{relation}`, `{degree}`. */
   graphExplorerNodeLabel: string;
-  /** Enhanced node label, singular (degree 1). */
   graphExplorerNodeLabelOne: string;
-  /** The equivalent table's caption and column headers. */
   graphTableCaption: string;
   graphColumnNote: string;
   graphColumnRelation: string;
   graphColumnLinks: string;
-  /**
-   * The column naming the notes at the other end of each row's lines.
-   *
-   * This column is what makes the table *equivalent* rather than a summary
-   * (requirements section 17): without it a non-visual reader gets each node's
-   * degree — how many lines touch it — and never which notes they run to. On
-   * `/graph/`, where no node has a relationship to a subject, it is the only
-   * place the edge set appears at all.
-   */
   graphColumnLinkedTo: string;
-  /** A drawn node joined to nothing else drawn. Said, not left blank. */
   graphNoLinks: string;
-  /**
-   * The bound, stated on its face, with the expansion action beside it.
-   *
-   * Two sentences because the two graphs truncate on different rules and a
-   * shared one would misdescribe whichever it was not written for: the
-   * neighbourhood keeps the alphabetically first notes, and `/graph/` keeps the
-   * most linked. Each names its own rule, and each links to the surface that
-   * has no bound at all — the neighbourhood to `/graph/`, and `/graph/` to the
-   * home page's complete listing. That is requirements section 13.2's explicit
-   * expansion action.
-   */
   graphBoundedLocal: (shown: number, total: number) => string;
   graphBounded: (shown: number, total: number) => string;
   graphExpandLocal: string;
   graphExpandLocalLabel: string;
   graphExpand: string;
   graphExpandLabel: string;
-  /** Nothing to draw: the published corpus's own case. */
   graphEmpty: string;
   graphSiteEmpty: string;
 
-  // --- 404 -------------------------------------------------------------------
+  // 404
   notFoundTitle: string;
   notFoundDescription: string;
   notFoundBody: string;
   notFoundWhereTo: string;
 
-  // --- Withheld ---------------------------------------------------------------
-  // One page, reached by every link whose target this build did not publish.
-  // Every string here is written to say what is true of *any* such target
-  // without naming one: this page has no subject, because it is the same static
-  // document whichever link led to it.
+  // Withheld (/private/ — reuses `notFoundWhereTo` for its exit list)
   withheldTitle: string;
   withheldDescription: string;
-  /** What happened, in the first sentence a reader meets. */
   withheldBody: string;
-  /**
-   * That it will not change, said plainly.
-   *
-   * A page saying only "not published" invites a reader to come back and check.
-   * Nothing here schedules a publication, and implying one would be a promise
-   * the tool cannot keep on the author's behalf.
-   */
   withheldPermanence: string;
-  // The heading over the way out is `notFoundWhereTo`, reused rather than
-  // duplicated: this page and the 404 offer the identical list for the identical
-  // reason, and a second key holding the same sentence is one that can drift
-  // into a different sentence with nothing to notice. `tests/translations.test.ts`
-  // compares across locales, not within one, so a within-locale duplicate is
-  // invisible to it.
 }
 
 const EN = {
@@ -723,24 +452,7 @@ const EN = {
     'publication, and this address will say the same thing whenever you return to it.',
 } as const satisfies Translation;
 
-/**
- * Simplified Chinese.
- *
- * Three things differ from a transliteration of the English, and each is a
- * property of the language rather than a stylistic choice:
- *
- * 1. **No plural.** `noteCount`, `tagCount`, `collectionCount`, and
- *    `publishedCount` take a measure word and are invariant in number. Applying
- *    English's `count === 1` rule here would produce a form the language does
- *    not have.
- * 2. **Full-width punctuation.** `：`, `，`, and `。` are the Chinese forms; the
- *    ASCII ones read as a typographic error. The em dash in `searchFailed`
- *    becomes a comma, because a Chinese sentence does not use one for that
- *    clause boundary.
- * 3. **Modifier before head.** `explorerIndex` and `moreInCollection` place the
- *    collection name before the noun with `的` rather than after it, so the
- *    interpolated value cannot be assembled by the same template as English.
- */
+/** Simplified Chinese (measure-word counts without plurals, full-width punctuation, modifier-before-head). */
 const ZH_CN = {
   skipToContent: '跳到正文',
   primaryNavLabel: '主导航',
@@ -939,85 +651,32 @@ const ZH_CN = {
     '它都会是同样的说明。',
 } as const satisfies Translation;
 
-/**
- * The keys `routes.ts` may name for a navigation label.
- *
- * Narrowed to the seven `nav*` entries rather than all of {@link Translation},
- * so a route cannot point at `searchFailed` and render a sentence in the header.
- * It is also what keeps the indexed lookup in `Layout.astro` typed as a string:
- * a key admitting a function-valued entry would not be.
- */
+/** Narrowed navigation-label keys referenced by `routes.ts`. */
 export type NavLabelKey = Extract<keyof Translation, `nav${string}`>;
 
 /**
- * The locale each tag resolves to, keyed by the lowercased tag.
- *
- * The bare `zh` key is **not** redundant with the `zh-cn` one, and removing it
- * was tried: {@link translate} falls back to the *primary subtag*, so `zh-TW`,
- * `zh-Hant`, and `zh-Hans-CN` all reduce to `zh` — which without a key of its
- * own falls through to English, putting English chrome around a Chinese
- * document. That is the exact defect this ticket exists to close, reached from a
- * schema-valid artifact.
- *
- * What it means is that a Traditional-script document renders Simplified chrome.
- * A known limit, stated rather than hidden: this tool ships two locales, and
- * Simplified chrome around a Traditional document is a closer answer than
- * English. A Traditional locale is one more entry here and nothing else.
+ * Exact-tag and primary-subtag lookup table.
+ * Both `zh` and `zho` (ISO 639-2/T) resolve to `ZH_CN` so `zh-TW`/`zh-Hans-CN`/`zho`
+ * do not fall through to English.
  */
 const LOCALES: Readonly<Record<string, Translation>> = {
   en: EN,
   'zh-cn': ZH_CN,
   zh: ZH_CN,
-  // ISO 639-2/T. `src/lib/schema.ts` admits a two- *or three*-letter primary
-  // subtag, so `zho` is a valid artifact spelling of the same language `zh`
-  // names, and without this key it resolved to English chrome on a Chinese
-  // document — the exact defect this ticket closes, reachable from a
-  // schema-valid artifact. `cmn` and `yue` are deliberately absent: they name
-  // Mandarin and Cantonese specifically, and mapping either onto this Simplified
-  // locale would be a guess about script rather than a spelling of a tag this
-  // site already publishes.
   zho: ZH_CN,
 };
 
-/**
- * The chrome for one document, from its own `language` field.
- *
- * Resolution is the exact-tag-then-primary-subtag order `search-dialog.ts`
- * already uses for Pagefind's index partitions, so the two agree about what
- * `zh-Hans-CN` is: the full lowercased tag first, then the primary subtag. A
- * document declaring a language this site has no locale for — `fr`, or the
- * `zh-TW` a traditional-script note would carry — resolves to the closest
- * locale it does have rather than to a key name, and `undefined` resolves to
- * {@link NAV_LANGUAGE}, which is the published corpus's own case.
- */
+/** Resolve chrome for one document (exact lowercased BCP 47 tag, then primary subtag, else `EN`). */
 export function translate(language: string | undefined): Translation {
   const tag = (language ?? NAV_LANGUAGE).toLowerCase();
   return LOCALES[tag] ?? LOCALES[tag.split('-')[0]!] ?? EN;
 }
 
-/**
- * The `lang` attribute a listed title needs, or `undefined` when it needs none.
- *
- * WCAG 2.2 AA success criterion 3.1.2 is about *parts* of a page, and a list of
- * notes is exactly that case: an English home page listing four Chinese titles
- * is read out in an English voice by a screen reader unless each of those titles
- * says what it is. The attribute is emitted only when the entry's language
- * differs from the page's, so an all-English list carries no redundant markup.
- *
- * `entryLanguage` is the artifact's optional field, so an entry declaring none
- * is treated as the navigation language — the same fallback {@link translate}
- * applies, and for the same reason.
- */
+/** Return `lang` attribute for a listed title only when its effective language differs from `pageLanguage`. */
 export function partLanguage(
   entryLanguage: string | undefined,
   pageLanguage: string,
 ): string | undefined {
   const own = entryLanguage ?? NAV_LANGUAGE;
-  // Compared case-insensitively, as BCP 47 says language tags are: `zh-CN` and
-  // `zh-cn` name one language, so an artifact that spells one entry's tag
-  // differently from another's must not make the two look foreign to each other
-  // and put a redundant `lang` on every title. `translate` lowercases for the
-  // same reason, and the two must agree or a page resolves Chinese chrome while
-  // marking its own Chinese titles as foreign.
   return own.toLowerCase() === pageLanguage.toLowerCase() ? undefined : own;
 }
