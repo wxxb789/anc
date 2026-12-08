@@ -1554,16 +1554,52 @@ test('the traversal imports no package absent from the manifest', async () => {
   // the module that actually pulls the parser in. pnpm's symlinked
   // `node_modules` makes this a real failure mode: a module importing a
   // transitive dependency resolves here and fails in a consumer's install.
-  const source = readFileSync(new URL('../scripts/resolve-links.ts', import.meta.url), 'utf8');
   const manifest = JSON.parse(
     readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
   ) as { dependencies: Record<string, string> };
 
-  const imports = [...source.matchAll(/from '([^']+)'/g)]
-    .map((match) => match[1]!)
-    .filter((specifier) => !specifier.startsWith('.') && !specifier.startsWith('node:'));
+  const files = [
+    fileURLToPath(new URL('../scripts/resolve-links.ts', import.meta.url)),
+    fileURLToPath(new URL('../scripts/markdown-span-edits.ts', import.meta.url)),
+  ];
+  const imports: string[] = [];
+  let resolveLinksRuntimeImportsSatteri = false;
 
-  assert.ok(imports.includes('satteri'), 'the parser is no longer imported here');
+  for (const file of files) {
+    const source = readFileSync(file, 'utf8');
+    const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TS);
+    const isResolveLinks = file === files[0];
+    const visit = (node: ts.Node): void => {
+      if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+        const specifier = node.moduleSpecifier.text;
+        if (!specifier.startsWith('.') && !specifier.startsWith('node:')) {
+          imports.push(specifier);
+          const isTypeOnly = node.importClause?.phaseModifier === ts.SyntaxKind.TypeKeyword;
+          if (isResolveLinks && !isTypeOnly && specifier === 'satteri') {
+            resolveLinksRuntimeImportsSatteri = true;
+          }
+        }
+      } else if (
+        ts.isCallExpression(node) &&
+        node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+        node.arguments[0] !== undefined &&
+        ts.isStringLiteral(node.arguments[0])
+      ) {
+        const specifier = node.arguments[0].text;
+        if (!specifier.startsWith('.') && !specifier.startsWith('node:')) {
+          imports.push(specifier);
+          if (isResolveLinks && specifier === 'satteri') resolveLinksRuntimeImportsSatteri = true;
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(parsed);
+  }
+
+  assert.ok(
+    resolveLinksRuntimeImportsSatteri,
+    'scripts/resolve-links.ts no longer has a runtime import of satteri',
+  );
   for (const specifier of imports) {
     assert.ok(
       specifier in manifest.dependencies,

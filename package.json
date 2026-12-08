@@ -80,6 +80,7 @@
     "!scripts/media-corpus.ts",
     "!scripts/measure-media.ts",
     "!scripts/measure-svg.ts",
+    "!scripts/smoke-tarball-browser.ts",
     "!scripts/smoke-tarball.ts"
   ],
   "scripts": {

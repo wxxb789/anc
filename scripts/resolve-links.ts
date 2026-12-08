@@ -2,49 +2,12 @@
  * One walk of one note's Markdown, producing its rewritten body and its edges
  * from the same values.
  *
- * ## Why this is one function and not two passes
- *
- * `outgoing` and the hrefs a reader clicks are the same fact stated twice, and
- * two passes are how the two statements drift. The producer this replaces
- * derived `outgoing` from wikilinks only, so
- * `{markdown: 'See [B](/b/).', outgoing: []}` was a valid entry: a live anchor
- * on the page, no backlink on B, and no gate anywhere that could see the
- * disagreement — `checkCorpus` proves `backlinks` is the exact inverse of
- * `outgoing`, which says nothing at all about the page.
- *
- * So each `link` and `image` node, and each `linkReference` and `imageReference`
- * through its definition, is resolved **exactly once**, and that single
- * {@link LinkResolution} does both jobs: it decides the text written back into
- * the body, and, when it resolved to a published note, it appends to `outgoing`.
- * The two cannot disagree because one value produced both. That is a property of
- * the shape rather than of a test — there is no second source for either.
- *
- * ## Why the body is edited by source span rather than re-serialized
- *
- * The obvious alternative is to mutate `node.url` and stringify the tree back to
- * Markdown, and it is wrong here for a reason that is not about effort:
- * serializing an mdast tree normalises everything it touches — emphasis markers,
- * list bullets, escaping, hard breaks, table padding — so every note in a user's
- * repository would come back subtly rewritten, and the diff between what they
- * wrote and what was published would be full of changes nobody made. It also
- * needs a serializer this package does not have.
- *
- * Editing spans keeps every byte the walk did not decide to change. satteri's
- * node positions are offsets into the exact string handed to the parser —
- * measured: `input.slice(node.position.start.offset, node.position.end.offset)`
- * round-trips to the link's own source text, for wikilinks, Markdown links,
- * images, and CJK bodies alike — and the edits are applied last-to-first so an
- * earlier replacement cannot move a later offset.
- *
- * ## Fence-blindness is unrepresentable rather than tested away
- *
- * The producer this replaces ran a regex over raw Markdown, so a note
- * *documenting* wikilink syntax had the links inside its own code fences
- * rewritten and a phantom edge injected into `outgoing` — which `checkCorpus`
- * then proved symmetric and passed. Here the walk visits `link` and `image`
- * nodes; a `[[X]]` inside a fence is a `code` node and inside backticks is an
- * `inlineCode` node, and neither is in the set the walk visits. There is no
- * branch to get wrong.
+ * Each `link`, `image`, `linkReference`, and `imageReference` is resolved
+ * exactly once, producing both the rewritten body text and (for published
+ * notes) its `outgoing` edge so page hrefs and DB edges cannot drift. Edits
+ * are applied by source span via `./markdown-span-edits.ts` rather than
+ * re-serializing the mdast tree, leaving untouched bytes intact and keeping
+ * fenced/inline code naturally excluded.
  */
 
 import { markdownToMdast, type MdastNode } from 'satteri';
@@ -56,6 +19,22 @@ import {
   type MediaFailureReason,
 } from '../src/lib/media.ts';
 import { WITHHELD_LINK_TEXT, WITHHELD_ROUTE } from '../src/lib/route-path.ts';
+import {
+  applySpanEdits,
+  codeSourceRanges,
+  collectLinkNodes,
+  delimitedMathRanges,
+  displayText,
+  escapeLabelEdits,
+  inlineTitle,
+  insideRanges,
+  isWikilinkNode,
+  labelSpan,
+  rewriteDefinition,
+  serializeText,
+  spanOf,
+  type SpanEdit,
+} from './markdown-span-edits.ts';
 import type { LinkFindingRow } from './write-report.ts';
 
 /**
@@ -93,525 +72,6 @@ export interface TraversalResult {
    * the value is self-consistent, but it is never written.
    */
   readonly mediaFailures: readonly MediaFailureRow[];
-}
-
-
-/** One span of the source to replace, and what to replace it with. */
-interface Edit {
-  readonly start: number;
-  readonly end: number;
-  readonly text: string;
-}
-
-/**
- * Node types that render as an anchor, so nothing inside one may open another.
- *
- * Wider than the two types this walk rewrites, deliberately — see
- * {@link collectLinkNodes}. `footnoteReference` renders as an anchor too and is
- * childless, so it can contain nothing and costs nothing to omit; every
- * *container* HTML forbids an `<a>` inside is here.
- */
-const CONTAINS_LINK: ReadonlySet<string> = new Set([
-  'link',
-  'image',
-  'linkReference',
-  'imageReference',
-]);
-
-/**
- * Every link-bearing node, in document order, including nested ones, and every
- * `definition` node beside them.
- *
- * **Nesting is real and both halves of it matter.** `[![logo](logo.png)](index.md)`
- * — the badge idiom every README opens with — is an image inside a link, and
- * the two spans overlap. An early draft edited both as whole-node replacements
- * and threw; the draft after that stopped visiting the inner node at all, and
- * that traded a build failure for a leak. Measured: with `private/chart.png`
- * excluded, the standalone `![chart](private/chart.png)` correctly degraded to
- * `chart` while the nested form shipped `[![chart](private/chart.png)](/index/)`
- * — the excluded folder, in the published body.
- *
- * So every node is visited, resolved, and edited. What makes that safe is that
- * an outer link is rewritten as **two edits around its label** rather than one
- * over its whole span (see {@link labelSpan}), so the region a nested node
- * writes into is one neither edit touches.
- *
- * `nested` receives every node that has a link-bearing ancestor, because the one
- * rewrite that cannot be split is the one that would put an anchor inside an
- * anchor — see the `unpublished` branch in {@link resolveLinksIn}. Recorded
- * during the walk rather than recovered from spans afterwards: the tree states
- * containment directly, and a span comparison would restate it.
- *
- * **The ancestor test is {@link CONTAINS_LINK} and not the two types this walk
- * rewrites**, which is a distinction that cost a defect. `linkReference` is
- * mdast's reference-style link — `[![build](badge.png)][ci]` with `[ci]:` on its
- * own line, the badge idiom half of every README uses — and it is neither `link`
- * nor `image`, so a version testing only those two left a withheld image inside
- * one unmarked. Measured through the shipped renderer: it emitted
- * `<p>Badge: [<a href="/private/">build</a>]<a href="https://ci.example/">ci</a></p>`
- * — the nested anchor this set exists to prevent, the outer reference link
- * destroyed, and its label `ci` rendered as prose.
- *
- * **The reference forms are now resolved as well, and were not until
- * 2026-09-23.** Skipping them was a bypass rather than a neutral choice: with
- * `[x]: drafts/secret.md` a withheld note, `[s][x]` rendered
- * `<a href="drafts/secret.md">s</a>` — neither `/private/` nor text — and with
- * `[y]: b.md` published, `[b][y]` rendered a live anchor that contributed no
- * edge, breaking "article hrefs equal DB edges". Each reference is now resolved
- * through the first definition for its identifier and rewritten inline, exactly
- * as `[s](drafts/secret.md)` would be; `tests/reference-links.test.ts` gates it.
- */
-function collectLinkNodes(
-  node: MdastNode,
-  into: MdastNode[],
-  nested: Set<MdastNode>,
-  definitions: MdastNode[],
-  raw: MdastNode[],
-  inside = false,
-): void {
-  if (CONTAINS_LINK.has(node.type)) {
-    into.push(node);
-    if (inside) nested.add(node);
-  } else if (node.type === 'definition') {
-    definitions.push(node);
-  } else if (node.type === 'html') {
-    // Raw HTML is the one image form the node walk cannot see: `<img>` written
-    // by hand is an `html` node, not an `image` node. Collected here so the
-    // producer can refuse a local one before a broken element ships; see
-    // `rawImageSources`.
-    raw.push(node);
-  }
-  for (const child of ('children' in node ? node.children : []) as MdastNode[]) {
-    collectLinkNodes(child, into, nested, definitions, raw, inside || CONTAINS_LINK.has(node.type));
-  }
-}
-
-/**
- * The first definition for each identifier, which is the one CommonMark uses.
- *
- * Measured against the installed parser: `[b]: first.md` followed by
- * `[B]: second.md` renders `[t][b]` as `href="first.md"`, and both nodes carry
- * the normalised identifier `b`. The walk is in document order, so the first
- * one seen is the one kept.
- */
-function definitionsById(definitions: readonly MdastNode[]): Map<string, MdastNode> {
-  const byId = new Map<string, MdastNode>();
-  for (const definition of definitions) {
-    if (definition.type !== 'definition') continue;
-    if (!byId.has(definition.identifier)) byId.set(definition.identifier, definition);
-  }
-  return byId;
-}
-
-/**
- * A definition rewritten to point at `destination`, its label bytes kept.
- *
- * The label ends at its first unescaped `]` — a link label cannot contain one —
- * and everything after it (the destination, an optional title, and whatever
- * line breaks or container prefixes sit between them) is replaced. The title is
- * dropped for the same reason an inline link's is: every reference to this
- * definition has already been rewritten inline, so nothing reads it.
- */
-function rewriteDefinition(written: string, destination: string): string | undefined {
-  let slashes = 0;
-  for (let index = 1; index < written.length; index += 1) {
-    const character = written[index];
-    if (character === ']' && slashes % 2 === 0) return `${written.slice(0, index + 1)}: ${destination}`;
-    slashes = character === '\\' ? slashes + 1 : 0;
-  }
-  return undefined;
-}
-
-/**
- * The display text a link with no live target leaves behind.
- *
- * An `unresolved` link is not rendered as an anchor — a live anchor to nothing
- * is a lie to the reader. What remains is what the author wrote for a human to
- * read.
- *
- * Taken from the node's own child span rather than reconstructed, so inline
- * markup inside the label survives: `[**bold** text](gone.md)` degrades to
- * `**bold** text` and not to `bold text`. A wikilink with no display text has
- * its target as its label, which is what the parser gives and what a reader
- * would have seen.
- *
- * An image degrades to its alt text, which is the same rule applied to the
- * field images carry it in. An empty label degrades to nothing at all: `[](x)`
- * had nothing for a reader in the first place.
- *
- * **`unpublished` no longer routes through here**, and did until 2026-08-17.
- * See the `unpublished` branch in {@link resolveLinksIn} for the decision that
- * changed and what it cost.
- */
-function displayText(node: MdastNode, source: string): string {
-  if (node.type === 'image' || node.type === 'imageReference') return node.alt ?? '';
-  const children = 'children' in node ? node.children : [];
-  const first = spanOf(children[0] as MdastNode | undefined);
-  const last = spanOf(children.at(-1) as MdastNode | undefined);
-  if (first === undefined || last === undefined) return '';
-  return source.slice(first.start, last.end);
-}
-
-/**
- * The span a node's label occupies in the source, or `undefined` if it has none.
- *
- * The label is a **separate editable region** from the node itself, and that is
- * what makes a nested link safe to rewrite without deleting anything. Measured:
- * `[![logo](assets/logo.png)](index.md)` has the outer link at `[0,36)` and its
- * label — the image — at `[1,25)`; the two do not overlap once the outer node's
- * edit is split into "before the label" and "after the label".
- *
- * Without this, an outer link containing an unpublished image had two possible
- * treatments and both were wrong: rewrite the outer node whole and ship the
- * excluded path inside the anchor text, or drop the outer node whole and delete
- * prose the author wrote. Editing the label separately is the third option, and
- * it is the one that keeps both properties.
- */
-function labelSpan(node: MdastNode): { start: number; end: number } | undefined {
-  const children = 'children' in node ? node.children : [];
-  const first = spanOf(children[0] as MdastNode | undefined);
-  const last = spanOf(children.at(-1) as MdastNode | undefined);
-  return first === undefined || last === undefined
-    ? undefined
-    : { start: first.start, end: last.end };
-}
-
-/**
- * Decoded text → Markdown inline source. **The only place that conversion
- * happens**, for both an image's `alt` and its `title`.
- *
- * The rule, in one sentence: escape every decoded character that Markdown or
- * the renderer can interpret, encode a line feed or carriage return as a numeric
- * character reference, and emit everything else unchanged. The escaped set is
- *
- * | escaped | why leaving it raw changes the text |
- * | --- | --- |
- * | `\` | the escape introducer: **every** decoded backslash is emitted as `\\`, unconditionally |
- * | `"` | the title's delimiter (a label never needs it, but one uniform set is the point) |
- * | `` ` `` | a code span, which discards its delimiters |
- * | `*`, `_` | emphasis and strong, which discard their markers |
- * | `[`, `]` | a label's own delimiters, and nested link/image syntax |
- * | `<` | raw HTML and autolinks, which reprocess the text as markup |
- * | `&` | a character reference, which decodes the text a second time |
- * | `~` | GFM strikethrough |
- * | `\|` | a GFM table cell separator, when the image sits in a table |
- * | `$` | the math feature's delimiters (`$$…$$`) |
- *
- * **A decoded backslash is always doubled; there is no conditional run logic.**
- * The round-2 rule doubled a run only before punctuation, a line break, or the
- * end of the label. That is wrong for a run before ordinary text: two decoded
- * backslashes emitted raw re-parse as one, because each pair escapes itself.
- * Emitting `2n` bytes for `n` decoded backslashes decodes back to `n` in every
- * position — before a letter, a space, punctuation, a bracket, or the closing
- * delimiter — so the uniform rule is also the simpler one. Measured before this
- * change:
- *
- * ```
- * alt "ends with \\"  emitted raw "ends with \\"  ->  alt "ends with \"
- * ```
- *
- * LF/CR cannot be backslash-escaped, and a raw one would let the next line start
- * a block construct or a blank line end it, so both are emitted as `&#10;` /
- * `&#13;`; the parser decodes them back to the same character. Everything else —
- * letters, digits, spaces, `\u00a0`, `!`, `(`, `)`, `+`, `%`, `#`, `:`, `/`,
- * `.`, `>` — is ordinary text in a label and a title, so it is emitted
- * unchanged; an unescaped `!` cannot form an image because the `[` after it is
- * escaped.
- *
- * The two fields this serves are an image's `alt` and its `title`, and they
- * differ only in the title's surrounding quotes (added by {@link inlineTitle}).
- * The title path used to carry a second copy of the escaping rule, and it
- * decoded a second time for exactly the reason this function exists:
- *
- * ```
- * title "literal &copy;"  emitted raw inside quotes  ->  title "literal ©"
- * ```
- *
- * **Compared with {@link escapeLabelEdits}, this is a different input, not a
- * second rule.** That function receives *source* bytes, where the author's own
- * escapes are already present, so it must add a byte only to an unescaped
- * bracket; escaping anything else there would corrupt text that was already
- * Markdown. This function receives decoded text, where every construct-forming
- * character has to be reintroduced. There is no decoded text anywhere else in
- * this module that is turned back into Markdown.
- *
- * The alternative — copy the label's source span — is what the split rewrite
- * does for an anchor's label, and it is not available here: an image's `alt`
- * arrives as the parser's decoded string with no span of its own inside the
- * node, and recovering that span would need a second bracket-aware scanner in
- * this function. The decoded form is the one the rewrite already has, so it is
- * the one re-encoded.
- *
- * Text taken from one construct and written into another has to be re-escaped
- * for the construct it lands in: a wikilink's display half and an image's `alt`
- * are *not* link-label syntax, so a `[` or `]` inside either is ordinary text
- * there and a delimiter here. Measured, from the same defect:
- *
- * ```
- * ![[t|before ] after]]  ->  [before ] after](/t/)     the link ends early
- * [![[a.png]]](t.md)     ->  [[](t.md)](/t/)           and the rest is prose
- * ```
- *
- * The second is the parser's own reading of an embed inside a link — it hands
- * back one image whose `alt` is `](t.md)` — and it is not a shape worth
- * special-casing, because escaping the delimiters fixes it and every other
- * spelling at once.
- */
-
-/**
- * Every character that begins or participates in Markdown/HTML syntax.
- *
- * A record rather than a `Set` because the table is static: each key names one
- * construct above, and a reader can audit the whole rule in one place.
- */
-const MARKDOWN_SYNTAX: Readonly<Record<string, true>> = {
-  '\\': true,
-  '"': true,
-  '`': true,
-  '*': true,
-  _: true,
-  '[': true,
-  ']': true,
-  '<': true,
-  '&': true,
-  '~': true,
-  '|': true,
-  $: true,
-};
-
-function serializeText(text: string): string {
-  let result = '';
-  for (const character of text) {
-    if (character === '\n') result += '&#10;';
-    else if (character === '\r') result += '&#13;';
-    else if (MARKDOWN_SYNTAX[character] === true) result += `\\${character}`;
-    else result += character;
-  }
-  return result;
-}
-
-/**
- * The edits that make a label's own text safe to sit inside `[…]`.
- *
- * **This is the source-byte counterpart of {@link serializeText}, and it
- * existed as a defect for as long as the split rewrite has.** An outer link is
- * rewritten as two edits *around* its label so a nested node can write into the
- * middle (see {@link labelSpan}) — which means the label's bytes are copied
- * through untouched, escaper included. Measured on `2405cb2` and still live at
- * `ebd53ff`:
- *
- * ```
- * [[beta|has ] bracket]]  ->  [has ] bracket](/beta/)   no anchor at all
- * [[beta|has [ bracket]]  ->  [has [ bracket](/beta/)   anchor text " bracket"
- * ```
- *
- * The first renders as literal text — the label closes at the author's `]` and
- * `](/beta/)` becomes prose. The second silently loses the first half of the
- * author's own words. Both are what a *reader* gets, which is why the gates
- * assert rendered HTML rather than the intermediate Markdown.
- *
- * **The escape operates on the source bytes and touches nothing else**, which is
- * the property the first two attempts both got wrong and is worth stating as a
- * rule: *a label with no bracket in it must come out byte-identical to what the
- * author wrote.*
- *
- * The first attempt escaped the source slice with a plain `[` / `]` replace, so
- * an author's own `\]` became `\\]` — a literal backslash and then an unescaped
- * delimiter, which renders a backslash and closes the label. Worse than the
- * defect, because the input was already correct.
- *
- * The second attempt escaped the parser's `value` instead, which fixes that case
- * and breaks three others, because `value` is not the source with escapes
- * resolved — it is the source with *everything* resolved. Measured, and found by
- * review rather than by any gate:
- *
- * ```
- * [[t|ends with \]]              ->  [ends with \](/t/)     zero anchors
- * [the \*star\* file](t.md)      ->  <a>the <em>star</em> file</a>
- * [label &lt;img src=…&gt;](t)  ->  <a>label <img src=…></a>
- * ```
- *
- * The third is the serious one: an author who wrote `&lt;img&gt;` as *displayed
- * text* would have shipped a live third-party request out of a build whose whole
- * subject is not making requests the author did not ask for. The predicate was
- * "did the parser decode anything", which is a far larger set than "does this
- * need escaping".
- *
- * So: escape the **unescaped** brackets in the source slice, and leave every
- * other byte alone. A bracket is already escaped exactly when an odd number of
- * backslashes precedes it, which is what the capture group counts.
- *
- * **Only `text` descendants are escaped, and the exclusions are each measured.**
- *
- * - An `inlineCode` node is skipped: a `]` inside backticks cannot close a label
- *   (measured — `[code \`has ] bracket\` here](/t/)` renders as one anchor
- *   containing a `<code>`), and escaping there would put a visible backslash
- *   inside code the author wrote.
- * - A `text` node under a **nested** `link` or `image` is skipped, because those
- *   bytes are the region that node's own rewrite writes into.
- *
- * **The nested exclusion is reachable, and a first version of this comment said
- * it was not.** A GFM autolink is a `link` node *inside* a link's children —
- * `[[t|see <https://example.invalid/a> b]]` parses with `link[8,35)` under
- * `link[0,39)` — so a bracket inside an autolink URL does reach here. Without
- * the guard, `[[t|a ] b <https://x.invalid/p]q> c]]` ships
- * `href="https://x.invalid/p%5C%5Dq"`: a backslash spliced into somebody's URL.
- * The probe that concluded "unreachable" enumerated only `[…](…)` and `![…](…)`
- * shapes and never an autolink, which is `docs/gate-reading.md` case 5 — a
- * fixture encoding what its author believed the parser emits.
- *
- * Emitted as one edit per text node rather than one over the whole label, for
- * the same reason the outer rewrite is split: any span a nested node owns has to
- * be left alone.
- */
-function escapeLabelEdits(node: MdastNode, source: string, into: Edit[]): void {
-  const walk = (current: MdastNode, insideNested: boolean): void => {
-    for (const child of ('children' in current ? current.children : []) as MdastNode[]) {
-      const nested = insideNested || CONTAINS_LINK.has(child.type);
-      if (child.type === 'text' && !nested) {
-        const span = spanOf(child);
-        if (span !== undefined) {
-          const written = source.slice(span.start, span.end);
-          const escaped = written.replace(/(\\*)([[\]])/g, (_, slashes: string, bracket: string) =>
-            slashes.length % 2 === 1 ? `${slashes}${bracket}` : `${slashes}\\${bracket}`,
-          );
-          if (escaped !== written) into.push({ start: span.start, end: span.end, text: escaped });
-        }
-      }
-      walk(child, nested);
-    }
-  };
-  walk(node, false);
-}
-
-
-/**
- * Whether a node was written as a wikilink, decided from its own source span.
- *
- * The parser produces the identical node type for both syntaxes, so this is the
- * only place the distinction survives — and it matters twice: a wikilink is not
- * percent-encoded, so decoding one would corrupt a `%` an author typed, and the
- * rewritten text has to be the syntax the author used.
- *
- * Read from the source rather than inferred from the url, because a Markdown
- * link and a wikilink can carry byte-identical urls.
- */
-function isWikilinkNode(node: MdastNode, source: string): boolean {
-  const span = spanOf(node);
-  if (span === undefined) return false;
-  const text = source.slice(span.start, span.end);
-  return text.startsWith('[[') || text.startsWith('![[');
-}
-
-/**
- * Replace spans, last first, refusing any overlap.
- *
- * Last-first so an earlier replacement cannot shift a later offset.
- *
- * **The overlap check no longer has a cause anyone can name, and that is the
- * point of keeping it.** It used to: a link containing an image yielded two
- * whole-node replacements over nested spans, and this threw — which meant a
- * repository containing a README badge could not build. That is fixed at the
- * source, by writing each rewrite as the two regions *around* a node's label
- * rather than over it, so nothing this module emits overlaps.
- *
- * What remains is an invariant with no known way to violate it, kept because
- * the cost of being wrong is asymmetric: a silent overlap splices one
- * replacement into text another already replaced, and ships a body that is
- * neither of the two things it was built from. A build that stops is
- * recoverable; a published note nobody can trace back to its source is not.
- */
-function applyEdits(source: string, edits: readonly Edit[]): string {
-  const ordered = [...edits].sort((a, b) => b.start - a.start);
-  let result = source;
-  let boundary = source.length;
-  for (const edit of ordered) {
-    if (edit.end > boundary) {
-      throw new Error(
-        'two link nodes claimed overlapping source spans, so the rewritten body would be ' +
-          'neither. Every rewrite is written around a node label rather than over it, so no ' +
-          'input should reach this — the note that did is worth reporting.',
-      );
-    }
-    result = result.slice(0, edit.start) + edit.text + result.slice(edit.end);
-    boundary = edit.start;
-  }
-  return result;
-}
-
-/**
- * A node's source span and its line, or `undefined` if the parser gave none.
- *
- * `offset` is **optional** in unist — `line` and `column` are the required pair
- * — so the three values are narrowed together here rather than asserted at four
- * call sites. Every construct measured against the installed parser carries
- * one; a parser that did not, and a fabricated `0`, would splice a replacement
- * at the top of the document instead of at the link.
- */
-function spanOf(node: MdastNode | undefined): { start: number; end: number; line: number } | undefined {
-  const position = node?.position;
-  if (position === undefined) return undefined;
-  const { start, end } = position;
-  if (start.offset === undefined || end.offset === undefined) return undefined;
-  return { start: start.offset, end: end.offset, line: start.line };
-}
-
-/** The source ranges covered by code spans and fences. */
-function codeSourceRanges(tree: MdastNode): [number, number][] {
-  const ranges: [number, number][] = [];
-  const walk = (node: MdastNode): void => {
-    const item = node as { type: string; children?: MdastNode[] };
-    if (item.type === 'code' || item.type === 'inlineCode') {
-      const span = spanOf(node);
-      if (span !== undefined) ranges.push([span.start, span.end]);
-      return;
-    }
-    for (const child of item.children ?? []) walk(child);
-  };
-  walk(tree);
-  return ranges.sort(([left], [right]) => left - right);
-}
-
-/**
- * The source ranges covered by `$$…$$`, paired left to right.
- *
- * The same pairing the renderer performs, minus delimiters inside code spans or
- * fences: those are literal text a note may be documenting, and treating them as
- * math would skip a real link between two of them. An odd trailing delimiter
- * opens no range, so leftovers stay prose for `titleFor`/the residue rules as
- * before.
- */
-function delimitedMathRanges(markdown: string, code: readonly [number, number][]): [number, number][] {
-  const ranges: [number, number][] = [];
-  let open = -1;
-  for (let index = 0; index < markdown.length - 1; index += 1) {
-    if (markdown[index] !== '$' || markdown[index + 1] !== '$') continue;
-    if (insideRanges(code, index)) {
-      index += 1;
-      continue;
-    }
-    if (open === -1) open = index;
-    else {
-      ranges.push([open, index + 2]);
-      open = -1;
-    }
-    index += 1;
-  }
-  return ranges;
-}
-
-/** Whether one source offset falls inside a sorted list of ranges. */
-function insideRanges(ranges: readonly [number, number][], offset: number): boolean {
-  let low = 0;
-  let high = ranges.length - 1;
-  while (low <= high) {
-    const middle = (low + high) >> 1;
-    const [start, end] = ranges[middle]!;
-    if (offset < start) high = middle - 1;
-    else if (offset >= end) low = middle + 1;
-    else return true;
-  }
-  return false;
 }
 
 /**
@@ -669,20 +129,61 @@ function rawImageSources(html: string): string[] | undefined {
   return sources.length === 0 ? undefined : sources;
 }
 
-/**
- * An image title, quoted and serialised from the parser's decoded value.
- *
- * Only reached when an image is republished under its asset URL and the author
- * wrote a title, inline or on the reference's definition. The parsed title is
- * the author's text with character references and escapes already resolved, so
- * it goes through the same {@link serializeText} the label does; the only
- * title-specific part is the surrounding `"`. Whitespace is **not** collapsed
- * or trimmed: the parser preserved it, and the old collapse changed titles like
- * ` a  b ` and turned a decoded `&copy;` into `©` a second time.
- */
-function inlineTitle(title: string | null | undefined): string {
-  if (typeof title !== 'string' || title === '') return '';
-  return ` "${serializeText(title)}"`;
+/** Rewrite unused or used internal reference definitions to remove withheld or source paths. */
+function rewriteInternalDefinitions(
+  markdown: string,
+  definitionNodes: readonly MdastNode[],
+  publishedDefinitions: ReadonlyMap<MdastNode, string>,
+  sourcePath: string,
+  index: LinkIndex,
+  routeFor: (slug: string) => string,
+  edits: SpanEdit[],
+): void {
+  for (const definition of definitionNodes) {
+    if (definition.type !== 'definition') continue;
+    const span = spanOf(definition);
+    if (span === undefined) continue;
+    const published = publishedDefinitions.get(definition);
+    let destination: string;
+    if (published !== undefined) {
+      destination = published;
+    } else {
+      const resolution = resolveLink(definition.url, sourcePath, index, false);
+      if (resolution.kind === 'resolved' || resolution.kind === 'ambiguous') {
+        destination = `${routeFor(resolution.slug)}${resolution.anchor}`;
+      } else if (resolution.kind === 'unpublished') {
+        destination = WITHHELD_ROUTE;
+      } else continue;
+    }
+    const text = rewriteDefinition(markdown.slice(span.start, span.end), destination);
+    if (text !== undefined) edits.push({ start: span.start, end: span.end, text });
+  }
+}
+
+/** Refuse any raw-HTML `<img>` whose `src` is not remote or an inline data URI. */
+function collectRawHtmlImageFailures(
+  rawNodes: readonly MdastNode[],
+  sourcePath: string,
+  mediaFailures: MediaFailureRow[],
+): void {
+  for (const node of rawNodes) {
+    if (node.type !== 'html') continue;
+    const value = node.value.replace(/<!--[\s\S]*?-->/g, '');
+    if (!/<img[\s/>]/i.test(value)) continue;
+    const span = spanOf(node);
+    const sources = rawImageSources(value);
+    const offenders =
+      sources === undefined
+        ? ['']
+        : sources.filter((source) => classifyImageSource(source) !== 'remote');
+    if (offenders.length === 0) continue;
+    mediaFailures.push({
+      source: sourcePath,
+      line: span?.line ?? 1,
+      link: value.trim(),
+      reason: 'html-form',
+    });
+  }
 }
 
 /**
@@ -718,14 +219,15 @@ export async function resolveLinksIn(
   // measured to strip `$$…$$` from an image's `alt`, a real content loss; the
   // range check keeps the parser's alt text while shielding the expression.
   const mathRanges = delimitedMathRanges(markdown, codeSourceRanges(tree));
-  const nodes: MdastNode[] = [];
-  const nestedNodes = new Set<MdastNode>();
-  const definitionNodes: MdastNode[] = [];
-  const rawNodes: MdastNode[] = [];
-  collectLinkNodes(tree as MdastNode, nodes, nestedNodes, definitionNodes, rawNodes);
-  const definitions = definitionsById(definitionNodes);
+  const {
+    links: nodes,
+    nested: nestedNodes,
+    definitions: definitionNodes,
+    definitionsById: definitions,
+    rawHtml: rawNodes,
+  } = collectLinkNodes(tree as MdastNode);
 
-  const edits: Edit[] = [];
+  const edits: SpanEdit[] = [];
   const findings: LinkFindingRow[] = [];
   const mediaFailures: MediaFailureRow[] = [];
   /**
@@ -979,69 +481,16 @@ export async function resolveLinksIn(
     }
   }
 
-  // **Every internal definition is rewritten too, used or not.** No reference
-  // reads it any more — each one was rewritten inline above — so this changes
-  // nothing a reader sees; it keeps the author's withheld destination out of the
-  // body handed onward, which has no reason to carry a path nothing renders.
-  // It contributes no edge and no finding: a definition renders nothing, and an
-  // edge exists exactly where a rendered anchor does. An unresolved destination
-  // names no file this build knows of, so it is left as written.
-  //
-  // A definition an image reference published through points at the asset URL,
-  // not at the withheld route: the source path it held is exactly what the
-  // pipeline replaced, and `resolveLink` cannot see a file the media map owns.
-  for (const definition of definitionNodes) {
-    if (definition.type !== 'definition') continue;
-    const span = spanOf(definition);
-    if (span === undefined) continue;
-    const published = publishedDefinitions.get(definition);
-    let destination: string;
-    if (published !== undefined) destination = published;
-    else {
-      const resolution = resolveLink(definition.url, sourcePath, index, false);
-      if (resolution.kind === 'resolved' || resolution.kind === 'ambiguous') {
-        destination = `${routeFor(resolution.slug)}${resolution.anchor}`;
-      } else if (resolution.kind === 'unpublished') destination = WITHHELD_ROUTE;
-      else continue;
-    }
-    const text = rewriteDefinition(markdown.slice(span.start, span.end), destination);
-    if (text !== undefined) edits.push({ start: span.start, end: span.end, text });
-  }
+  rewriteInternalDefinitions(
+    markdown,
+    definitionNodes,
+    publishedDefinitions,
+    sourcePath,
+    index,
+    routeFor,
+    edits,
+  );
+  collectRawHtmlImageFailures(rawNodes, sourcePath, mediaFailures);
 
-  // **Raw-HTML `<img>` is refused unless it is remote or an inline raster.**
-  // The Markdown walk cannot see it — `<img src="chart.png">` is an `html` node
-  // — so without this it would bypass asset authorization entirely and ship a
-  // broken element. The accepted resolver covers Markdown images, reference-style
-  // images, and image wikilinks; an HTML form outside that set fails the build,
-  // which is what the goal requires rather than a silently dropped picture.
-  //
-  // Classification is {@link classifyImageSource} in `src/lib/media.ts`, the
-  // same function the renderer's `img` transform calls. It strips the characters
-  // at or below U+0020 that `sanitize-html` ignores before reading a scheme, so
-  // a leading space or tab cannot give the two sides different answers. Only
-  // `remote` is left alone: `refused` is `file:`/`javascript:`/`vbscript:`,
-  // which the producer must report, and `local` is a bare relative path, an
-  // all-whitespace value, or an empty src. `data:` is remote and keeps its
-  // previous treatment.
-  for (const node of rawNodes) {
-    if (node.type !== 'html') continue;
-    // HTML comments are inert, and a comment is how a note *documents* markup
-    // without rendering it. A commented-out `<img>` asks the browser for nothing,
-    // so it is stripped before the detection — otherwise a note explaining how to
-    // embed an image would fail its own build.
-    const value = node.value.replace(/<!--[\s\S]*?-->/g, '');
-    if (!/<img[\s/>]/i.test(value)) continue;
-    const span = spanOf(node);
-    const sources = rawImageSources(value);
-    const offenders = sources === undefined ? [''] : sources.filter((source) => classifyImageSource(source) !== 'remote');
-    if (offenders.length === 0) continue;
-    mediaFailures.push({
-      source: sourcePath,
-      line: span?.line ?? 1,
-      link: value.trim(),
-      reason: 'html-form',
-    });
-  }
-
-  return { markdown: applyEdits(markdown, edits), outgoing, findings, mediaFailures };
+  return { markdown: applySpanEdits(markdown, edits), outgoing, findings, mediaFailures };
 }
