@@ -57,7 +57,7 @@ math * {
 }
 
 /* `display: block` is needed in Firefox and Safari; Chromium honours the
-   `display: block math` that Temml writes inline — which the sanitizer strips,
+   `display: block math` that Temml writes inline — which `extractStyles` drops,
    so this rule is what makes display math a block in every browser. */
 math.tml-display {
   display: block;

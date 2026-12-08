@@ -4,10 +4,7 @@ import { readFileSync } from 'node:fs';
 import { wasmModuleUrl } from './src/lib/wasm-asset.ts';
 import { configuredSnapshotWorkspace } from './src/lib/snapshot.ts';
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { MATH_MODE } from './src/lib/math-mode.ts';
 import { configForBuild } from './scripts/load-config.ts';
-import { vendorProvenancePlugin } from './scripts/vendor-provenance.ts';
 
 /**
  * The private snapshot workspace this build staged into.
@@ -43,90 +40,6 @@ function readStaged(name) {
   } catch {
     return null;
   }
-}
-
-/**
- * Keep a client runtime out of the build unless client mode wants it.
- *
- * `src/pages/notes/[slug].astro` has an Astro `<script>` tag importing
- * `src/scripts/math.ts`, and Astro bundles such a script **eagerly**: wrapping
- * the tag in a condition or guarding the import at runtime does not keep it out
- * of `dist/`. Measured, not assumed — when the diagram runtime this mechanism
- * was first built for was guarded the same way, its chunks were emitted anyway
- * on a build whose mode was `build-time`, orphaned and referenced by no page,
- * and tripped the privacy residue scan on `[[` byte sequences inside the
- * parser.
- *
- * A plugin rather than `resolve.alias`, because an alias is matched against the
- * *raw specifier* — here `../../scripts/math.ts` — before resolution, so a
- * pattern written against the real path never fires. `resolveId` runs after the
- * path is known, which is the only place the question "is this that module" can
- * be asked reliably.
- *
- * Typed structurally rather than as `import('vite').Plugin`: `vite` reaches this
- * tree through Astro and is not a declared dependency, and under pnpm an
- * undeclared package does not resolve — which is the boundary `AGENTS.md` names
- * as a feature. Adding `vite` to `package.json` to annotate one function would
- * spend a dependency on a type.
- *
- * @param {'math'} runtime
- * @param {'build-time' | 'client'} mode
- * @returns {{
- *   name: string,
- *   enforce: 'pre',
- *   resolveId: (
- *     this: { resolve: (source: string, importer: string | undefined, options: object) =>
- *       Promise<{ id: string } | null> },
- *     source: string,
- *     importer: string | undefined,
- *     options: object,
- *   ) => Promise<string | null>,
- * }}
- */
-function clientRuntimePlugin(runtime, mode) {
-  // The extension is matched loosely because it is not the same in both trees:
-  // this repository runs `math.ts` directly, while the packaged tarball ships
-  // it compiled to `math.js` (`scripts/compile-package.ts`). Pinning `.ts` in
-  // the pattern meant the redirect silently stopped firing once installed — the
-  // diagram runtime this was first built for was then bundled whole into a
-  // `build-time` site, which the residue scan caught on `[[` byte sequences
-  // inside the parser. Matching either extension keeps one rule true of both
-  // trees.
-  //
-  // **The stub's own path is derived from the resolved module, never spelled
-  // here.** The extension the pattern captures is the extension of the module
-  // the build actually resolved, and the stub is looked for under that same
-  // extension: `.ts` in this repository, `.js` in the packaged tarball, whose
-  // `scripts/compile-package.ts:108` compiles this stub to
-  // `src/scripts/math-disabled.js` and carries no `.ts`. Spelling `.ts` here
-  // was a latent defect the extension-agnostic pattern only kept unreachable
-  // rather than absent — `MATH_MODE` selects `client` today, so `resolveId`
-  // returns before the stub is consulted — and it stayed invisible because
-  // `astro check` and `verify` both run in the repository tree, where the
-  // `.ts` stub does exist. Deriving the path from the capture keeps the match
-  // and the path one rule for both trees, and the gate at
-  // `tests/packaging.test.ts:814` reads the staged tree for a `.ts` name a
-  // template literal builds, which is what would catch a return of the form.
-  //
-  // **Parameterised over the runtime rather than inlined**, because the stub
-  // name and the matching pattern are both derived from one name: a second
-  // client runtime is a call, not a new copy where the `.ts`/`.js` lesson above
-  // would have to be relearned. `math` is the only caller today.
-  const target = new RegExp(String.raw`[\\/]src[\\/]scripts[\\/]${runtime}\.(ts|js)$`);
-  return {
-    name: `anc:${runtime}-mode`,
-    // Ahead of Vite's own resolver, so the redirect happens before the module
-    // is loaded and its imports crawled.
-    enforce: 'pre',
-    async resolveId(source, importer, options) {
-      if (mode === 'client') return null;
-      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
-      if (resolved === null) return null;
-      const matched = target.exec(resolved.id);
-      if (matched === null) return null;
-      return fileURLToPath(new URL(`src/scripts/${runtime}-disabled.${matched[1]}`, import.meta.url));
-    },
-  };
 }
 
 /**
@@ -253,10 +166,6 @@ export default defineConfig({
       __ANC_WASM_BINDING__: JSON.stringify(STAGED_WASM),
       __ANC_WASM_MODULE_URL__: JSON.stringify(STAGED_WASM?.['moduleUrl'] ?? wasmModuleUrl()),
     },
-    plugins: [
-      clientRuntimePlugin('math', MATH_MODE),
-      vendorProvenancePlugin(fileURLToPath(new URL('.', import.meta.url))),
-    ],
     build: {
       // Load-bearing for the CSP, not a size preference. Above 0, Vite inlines
       // a small `?url` asset as a `data:` URL — and `src/scripts/theme-init.js`

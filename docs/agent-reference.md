@@ -157,6 +157,10 @@ and to no secret or deployment step.
   entry, and Pagefind record while retaining other notes.
 - **Rendered browser**: no horizontal overflow, browser console error, or broken
   internal link; search opens and indexes published pages.
+- **Build-time math**: every expression is sanitized MathML with no inline
+  `style`, present with scripting disabled; no shipped script carries Temml;
+  the Math root is `data-pagefind-ignore`, so Pagefind indexes the prose around
+  an expression rather than symbols or TeX.
 - **Backlinks & previews**: static backlinks carry only the linked note's title
   and route, checked against an allowlist of both text and attribute *values*
   (`tests/backlink-surfaces.test.ts`). Hover previews are gated in the browser
@@ -194,6 +198,12 @@ and to no secret or deployment step.
   exploration. [Goal 0008](goals/archive/0008-acceptable-browser-cost.md)
   completed on 2026-11-11 with maintainer acceptance. Neither 0.1.0 nor 1.0.0 is
   ready.
+- **Build-time math**: [goal 0016](goals/archive/0016-build-time-mathml-unification.md)
+  moved every expression onto sanitized, inline-style-free MathML rendered at
+  build time. The client math mode, its scripts, the Vite stub redirect, the
+  residue exemption and the vendored-chunk provenance manifest are gone; Temml
+  is a build dependency only, and a JavaScript-disabled reader sees typeset
+  mathematics.
 - **Image & SVG pipeline (0.0.3)**: shipped [goal 0009](goals/archive/0009-zero-config-static-images.md)
   (local PNG/JPEG/GIF/WebP/AVIF under `/_assets/<sha256>-<name>`),
   [goal 0010](goals/archive/0010-readable-image-figures.md) (standalone title ->

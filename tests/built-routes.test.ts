@@ -49,7 +49,6 @@ import {
   truncateLabel,
   type GraphNode,
 } from '../src/lib/graph.ts';
-import { scriptBudgetFor } from './support/runtime-budget.ts';
 import { snapshotNotes } from './support/snapshot.ts';
 import {
   FIXED_ROUTES,
@@ -1602,29 +1601,15 @@ test('no script is loaded for the explorer', () => {
   const RAIL_MARKERS = /explorer|collection-navigation|details\[open\]|explorer-group/i;
 
   /**
-   * The page's JavaScript ceiling, **composed from what the page contains**
-   * rather than one number for every route.
+   * The page's JavaScript ceiling.
    *
-   * A single global number cannot express the property this is reaching for. It
-   * has to hold for a plain note, which ships almost nothing, *and* for a page
-   * whose author wrote an expression, which in the selected client math mode
-   * downloads temml — 115,541 B gzip for the unminified entry point. Set low it
-   * fails on a legitimate math page; set high it stops noticing a rail script on
-   * the pages that were supposed to have none. The comment this replaces already
-   * conceded the point — "the byte ceiling is deliberately loose" — which is the
-   * shape of a measurement that has stopped measuring.
-   *
-   * So the budget is a base plus what the page opted into. Each opt-in is keyed
-   * on the marker the *renderer* writes for that construct, so a page cannot
-   * claim an allowance without carrying the thing that earns it, and a runtime
-   * arriving on a page that carries neither is over budget by the whole of its
-   * own size. There is one opt-in: diagrams are rendered to SVG at build time
-   * and earn nothing.
-   *
-   * The allowance is the measured floor, not an aspiration: a client math page
-   * downloads temml's single chunk. A page with no expression pays the base,
-   * which is *tighter* today than the flat 40 KB this gate replaced.
+   * One number now expresses the property. Math is build-time MathML and a
+   * diagram is build-time SVG, so no route opts into a runtime and a math-heavy
+   * page pays exactly what a plain one does. A chunk arriving for either
+   * construct is over budget by the whole of its own size; a rail script hidden
+   * inside the layout's existing chunk is caught by the content check below.
    */
+  const SCRIPT_BUDGET_BYTES = 40_000;
   let inspected = 0;
   for (const route of ROUTES) {
     const page = pageFor(route);
@@ -1647,10 +1632,9 @@ test('no script is loaded for the explorer', () => {
       );
     }
 
-    const budget = scriptBudgetFor(html);
     assert.ok(
-      bytes <= budget.ceiling,
-      `${route}: ships ${bytes} B of JavaScript, over the ${budget.ceiling} B ceiling (${budget.because})`,
+      bytes <= SCRIPT_BUDGET_BYTES,
+      `${route}: ships ${bytes} B of JavaScript, over the ${SCRIPT_BUDGET_BYTES} B ceiling`,
     );
   }
 

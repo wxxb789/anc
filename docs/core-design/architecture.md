@@ -91,10 +91,12 @@ It does forbid a second corpus index with the same lookup or adjacency facts.
 - Ship required JS/WASM within the package and generated site. A built site needs
   same-origin HTTP asset requests, not a CDN library import or runtime data service.
 
-Math keeps its client mode with a source fallback and Mermaid fences render to
-SVG at build time; their CSP requirements remain separate from SQLite. SQLite
-must not be used as a reason to broaden script execution permissions or replace
-the article renderer.
+Math renders to sanitized, inline-style-free MathML at build time, and Mermaid
+fences render to SVG at build time. Neither ships a client runtime: a
+JavaScript-disabled reader gets typeset mathematics and diagrams, and
+`style-src 'self'` / `script-src 'self' 'wasm-unsafe-eval'` stay unchanged.
+Their CSP requirements remain separate from SQLite, which must not be used as a
+reason to broaden script execution permissions or replace the article renderer.
 
 ## Why page bodies stay out of SQLite
 

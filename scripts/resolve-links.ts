@@ -556,6 +556,64 @@ function spanOf(node: MdastNode | undefined): { start: number; end: number; line
   return { start: start.offset, end: end.offset, line: start.line };
 }
 
+/** The source ranges covered by code spans and fences. */
+function codeSourceRanges(tree: MdastNode): [number, number][] {
+  const ranges: [number, number][] = [];
+  const walk = (node: MdastNode): void => {
+    const item = node as { type: string; children?: MdastNode[] };
+    if (item.type === 'code' || item.type === 'inlineCode') {
+      const span = spanOf(node);
+      if (span !== undefined) ranges.push([span.start, span.end]);
+      return;
+    }
+    for (const child of item.children ?? []) walk(child);
+  };
+  walk(tree);
+  return ranges.sort(([left], [right]) => left - right);
+}
+
+/**
+ * The source ranges covered by `$$…$$`, paired left to right.
+ *
+ * The same pairing the renderer performs, minus delimiters inside code spans or
+ * fences: those are literal text a note may be documenting, and treating them as
+ * math would skip a real link between two of them. An odd trailing delimiter
+ * opens no range, so leftovers stay prose for `titleFor`/the residue rules as
+ * before.
+ */
+function delimitedMathRanges(markdown: string, code: readonly [number, number][]): [number, number][] {
+  const ranges: [number, number][] = [];
+  let open = -1;
+  for (let index = 0; index < markdown.length - 1; index += 1) {
+    if (markdown[index] !== '$' || markdown[index + 1] !== '$') continue;
+    if (insideRanges(code, index)) {
+      index += 1;
+      continue;
+    }
+    if (open === -1) open = index;
+    else {
+      ranges.push([open, index + 2]);
+      open = -1;
+    }
+    index += 1;
+  }
+  return ranges;
+}
+
+/** Whether one source offset falls inside a sorted list of ranges. */
+function insideRanges(ranges: readonly [number, number][], offset: number): boolean {
+  let low = 0;
+  let high = ranges.length - 1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    const [start, end] = ranges[middle]!;
+    if (offset < start) high = middle - 1;
+    else if (offset >= end) low = middle + 1;
+    else return true;
+  }
+  return false;
+}
+
 /**
  * Whether a reference names a file other than a note.
  *
@@ -654,6 +712,12 @@ export async function resolveLinksIn(
   media: ImagePublisher,
 ): Promise<TraversalResult> {
   const tree = markdownToMdast(markdown, { features: { wikilinks: true, gfm: true } });
+  // `k[[x]]` is the ring of formal power series, not a link to `x`. The parser
+  // does not know that from the markup alone, so every link whose span starts
+  // inside `$$…$$` is left exactly as authored. Parsing math here instead was
+  // measured to strip `$$…$$` from an image's `alt`, a real content loss; the
+  // range check keeps the parser's alt text while shielding the expression.
+  const mathRanges = delimitedMathRanges(markdown, codeSourceRanges(tree));
   const nodes: MdastNode[] = [];
   const nestedNodes = new Set<MdastNode>();
   const definitionNodes: MdastNode[] = [];
@@ -698,6 +762,7 @@ export async function resolveLinksIn(
     // here carries one, but a parser is free not to and a fabricated `0` would
     // splice text at the top of the document.
     const span = spanOf(node);
+    if (span !== undefined && insideRanges(mathRanges, span.start)) continue;
     if (span === undefined) continue;
 
     // A reference's destination is a definition's, which is always Markdown

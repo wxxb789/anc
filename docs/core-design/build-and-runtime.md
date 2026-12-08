@@ -187,6 +187,13 @@ motion. Render metadata as text, never raw `innerHTML`. Keep table/list access t
 graph relationships. UI selection and layout state may live in memory; it is not a
 second corpus data model.
 
+Article content is final markup: math is sanitized MathML and diagrams are SVG,
+both produced at build time. Neither carries a `style` attribute nor requests a
+script, so both stay readable with scripting disabled and add no CSP surface.
+The Math root is `data-pagefind-ignore`, so search indexes the prose around an
+expression rather than its symbols; no math region contributes TeX source, a
+math runtime, or a vendor-provenance manifest to the bundle.
+
 Serve Worker, WASM, DB, and scripts from the site origin, with correct MIME types
 and actual host CSP enforcement. SQLite adds no `unsafe-eval`, inline scripts, or
 cross-origin isolation requirement. Test the already-existing

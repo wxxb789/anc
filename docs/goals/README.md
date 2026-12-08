@@ -154,9 +154,10 @@ On 2026-12-08 the `v0.0.5` architecture review proposed the four outcomes that s
 between `v0.0.5` and a stranger-ready `0.1.0`, and the owner approved all four
 for consecutive PRs: [0014](archive/0014-stranger-clean-publication-surface.md)
 (completed 2026-12-08), [0015](archive/0015-linear-large-corpus-build-and-atomic-output.md)
-(completed 2026-12-08), [0016](0016-build-time-mathml-unification.md), and
-[0017](0017-selectable-built-in-themes.md). 0016 and 0017 were refined from the
-review's `provisional` drafts to `ready` with the owner's decisions recorded in
+(completed 2026-12-08), [0016](archive/0016-build-time-mathml-unification.md)
+(completed 2026-12-08), and [0017](0017-selectable-built-in-themes.md). 0016 and
+0017 were refined from the review's `provisional` drafts to `ready` with the
+owner's decisions recorded in
 each file: math is unified onto build-time MathML with the client runtime and
 provenance exemption deleted, and the theme roster is the curated seven presets
 (`garden` default plus `songban`, `cyanotype`, `zettel`, `marginalia`,
@@ -175,10 +176,9 @@ not a mandatory execution schedule. Numbers are stable identifiers.
 
 | Goal | Status | Single completion judgment | Material prerequisites |
 | --- | --- | --- | --- |
-| [0016 — Build-time MathML unification](0016-build-time-mathml-unification.md) | Ready | Math renders to build-time MathML with no client runtime, no vendor-provenance exemption, and readable no-JS output | None; independent of 0014 |
 | [0017 — Selectable built-in themes](0017-selectable-built-in-themes.md) | Ready | Seven curated presets behind orthogonal `data-theme` / `data-scheme`, publisher default from `publish.config.yaml`, reader control, and WCAG 2.2 AA parity for every preset × polarity | 0014 recommended for the localization baseline; technically independent |
 
-0016 and 0017 are the remaining accepted `0.1.0` outcomes. Completing them is a
+0017 is the remaining accepted `0.1.0` outcome. Completing it is a
 prerequisite for claiming `0.1.0`; it is not a release authorization, which
 remains a separate owner action along with hosting and registry publication.
 

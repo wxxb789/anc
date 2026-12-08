@@ -4,7 +4,6 @@ import { test } from 'vitest';
 
 import Slugger from 'github-slugger';
 import { TOC_MIN_HEADINGS, defaultRouteForSlug, renderMarkdown, type TocEntry } from '../src/lib/markdown.ts';
-import { MATH_MODE } from '../src/lib/math-mode.ts';
 import { translate } from '../src/lib/translations.ts';
 
 const FIXTURES = new URL('./fixtures/markdown/', import.meta.url);
@@ -338,9 +337,9 @@ test('inline marks and external links survive', () => {
 // --- Rendered constructs (requirements 15.1) ---------------------------------
 //
 // Both of these were downgrades to escaped source until TK-15, recorded under
-// requirements 15.2. Owner decisions 2 and 5 superseded them: math renders in
-// the selected mode with a source fallback, and a Mermaid fence renders to SVG
-// at build time. `tests/math-and-diagrams.test.ts` carries the full coverage;
+// requirements 15.2. Owner decisions 2 and 5 superseded them: math renders to
+// sanitized MathML and a Mermaid fence renders to SVG, both at build time.
+// `tests/math-and-diagrams.test.ts` carries the full coverage;
 // what is pinned here is that the *pipeline* produces them, since this file
 // owns the renderer's contract.
 
@@ -356,24 +355,53 @@ test('a Mermaid fence emits a build-time rendered figure', () => {
   assert.doesNotMatch(kitchenSink.html, /\sstyle="/);
 });
 
-test('math emits the shape selected by the math mode and leaves single dollars literal', () => {
+test('math emits build-time MathML and leaves single dollars literal', () => {
   assert.equal(kitchenSink.hasMath, true);
   assert.match(kitchenSink.html, /\$5 to \$10/, 'currency must not be parsed as inline math');
   assert.match(kitchenSink.html, /<span class="math-display" tabindex="0">/);
-
-  if (MATH_MODE === 'client') {
-    assert.match(kitchenSink.html, /<code\b[^>]*class="language-math"[^>]*>E = mc\^2<\/code>/);
-    assert.doesNotMatch(kitchenSink.html, /<math\b/, 'client mode shipped build-time MathML');
-  } else {
-    // The property is the element pair, not the byte order of the MathML root's
-    // attributes: the rendered marker may precede display="block".
-    assert.match(kitchenSink.html, /<span class="math-display" tabindex="0"><math\b/);
-    assert.match(kitchenSink.html, /<math[^>]*\sdisplay="block"/, 'display math must declare block mode');
-    assert.match(kitchenSink.html, /<mi>m<\/mi>/, 'the expression is marked up, not escaped');
-  }
+  assert.match(kitchenSink.html, /<span class="math-display" tabindex="0"><math\b/);
+  assert.match(kitchenSink.html, /<math[^>]*\sdisplay="block"/, 'display math must declare block mode');
+  assert.match(kitchenSink.html, /<mi>m<\/mi>/, 'the expression is marked up, not escaped');
+  assert.match(kitchenSink.html, /<math\b[^>]*data-pagefind-ignore/, 'math is excluded from the search index');
+  assert.doesNotMatch(kitchenSink.html, /<code\b[^>]*class="language-math"/, 'the TeX source must not ship');
 
   // Math is not a code block: no copy-button shell is emitted.
   assert.doesNotMatch(kitchenSink.html, /data-code-language="math"/);
+});
+
+/**
+ * Derived text omits rendered sources.
+ *
+ * A heading's anchor name and a task checkbox's label are built before the
+ * substitution runs, so copying their text naively either leaks raw TeX into an
+ * attribute or copies the substitution token twice and aborts the build.
+ */
+test('math inside a heading or task item leaves no TeX in derived text', async () => {
+  const heading = await renderMarkdown(String.raw`## Map $$f:\mathbb{R} \to \mathbb{C}$$
+
+Body.
+`, { pageTitle: 'x' });
+  assert.match(heading.html, /<math\b/, 'the heading expression did not render');
+  assert.doesNotMatch(heading.html, /\\mathbb|renderedMathPlaceholder/, 'raw TeX reached the heading label or ToC text');
+
+  const linked = await renderMarkdown(String.raw`## Map $$x$$
+
+Body.
+`, { pageTitle: 'x' });
+  assert.match(linked.html, /id="map-x"/, 'the heading id changed spelling, breaking authored #fragment links');
+
+  const matchingTitle = await renderMarkdown(String.raw`# On $$x^2$$
+
+Body.
+`, { pageTitle: 'On' });
+  assert.match(matchingTitle.html, /<h1\b[^>]*>On /, 'the expression-bearing heading was removed as a title duplicate');
+  assert.match(matchingTitle.html, /<math\b/, 'the expression was deleted with its heading');
+
+  const task = await renderMarkdown(String.raw`- [ ] Prove $$f:\mathbb{R} \to \mathbb{C}$$ now
+`, { pageTitle: 'x' });
+  assert.match(task.html, /<math\b/, 'the task expression did not render');
+  assert.doesNotMatch(task.html, /\\mathbb|renderedMathPlaceholder/, 'raw TeX or a token reached the checkbox label');
+  assert.match(task.html, /aria-label="Prove now"/, 'the checkbox lost its prose label');
 });
 
 test('unsupported plugin syntax renders as inert source, not executed', () => {

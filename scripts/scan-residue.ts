@@ -55,9 +55,6 @@ import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { basename, extname, join, relative, sep } from 'node:path';
 import { BuildFailure } from './write-report.ts';
-import { readVendorProvenance, type VendorProvenanceReadOptions } from './vendor-provenance.ts';
-import { MATH_MODE } from '../src/lib/math-mode.ts';
-import { MARKED_ATTRIBUTE, RENDERED_MATH } from '../src/lib/rendered-marker.ts';
 import { SNAPSHOT_DIRECTORY, SNAPSHOT_FILE_PATTERN } from '../src/lib/snapshot.ts';
 import { databaseText, isGzip, isSqlite } from './snapshot-rows.ts';
 
@@ -126,121 +123,6 @@ const RESIDUE_RULES: readonly Rule[] = [
  * a paragraph — more, if anything, because a reader is likelier to copy it.
  */
 const CODE_EXEMPT: ReadonlySet<string> = new Set(['unresolved [[wikilink]]']);
-
-/**
- * The rules that do not apply inside a **math** region, and why this is not
- * {@link CODE_EXEMPT} with another member.
- *
- * Real TeX trips two of these rules by writing ordinary mathematics. `f:\mathbb{R}`
- * and `X:\Omega` — a letter, a colon, a backslash — is the commonest way to
- * typeset a function's signature, and it is byte-identical to a Windows drive
- * path. `k[[x]]` is the ring of formal power series and `\mathbb{E}[[X\mid
- * \mathcal{F}]]` a conditional expectation, both of which spell `[[`.
- *
- * **Widening `CODE_EXEMPT` instead was measured and is wrong.** Adding
- * `absolute local path` there exempts *every* code region, and a real host path
- * in a `language-bash` fence — `cd C:\Users\alice\vault\private.md`, a pasted
- * shell transcript, which is the likeliest way a genuine host path reaches
- * `dist/` at all — goes from FIRES to CLEAN. Measured through this scanner, not
- * reasoned about. `FRAGMENT_EXEMPT` fails the same way in the other direction:
- * it would take a path split by markup with it, which is the TK-29 defect the
- * fragment pass exists for.
- *
- * So the exemption is keyed on the minted marker, which is the narrowest
- * carrier that distinguishes "an author typeset a function" from "an author
- * pasted a terminal". `unresolved [[wikilink]]` is already exempt in every code
- * region via `CODE_EXEMPT`, so this set holds only the path rule; it is spelled
- * as a set rather than a literal because the *reason* generalises to any rule a
- * TeX corpus can spell by accident, and the next one should join it here rather
- * than widening a different set.
- *
- * **Scoped to client math mode, because in build-time mode it protects nothing
- * and costs something.** Measured: with `MATH_MODE` at `build-time` every TeX
- * subject above renders to MathML — `f:\mathbb{R}` becomes
- * `<mi>f</mi><mo>:</mo>…` and `k[[x]]` becomes fence elements — so none trips a
- * rule and the exemption is never reached. Only under client rendering, where
- * the TeX source itself ships, do the raw bytes reach the page.
- *
- * **The key used to be author-reachable, and that is what the minted marker
- * fixed.** A note writing a fence labelled `language-math` produces
- * `<code class="language-math">`, and so does raw HTML the sanitizer's
- * `allowedClasses.code: ['language-*']` preserves — so an author could put a
- * real host path inside one and this exemption passed it. Measured with
- * `MATH_MODE` at `client`, where the exemption is live: a fence around
- * `cd C:\Users\alice\vault\private.md` went **CLEAN**, and against
- * {@link RENDERED_MARKER} it **FIRES**.
- *
- * **The scope stays anyway**, because the two reasons are independent: the
- * marker makes the key unforgeable, and the mode scope means that in the shipped
- * configuration there is no exemption to reach at all. Removing either would be
- * a widening.
- *
- * **What remains, and it is not closed by the marker.** The exemption's *subject*
- * is still an author's own TeX, so an author can put a path-shaped string in a
- * genuine expression: measured, `$$D:/vault/clients/acme/renewal.md$$` is valid
- * TeX, renders, and goes CLEAN, as does `\texttt{…}` around anything. The
- * backslash form throws at the renderer, so the Windows spelling is blocked and
- * the forward-slash one is not. That is the rule protecting an author from their
- * own paths being disabled by that same author, deliberately, inside content
- * they wrote — a different thing from a *forged* marker, and bounded the same
- * way: nobody else's disclosure is at stake.
- */
-const MATH_EXEMPT: ReadonlySet<string> =
-  MATH_MODE === 'client' ? new Set(['absolute local path']) : new Set();
-
-/**
- * The contents of every `code` element the renderer marked as math, blanked.
- *
- * Structurally a sibling of {@link withoutCodeRegions} rather than a fresh
- * regex, and deliberately: blanked rather than removed so byte offsets are
- * unchanged, non-greedy, tag-anchored on both ends, and **failing closed on
- * every ambiguity** — an unmarked region is left alone and therefore scanned.
- *
- * **One ambiguity it does not fail closed on, measured rather than claimed.** A
- * marked `<code>` left unclosed swallows up to the *next* `</code>`, so a real
- * region after it is blanked too. That is inherited from `withoutCodeRegions`'s
- * shape and is unreachable through this pipeline — the renderer emits balanced
- * tags and the sanitizer rebuilds them — but the honest description of the
- * regex is that it trusts its input to be well formed.
- *
- * The marker is required here, where `withoutCodeRegions` deliberately requires
- * no class — because the two are answering different questions. That function
- * asks "is this a code region at all", and a body can legitimately write a bare
- * `<code>`; this one asks "did a *renderer* produce this", which only the minted
- * marker answers. A bare `<code>` containing a drive path is a pasted path and
- * must still fail.
- */
-function withoutMathRegions(text: string): string {
-  return text.replace(
-    /<code(\s[^>]*)?>([\s\S]*?)<\/code>/gi,
-    (whole, attributes: string | undefined, body: string) => {
-      // **Keyed on the minted marker, not on the language class.** A note can
-      // write a fence labelled `language-math` and produce
-      // `<code class="language-math">` itself — measured, a host path inside one
-      // went FIRES → CLEAN, which is this exemption disabled by the author it
-      // exists to protect. `RENDERED_MARKER` is written at
-      // `src/lib/markdown.ts`'s substitution step, *after* the sanitizer, so no
-      // author byte can carry it; an attempt to write it is stripped, and an
-      // attempt to write the substitution token makes the build throw.
-      //
-      // **Fails closed**: an unmarked region is left alone and therefore
-      // scanned. That is the direction an exemption has to err in, and it is
-      // what makes a renderer whose output shape changes — or a marker that
-      // failed to mint — cost a false positive rather than a silent hole.
-      // **Anchored at an attribute boundary, not merely contained.** A bare
-      // `includes` matches the marker inside *another* attribute's value —
-      // `class="x data-rendered="math""` — which is a shape this pipeline cannot
-      // emit, because the sanitizer entity-escapes an inner quote. Relying on
-      // that is relying on a layer away from here; requiring whitespace before
-      // the attribute name makes the test hold on its own.
-      if (attributes === undefined || !MARKED_ATTRIBUTE(RENDERED_MATH).test(attributes)) {
-        return whole;
-      }
-      return whole.slice(0, whole.length - body.length - '</code>'.length) + ' '.repeat(body.length) + '</code>';
-    },
-  );
-}
-
 
 /**
  * The contents of every `<code>` and `<pre>` element blanked.
@@ -725,12 +607,7 @@ function walk(directory: string): string[] {
  *   findings" means something was read, and `rowCount` is what lets it trust
  *   that for a corpus that has collapsed into one file — see the vacuity guards.
  */
-export interface ResidueScanOptions {
-  vendoredChunksPath?: string;
-  requireVendorProvenance?: boolean;
-}
-
-export function scanResidue(root: string = DIST, options: ResidueScanOptions = {}): {
+export function scanResidue(root: string = DIST): {
   findings: string[];
   detailed: string[];
   scannedCount: number;
@@ -798,12 +675,6 @@ export function scanResidue(root: string = DIST, options: ResidueScanOptions = {
     );
   }
 
-  const provenanceOptions: VendorProvenanceReadOptions = {
-    ...(options.vendoredChunksPath === undefined ? {} : { path: options.vendoredChunksPath }),
-    required: options.requireVendorProvenance ?? false,
-  };
-  const vendoredChunks = readVendorProvenance(root, provenanceOptions);
-
   for (const path of files) {
     const name = basename(path);
     const where = relative(root, path);
@@ -825,10 +696,6 @@ export function scanResidue(root: string = DIST, options: ResidueScanOptions = {
     if (posixWhere.split('/')[0] === WASM_RUNTIME) continue;
     const isFragment = inBundle && extension === FRAGMENT_EXTENSION;
     if (inBundle && !isFragment) continue;
-    // Exact membership in build-minted provenance, never a basename or path
-    // pattern. Mixed and first-party chunks are absent and keep falling through
-    // to the full scan; an invalid or stale grant already threw above.
-    if (vendoredChunks.has(posixWhere)) continue;
 
     // **A fragment's own filename may not be printed.** Measured: Pagefind names
     // each fragment for a digest of the text in it, so two corpora differing
@@ -988,16 +855,6 @@ export function scanResidue(root: string = DIST, options: ResidueScanOptions = {
             : text.includes('<code') || text.includes('<pre')
               ? withoutCodeRegions(text)
               : text;
-        // And then the math regions, for the rules real TeX spells by accident.
-        // Applied over the code-exempted text rather than instead of it, because
-        // the two answer different questions and a marker can be in both kinds
-        // of region — see {@link MATH_EXEMPT}. A database carries Markdown with
-        // no elements in it yet, so this pass has nothing to find there and is
-        // skipped rather than run over source it cannot key on.
-        const subject =
-          !isDatabase && MATH_EXEMPT.has(what) && codeExempted.includes('<code')
-            ? withoutMathRegions(codeExempted)
-            : codeExempted;
         // A database stores Markdown source, and the reader receives what a
         // renderer makes of it — so the forms a *reader* can resolve a marker
         // out of include the ones inline markup joins. That is the surface
@@ -1023,8 +880,8 @@ export function scanResidue(root: string = DIST, options: ResidueScanOptions = {
         const forms = raw
           ? [text]
           : isDatabase
-            ? databaseForms(subject)
-            : normalizedForms(subject);
+            ? databaseForms(codeExempted)
+            : normalizedForms(codeExempted);
         for (const form of forms) {
           match = pattern.exec(form) ?? undefined;
           if (match) break;
@@ -1096,11 +953,8 @@ export function scanResidue(root: string = DIST, options: ResidueScanOptions = {
  *
  * @throws {BuildFailure} listing every finding, when the scan is not clean.
  */
-export function assertNoResidue(
-  root: string = DIST,
-  options: ResidueScanOptions = {},
-): number {
-  const { findings, detailed, scannedCount } = scanResidue(root, options);
+export function assertNoResidue(root: string = DIST): number {
+  const { findings, detailed, scannedCount } = scanResidue(root);
   if (findings.length > 0) {
     const count = `${findings.length} finding${findings.length === 1 ? '' : 's'}`;
     throw new BuildFailure(

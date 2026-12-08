@@ -12,7 +12,7 @@
  */
 
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'vitest';
@@ -97,10 +97,10 @@ test('no page contains an inline event handler', () => {
  * **Zero inline styles and zero `<style>` elements anywhere, counted rather
  * than assumed.** This is the property that lets the CSP stay at
  * `style-src 'self'`: a rendered diagram is markup with no `style` attribute
- * and no `<style>` element, and client math emits its own inline styles into
- * classes before writing to the page (`src/lib/math-output.ts`). The gate
- * counts what it inspected and fails on zero, so it cannot pass by finding
- * nothing to look at.
+ * and no `<style>` element, and build-time math rewrites Temml's inline
+ * declarations into classes before the markup is spliced into the page
+ * (`src/lib/math-output.ts`). The gate counts what it inspected and fails on
+ * zero, so it cannot pass by finding nothing to look at.
  */
 test('no page contains an inline style attribute or style element', () => {
   let inspected = 0;
@@ -364,28 +364,41 @@ test('no page requests a search asset before the reader opens search', () => {
 });
 
 /**
- * The bundler must not corrupt what it minifies.
+ * The bundler must not mangle string escapes.
  *
- * Measured with rolldown 1.2.2: temml's lexer builds its token regex by
- * concatenating template literals with a `"[\uD800-\uDBFF]"` string, and
- * constant folding wrote each lone-surrogate escape out as U+FFFD followed by
- * `d800`. The regex then matched no control word, so every `\sum`, `\frac`, and
- * `\alpha` in client-mode math rendered as separate letters, while the Node
- * build that validated the expression at build time was correct. Only the
- * shipped chunk showed it, so this reads the shipped chunk: no U+FFFD in any
- * script of ours, and temml's own chunk turning a control word into its symbol.
+ * `pnpm-workspace.yaml` holds rolldown at a version measured to write a
+ * lone-surrogate escape back correctly; the client chunk that first exposed the
+ * defect is gone, so the output property is asserted generically rather than
+ * through that chunk.
  */
-test('the bundled math renderer still reads control words', async () => {
+test('no shipped script carries U+FFFD', () => {
   const scripts = builtFiles('.js').filter(OURS);
+  assert.ok(scripts.length > 0, 'the build emitted no script, so the absence was never checked');
   for (const file of scripts) {
-    assert.ok(!read(file).includes('�'), `${file}: carries U+FFFD, a character the bundler failed to write`);
+    assert.ok(!read(file).includes('\uFFFD'), `${file}: carries U+FFFD, a character the bundler failed to write`);
   }
-  const temml = scripts.filter((file) => /[\\/]temml\.[^\\/]+\.js$/.test(file));
-  assert.equal(temml.length, 1, `expected one shipped temml chunk, found ${temml.length}`);
-  const module = (await import(pathToFileURL(temml[0]!).href)) as {
-    default: { renderToString(tex: string): string };
-  };
-  assert.match(module.default.renderToString('\\alpha'), /<mi>α<\/mi>/);
+});
+
+/**
+ * No page downloads a math renderer.
+ *
+ * Math is final MathML in the markup, so a reader pays no bytes and a
+ * JavaScript-disabled reader still sees the expression. The published corpus
+ * carries no expression, which makes the absence of a chunk the whole property
+ * here; `tests/math-and-diagrams.test.ts` exercises the expression-bearing page
+ * on the fixture corpus.
+ */
+test('no shipped script carries a math renderer', () => {
+  const scripts = builtFiles('.js').filter(OURS);
+  assert.ok(scripts.length > 0, 'the build emitted no script, so the absence was never checked');
+  for (const file of scripts) {
+    assert.doesNotMatch(read(file), /temml|renderToString/i, `${file}: carries a math renderer`);
+  }
+  for (const file of PAGES) {
+    for (const [, source] of read(file).matchAll(/<script\b[^>]*\ssrc="([^"]*)"/gi)) {
+      assert.doesNotMatch(source!, /math|temml/i, `${file}: requests a math runtime`);
+    }
+  }
 });
 
 /*

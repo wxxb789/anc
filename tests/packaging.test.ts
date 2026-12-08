@@ -57,12 +57,6 @@ const MANIFEST = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as
  * to a pure import trace from the binary alone. Astro discovers them by
  * directory convention; this gate has to be told, because a page is exactly
  * where an accidental devDependency import would be least visible.
- *
- * `astro.config.mjs`'s stub redirect is deliberately not an entry point: it
- * substitutes a stub for `math.ts` only when `MATH_MODE` is `build-time`, and
- * the selected mode is `client` (`src/lib/math-mode.ts:53`), so the build never
- * loads it. Listing a module the build does not reach would let this gate claim
- * coverage it does not have.
  */
 const ENTRY_POINTS: readonly string[] = [
   'bin/anc.mjs',
@@ -139,12 +133,11 @@ function specifiersIn(source: string, filename: string): string[] {
  * body**, returned separately.
  *
  * Both regions are load-bearing and the second was missing. An Astro `<script>`
- * is bundled and shipped, and `astro.config.mjs` documents at length that Astro
- * bundles such a script *eagerly* — so an import inside one is as much a
- * build-time dependency as an import in the frontmatter, and it is where a
- * devDependency import would be least visible. `src/layouts/Layout.astro:288-290`
- * imports three modules that way and `src/pages/notes/[slug].astro` imports
- * `src/scripts/math.ts`, which imports `temml`.
+ * is bundled and shipped — eagerly, which is why a conditional tag does not keep
+ * a chunk out of the output — so an import inside one is as much a build-time
+ * dependency as an import in the frontmatter, and it is where a devDependency
+ * import would be least visible. `src/layouts/Layout.astro:288-290` imports
+ * three modules that way.
  *
  * **Separately, not concatenated.** Joining them was tried and silently lost
  * imports: a `<script>` earlier in the file contains a prose comment with an
@@ -321,10 +314,7 @@ test('the trace reaches the modules whose devDependency imports broke the adopti
     'scripts/scan-secrets.ts',
     'scripts/validate-content.ts',
     // Reached only through an Astro `<script>` tag, which is the region an
-    // earlier version of this trace never read. `math.ts` imports `temml`, so
-    // had that package stayed a devDependency this file would have been the
-    // one to prove it and did not.
-    'src/scripts/math.ts',
+    // earlier version of this trace never read.
     'src/scripts/search-dialog.ts',
     'src/scripts/link-preview.ts',
     'src/scripts/preferences.ts',

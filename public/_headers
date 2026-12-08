@@ -1,7 +1,7 @@
 # The `style-src` value is the strict policy, and it is what the build must keep
-# paying for: the diagram renderer writes no inline style at all, and the client
-# math runtime rewrites Temml's inline declarations into classes before they
-# reach the page, so `'self'` here permits everything the site emits.
+# paying for: the diagram renderer writes no inline style at all, and the math
+# renderer rewrites Temml's inline declarations into classes at build time, so
+# `'self'` here permits everything the site emits.
 # `tests/deployment.test.ts` asserts this policy in both directions — the
 # per-directive list and a scan that fails if `'unsafe-inline'` reappears
 # anywhere.
