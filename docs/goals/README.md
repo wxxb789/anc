@@ -172,6 +172,15 @@ and the producer still emits a byte-identical snapshot under an unchanged
 schema; the exactness matrix, the before/after measurements and the final gate
 counts are in the file.
 
+On 2026-12-09 the `v0.0.5` reading-experience review opened
+[0019](0019-markdown-longevity-and-reading-components.md) on branch
+`wxxb789/anc-0019`: collapsible Obsidian callouts, a capability-gated native
+image dialog, RFC 4180 `csv`/`tsv` tables with a display reader, a semantic
+`timeline` fence, mhchem chemistry and formula cards, all under one recorded
+constitution — only GFM, Obsidian callouts and standard fenced code blocks, no
+shortcodes or MDX, build-time rendering first, readable JavaScript-disabled
+fallbacks and no inline style.
+
 This goal set covers the accepted query-model initiative and its first-release
 acceptance. It is not a rewrite of every historical requirement or a promise that
 unrelated product requirements are complete. SQLite/WASM remains required for
@@ -179,8 +188,12 @@ unrelated product requirements are complete. SQLite/WASM remains required for
 
 ## Active goals
 
-No goal is active. Release authorization, hosting, and npm registry publication
-remain separate owner actions.
+| Goal | Status | Single completion judgment | Material prerequisites |
+| --- | --- | --- | --- |
+| [0019 — Markdown longevity and the reading components](0019-markdown-longevity-and-reading-components.md) | In progress | The six components render from permanent Markdown syntax with readable JavaScript-disabled fallbacks, per-page capability gating, zero inline style and CSP violations, and every built stylesheet under 40 KB gzip | None |
+
+Release authorization, hosting, and npm registry publication remain separate
+owner actions.
 
 ## Image publishing goals — Issue #31 (2026-11-08)
 

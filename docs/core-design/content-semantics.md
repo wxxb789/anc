@@ -77,6 +77,80 @@ publication and must not be used to authorize one.
   eager loading and every later one is lazy; all use asynchronous decoding. No
   JavaScript, placeholder, second index, or SQLite image metadata participates.
 
+## Reading components
+
+The Markdown longevity rule in [architecture](architecture.md#markdown-longevity-and-built-in-reading-components)
+governs these constructs: only GFM, the Obsidian callout marker, and standard
+fenced blocks. Each one is rendered at build time, is readable with scripting
+disabled, and is enhanced only on a page whose rendered note carries it.
+
+### Callouts
+
+`> [!kind] Title` is a labelled `<blockquote>` as before. `> [!kind]-` is a
+native `<details class="callout callout-<kind>">` closed by default, and
+`> [!kind]+` is the same element open. The title becomes the `<summary>`; a
+marker with no title receives a title derived from its kind, translated by the
+document's language, so the summary always has an accessible name. The body,
+including lists and nested blocks, is ordinary rendered Markdown. A collapsed
+body prints where `::details-content` is supported; no script opens it.
+
+### Data tables
+
+A ` ```csv ` fence is RFC 4180 comma-separated data and a ` ```tsv ` fence is
+the tab-separated form. Quoted fields may contain the delimiter, `""` is a
+literal quote, and a quoted field may contain newlines; CRLF and LF are read
+identically. The first row is the header. Ragged rows are padded with empty
+cells to the widest row, so the rendered table is one rectangle. An unterminated
+quote, or content after a closing quote other than a delimiter or line break,
+fails the build rather than publishing a truncated table. An empty fence stays
+an ordinary code block. Every value is a text node and reaches the sanitizer as
+text.
+
+GFM tables and `csv`/`tsv` tables share one `<div class="table-scroll"
+role="region" tabindex="0" aria-label="Table <n>">` wrapper, so both are
+keyboard-scrollable scroll regions with an accessible name. A page carrying any
+table sets `hasTable`; a capability-gated module adds expand, sort and filter
+controls. Expanding moves the real `<table>` node into a native `<dialog>` over
+a `.table-stand-in` placeholder; close, Escape, backdrop and `beforeprint`
+return that same node to its wrapper. Sorting cycles ascending, descending and
+original order through `aria-sort`; filtering hides body rows with the `hidden`
+attribute and announces the visible count. Scripting off leaves the semantic
+table and no controls.
+
+### Timelines
+
+` ```timeline ` contains a YAML sequence. A structured item has `date`,
+`title`, an optional `description`/`body` and an optional `tag`/`status`; a
+`- 2024-03: Title` item is the one-key shorthand. Any other field, a missing
+date or title, and a non-sequence top level fail the build and name the item.
+The renderer emits `<ol class="vertical-timeline">`, `<li
+class="vertical-timeline-item">`, `<time class="vertical-timeline-date">` with
+`datetime` when the date is ISO 8601, a `<strong
+class="vertical-timeline-title">`, an optional `<span
+class="vertical-timeline-tag">` and an optional `<p
+class="vertical-timeline-body">`. It needs no script and is styled by the theme
+tokens in `src/styles/timeline.css`.
+
+### Formula cards and chemistry
+
+A ` ```math ` or ` ```chem ` fence is a formula card. The fence info string may
+carry `title="…"` and `label="…"`, and leading `% title:` / `% label:` lines
+inside the body are equivalent TeX comments; the comments are consumed and do
+not reach the page. The body is rendered to MathML at build time and inserted
+inside `<figure class="formula-card" data-formula-kind="math|chem"
+data-formula-tex="…">`, with an optional
+`<figcaption class="formula-card-header">` and a
+`<div class="formula-card-body" tabindex="0">`. The MathML root carries
+`data-pagefind-ignore`, and the TeX source lives only in the data attribute, so
+neither pollutes a search excerpt. A capability-gated copy control reads that
+attribute when scripting runs.
+
+`chem` content that does not already contain `\ce` or `\pu` is wrapped in
+`\ce{…}`; authored mhchem commands are kept. The build-time renderer registers
+mhchem once, rejects authored colours through the same output check as every
+other expression, and emits inline-style-free MathML. `$$…$$` keeps its display
+span and inline math stays inline.
+
 ## Notes, routes, and identity
 
 - Preserve the validated slug grammar and reserved routes in `src/lib/schema.ts`,

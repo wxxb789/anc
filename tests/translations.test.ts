@@ -50,7 +50,13 @@ const LANGUAGES = ['en', 'zh-CN'] as const;
  * Calling every function with a number instead would "pass" on `themeLabel(0)`
  * rendering the string `undefined`.
  */
-const COUNT_KEYS = ['noteCount', 'tagCount', 'collectionCount', 'publishedCount'] as const;
+const COUNT_KEYS = [
+  'noteCount',
+  'tagCount',
+  'collectionCount',
+  'publishedCount',
+  'tableRegionLabel',
+] as const;
 const TEXT_KEYS = [
   'publishedAt',
   'explorerIndex',
@@ -65,6 +71,7 @@ const TEXT_KEYS = [
   'feedTitle',
   'socialCardAlt',
   'footnoteBackLabel',
+  'calloutTitle',
 ] as const;
 const SCHEME_KEYS = ['schemeLabel'] as const;
 const PRESET_KEYS = ['themePresetLabel'] as const;

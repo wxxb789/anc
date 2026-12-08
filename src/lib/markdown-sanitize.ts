@@ -45,6 +45,7 @@ const POLICY: sanitizeHtml.IOptions = {
     'bdi', 'bdo', 'wbr', 'ruby', 'rt', 'rp', 'dfn',
     'ul', 'ol', 'li', 'dl', 'dt', 'dd',
     'blockquote', 'pre', 'code', 'figure', 'figcaption', 'section', 'div',
+    'details', 'summary',
     'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption', 'colgroup', 'col',
     'a', 'img', 'input',
   ],
@@ -68,8 +69,11 @@ const POLICY: sanitizeHtml.IOptions = {
     ol: ['class', 'start'],
     section: ['class', 'data-footnotes'],
     blockquote: ['class', 'cite', 'data-callout'],
-    figure: ['class', 'data-code-language', 'data-diagram'],
-    div: ['class', 'tabindex'],
+    figure: ['class', 'data-code-language', 'data-diagram', 'data-formula-kind', 'data-formula-tex'],
+    figcaption: ['class'],
+    div: ['class', 'tabindex', 'role', 'aria-label'],
+    details: ['class', 'open', 'data-callout'],
+    summary: ['class'],
     input: ['type', 'checked', 'disabled', 'aria-label'],
     th: ['colspan', 'rowspan', 'scope', 'data-align'],
     td: ['colspan', 'rowspan', 'data-align'],
@@ -84,17 +88,22 @@ const POLICY: sanitizeHtml.IOptions = {
   allowedClasses: {
     a: ['heading-anchor', 'data-footnote-backref'],
     code: ['language-*'],
-    span: ['token', 'token-*', 'math-inline', 'math-display'],
     h2: ['sr-only'],
-    li: ['task-list-item'],
     ul: ['contains-task-list'],
-    ol: [],
     section: ['footnotes'],
     blockquote: ['callout', 'callout-*'],
-    figure: ['code-block', 'diagram', 'image-figure'],
-    div: ['diagram-canvas', 'table-scroll'],
+    details: ['callout', 'callout-*'],
+    summary: ['callout-title'],
+    figure: ['code-block', 'diagram', 'image-figure', 'formula-card'],
+    figcaption: ['formula-card-header'],
+    div: ['diagram-canvas', 'table-scroll', 'formula-card-body'],
     pre: [],
-    strong: ['callout-title'],
+    strong: ['callout-title', 'vertical-timeline-title'],
+    ol: ['vertical-timeline'],
+    li: ['task-list-item', 'vertical-timeline-item'],
+    time: ['vertical-timeline-date'],
+    span: ['token', 'token-*', 'math-inline', 'math-display', 'vertical-timeline-tag', 'formula-card-label'],
+    p: ['vertical-timeline-body'],
   },
   allowedSchemes: ['http', 'https', 'mailto'],
   allowedSchemesByTag: { img: ['http', 'https', 'data'] },
@@ -255,11 +264,11 @@ export function sanitizeRenderedHtml(
           },
         };
       },
-      figcaption: (tagName) => {
+      figcaption: (tagName, attribs) => {
         // `onOpenTag` already pushed `'figcaption'` at `length - 1`, so `length - 2` is its parent.
         const parent = openTags[openTags.length - 2];
         return parent === 'figure'
-          ? { tagName, attribs: {} }
+          ? { tagName, attribs: attribs }
           : { tagName: 'span', attribs: {} };
       },
       input: (tagName, attribs) => {
@@ -284,10 +293,22 @@ export function sanitizeRenderedHtml(
       },
       div: (tagName, attribs) => {
         const { tabindex: _dropped, ...rest } = attribs;
-        const isScrollable = (attribs['class'] ?? '')
-          .split(/\s+/)
-          .some((name) => name === 'diagram-canvas' || name === 'table-scroll');
-        return { tagName, attribs: isScrollable ? { ...rest, tabindex: '0' } : rest };
+        const classes = (attribs['class'] ?? '').split(/\s+/);
+        const isTableRegion = classes.includes('table-scroll');
+        const isScrollable =
+          isTableRegion || classes.includes('diagram-canvas') || classes.includes('formula-card-body');
+        const {
+          role: _role,
+          'aria-label': _ariaLabel,
+          ...withoutRegionClaims
+        } = rest;
+        return {
+          tagName,
+          attribs: {
+            ...(isTableRegion ? rest : withoutRegionClaims),
+            ...(isScrollable ? { tabindex: '0' } : {}),
+          },
+        };
       },
     },
   });

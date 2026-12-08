@@ -99,6 +99,47 @@ JavaScript-disabled reader gets typeset mathematics and diagrams, and
 Their CSP requirements remain separate from SQLite, which must not be used as a
 reason to broaden script execution permissions or replace the article renderer.
 
+## Markdown longevity and built-in reading components
+
+The authoring format is permanent, not a renderer input contract. A note is
+readable as plain text, on GitHub, and in Obsidian if ANC stops being
+maintained, so the only syntax a built-in component may consume is GFM, the
+Obsidian callout marker, and a standard fenced code block:
+
+- No shortcodes, MDX, note-level component imports, HTML widget syntax, or a
+  second container grammar. A construct that needs one does not become a
+  built-in; it stays ordinary Markdown.
+- The built-in fence languages are `csv` and `tsv` (RFC 4180 data, first row is
+  the header), `timeline` (a YAML sequence, or `date: title` pairs), `math` and
+  `chem` (TeX with optional `title`/`label` in the info string or leading
+  `% title:` / `% label:` comments), and the existing `mermaid`. An unknown
+  fence remains a highlighted code block.
+- A callout with `-` or `+` after its marker is a native `<details>`; every
+  other callout remains a labelled `<blockquote>`. Both are build-time markup.
+- Reading controls are enhancements, never the content: the MathML, diagram,
+  table, timeline, callout body and figure are in the built HTML. JavaScript
+  may add a disclosure, a dialog, sorting or a copy control, and a
+  JavaScript-disabled reader still reads the note and can operate every native
+  disclosure.
+- Capability gating is per construct and per page. `RenderedNote` records
+  `hasCode`, `hasMath`, `hasMermaid`, `hasTable`, `hasTimeline`,
+  `hasZoomableImage` and `hasFormulaCard`; the note page links only the
+  matching stylesheets, and the one shared client module requests a feature
+  module only after finding that feature's marker in the document. A page with
+  none of them requests no feature bytes.
+- `style-src 'self'` is absolute: built markup carries no `style` attribute,
+  client code never assigns one, and every appearance is a class rule over the
+  theme tokens. Text fonts are `local()` sources; the one shipped font file is
+  the existing MathML font, and no component adds another.
+- Every component is styled through `src/styles/tokens.css`, so the seven
+  presets, both colour schemes, and `@media print` carry the same semantic
+  colours and rules. Print also reveals a collapsed callout body with
+  `::details-content` where the engine supports it.
+- The sanitizer allowlist, not a component's markup code, is the security exit.
+  New elements (`details`, `summary`) and classes are admitted narrowly, and a
+  client-created control carries its labels as build-time `data-*` attributes
+  rather than a locale table.
+
 ## Why page bodies stay out of SQLite
 
 Reading already has static HTML; full-text search already has Pagefind; preview
