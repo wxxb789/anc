@@ -46,12 +46,19 @@ import {
   DEFAULT_TITLE,
   exclusionOptions,
   SITE_LANGUAGE_VARIABLE,
+  SITE_THEME_VARIABLE,
   configForBuild,
   isLoopbackOrigin,
   loadConfig,
   parseConfig,
 } from '../scripts/load-config.ts';
 import { SITE_LANGUAGE_VARIABLE as READ_LANGUAGE_VARIABLE } from '../src/lib/translations.ts';
+import {
+  DEFAULT_THEME_PRESET,
+  SITE_THEME_VARIABLE as READ_THEME_VARIABLE,
+  THEME_PRESETS,
+  siteTheme,
+} from '../src/lib/themes.ts';
 import { discover } from '../scripts/markdown-to-artifact.ts';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -113,6 +120,7 @@ const VOCABULARY: ReadonlySet<string> = new Set([
       .matchAll(/[a-z][a-z0-9_]*/g),
   ].map(([word]) => word),
   ...YAML_CODES.map((code) => code.toLowerCase()),
+  ...THEME_PRESETS,
 ]);
 
 /** A scratch directory removed when the callback returns, however it returns. */
@@ -326,7 +334,7 @@ test('each near-miss key suggests the key it was a near miss for', () => {
  */
 test('a key resembling nothing is told what the keys are, not given a wrong guess', () => {
   const message = refusalOf(() => parseConfig('bananas: 3\n'));
-  assert.ok(message.includes('title, origin, exclude, language'), 'the refusal does not list the keys');
+  assert.ok(message.includes('title, origin, exclude, language, theme, media'), 'the refusal does not list the keys');
   assert.ok(!message.includes('Did you mean'), 'a key resembling nothing was given a suggestion');
 });
 
@@ -727,6 +735,9 @@ test('no configuration refusal puts a user’s own string on the stream', () => 
     // An origin carrying a credential, which is the one value that is a secret
     // in itself rather than a key into one.
     'origin: "https://zzquser:zzqp4ssw0rd@example.com/"\n',
+    // Unknown theme preset and eaten tag carrying a sensitive string.
+    `theme: ${JSON.stringify(secrets[2])}\n`,
+    `theme: ! ${secrets[2]}\n`,
   ];
 
   let refusals = 0;
@@ -907,7 +918,7 @@ test('a very short unknown key is told what the keys are, not given a guess', ()
   for (const key of ['e', 'x', 'o', 't', 'lu', 'gi']) {
     const message = refusalOf(() => parseConfig(`${key}: 1\n`));
     assert.ok(
-      message.includes('title, origin, exclude, language'),
+      message.includes('title, origin, exclude, language, theme, media'),
       `${key}: was given a suggestion instead of the list — ${message}`,
     );
   }
@@ -1474,6 +1485,73 @@ test('the configured language crosses to the page modules on the variable they r
       for (const [key, value] of [
         ['PUBLISH_CONFIG_DIR', saved.dir],
         [SITE_LANGUAGE_VARIABLE, saved.language],
+      ] as const) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+});
+
+// --- Built-in theme preset ----------------------------------------------------
+
+test('theme is a known key validated against the closed 7-preset roster', () => {
+  assert.equal(parseConfig('').theme, DEFAULT_THEME_PRESET);
+  assert.equal(DEFAULTS.theme, 'garden');
+  for (const preset of THEME_PRESETS) {
+    assert.equal(parseConfig(`theme: ${preset}\n`).theme, preset);
+  }
+
+  const roster = THEME_PRESETS.join(', ');
+  for (const [text, secret] of [
+    ['theme: secret-client-theme\n', 'secret-client-theme'],
+    ['theme: " garden "\n', ' garden '],
+    ['theme: Songban\n', 'Songban'],
+    ['theme: 42\n', '42'],
+    ['theme: [garden]\n', 'garden]'],
+    ['theme: ! songban\n', ''],
+  ] as const) {
+    const message = refusalOf(() => parseConfig(text));
+    if (text !== 'theme: ! songban\n') {
+      assert.ok(message.includes('theme (line 1)'), `${JSON.stringify(text)} did not name the key: ${message}`);
+      assert.ok(message.includes(roster), `${JSON.stringify(text)} did not name the closed roster: ${message}`);
+    } else {
+      assert.ok(message.includes('"!" tag'), `eaten tag was not refused: ${message}`);
+    }
+    if (secret !== '') {
+      assert.ok(!message.includes(secret), `${JSON.stringify(text)} echoed user value ${secret}: ${message}`);
+    }
+    // Disclosure check: every word in the refusal must belong to the closed vocabulary.
+    for (const [word] of message.toLowerCase().matchAll(/[a-z][a-z0-9_]*/g)) {
+      assert.ok(
+        VOCABULARY.has(word),
+        `refusal for ${JSON.stringify(text)} leaked non-vocabulary word "${word}": ${message}`,
+      );
+    }
+  }
+
+  assert.ok(refusalOf(() => parseConfig('themes: songban\n')).includes('"theme"'));
+});
+
+test('the configured theme crosses to page modules on the variable they read', async () => {
+  assert.equal(SITE_THEME_VARIABLE, READ_THEME_VARIABLE, 'the loader and themes.ts name different variables');
+  await scratch('site-theme-env-', async (directory) => {
+    const saved = { dir: process.env['PUBLISH_CONFIG_DIR'], theme: process.env[SITE_THEME_VARIABLE] };
+    try {
+      process.env['PUBLISH_CONFIG_DIR'] = directory;
+      writeFileSync(join(directory, CONFIG_FILENAME), 'theme: cyanotype\n', 'utf8');
+      configForBuild();
+      assert.equal(process.env[SITE_THEME_VARIABLE], 'cyanotype');
+      assert.equal(siteTheme(), 'cyanotype');
+      // A later build with no theme reverts cleanly to garden.
+      writeFileSync(join(directory, CONFIG_FILENAME), 'title: Notes\n', 'utf8');
+      configForBuild();
+      assert.equal(process.env[SITE_THEME_VARIABLE], DEFAULT_THEME_PRESET);
+      assert.equal(siteTheme(), DEFAULT_THEME_PRESET);
+    } finally {
+      for (const [key, value] of [
+        ['PUBLISH_CONFIG_DIR', saved.dir],
+        [SITE_THEME_VARIABLE, saved.theme],
       ] as const) {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;

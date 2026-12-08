@@ -56,7 +56,8 @@
 | 关系 | 反向链接、出链与链接图谱，全部渲染为静态 HTML |
 | 导航 | 标签、合集、面包屑、目录与最近更新 |
 | 搜索 | Pagefind 全文搜索，支持按文档设定语言 |
-| 富内容 | 客户端渲染的数学公式（带源码回退）与构建时渲染为 SVG 的 Mermaid 图表 |
+| 富内容 | 构建时生成的无内联样式 MathML 与构建时 SVG Mermaid 图表（零客户端运行时） |
+| 主题 | 七套内置视觉预设（`garden`、`songban`、`cyanotype`、`zettel`、`marginalia`、`instrument`、`interchange`），与 `system`/`light`/`dark` 明暗极性正交切换 |
 | 发现 | Atom 订阅源、站点地图、`robots.txt`、规范链接与 Open Graph 元数据 |
 | 语言 | 按文档切换英文与简体中文（`zh-CN`）界面 |
 | 隐私 | 默认发布、显式撤回；撤回的文件名不进日志 |

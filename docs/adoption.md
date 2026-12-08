@@ -129,11 +129,18 @@ exclude:
   - "clients/**"
 ```
 
-Five keys — `title`, `origin`, `exclude`, `language` (see
-[Filenames and URLs](#filenames-and-urls)), and the optional `media:` table described
+Six keys — `title`, `origin`, `exclude`, `language` (see
+[Filenames and URLs](#filenames-and-urls)), `theme`, and the optional `media:` table described
 under managed hosting — and every one is optional. With no file at all you get
-`title: Notes`, no exclusions, English, and a preview origin — the build succeeds and
-the site is complete.
+`title: Notes`, no exclusions, English, the `garden` theme, and a preview origin — the build
+succeeds and the site is complete.
+
+**Visual themes (`theme:`).** Pick any of the seven built-in presets — `garden` (default),
+`songban`, `cyanotype`, `zettel`, `marginalia`, `instrument`, or `interchange` — as the
+site's build-time default (`<html data-theme>`). Readers without JavaScript receive that
+theme automatically; readers with JavaScript can switch presets and light/dark/system
+polarity independently in the navigation bar. Unknown values fail the build and name the
+closed roster without echoing your input.
 
 **A pattern that matches nothing fails the build.** This is the guard the whole design rests
 on, so it has no override:

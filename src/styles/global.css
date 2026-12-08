@@ -4,8 +4,8 @@
  * Layout shell and reading surface.
  *
  * Everything here is plain CSS with no JavaScript dependency: the theme follows
- * `prefers-color-scheme` through `light-dark()` in `tokens.css`, and the two
- * preference toggles only override an attribute that CSS already understands.
+ * `prefers-color-scheme` through `light-dark()` in `tokens.css`, and the
+ * preference controls only override attributes that CSS already understands.
  */
 
 *,
@@ -118,7 +118,7 @@ a {
   justify-content: space-between;
   align-items: center;
   padding: var(--space-3) var(--gutter);
-  border-bottom: 1px solid var(--color-line);
+  border-bottom: var(--header-border);
   background: var(--color-bg);
 }
 
@@ -137,7 +137,8 @@ a {
 }
 
 .site-nav a,
-.site-nav button {
+.site-nav button,
+.site-nav select {
   display: inline-flex;
   gap: var(--space-1);
   align-items: center;
@@ -152,8 +153,16 @@ a {
   cursor: pointer;
 }
 
+.site-nav select {
+  max-width: 100%;
+  border-color: var(--color-line-strong);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
 .site-nav a:hover,
-.site-nav button:hover {
+.site-nav button:hover,
+.site-nav select:hover {
   border-color: var(--color-line-strong);
   color: var(--color-text);
 }
@@ -420,7 +429,7 @@ main:focus:not(:focus-visible) {
   justify-content: space-between;
   align-items: baseline;
   padding-bottom: var(--space-2);
-  border-bottom: 1px solid var(--color-line);
+  border-bottom: var(--section-border);
 }
 
 .section-heading h2 {
@@ -449,6 +458,7 @@ main:focus:not(:focus-visible) {
   min-width: 0;
   padding: var(--space-6);
   border: 1px solid var(--color-line);
+  border-top: var(--card-accent-width) solid var(--card-accent-color);
   border-radius: var(--radius-lg);
   background: var(--color-surface);
   box-shadow: var(--elevation-1);
@@ -582,6 +592,11 @@ main:focus:not(:focus-visible) {
   max-width: var(--measure);
   margin-inline: auto;
   min-width: 0;
+  font-family: var(--font-prose);
+}
+
+.prose em {
+  font-family: var(--font-emphasis);
 }
 
 .prose h1 {
@@ -631,7 +646,7 @@ main:focus:not(:focus-visible) {
 .prose blockquote {
   margin-inline: 0;
   padding-left: var(--space-4);
-  border-left: 3px solid var(--color-accent);
+  border-left: var(--blockquote-border);
   color: var(--color-muted);
 }
 
@@ -1558,13 +1573,18 @@ main:focus:not(:focus-visible) {
   display: block;
 }
 
+:is(.note-meta, .breadcrumbs) {
+  font-family: var(--font-chrome);
+  font-variant-numeric: tabular-nums;
+}
+
 :root[data-reader='on'] .site-header {
   position: static;
-  border-bottom-color: transparent;
+  border-bottom: 1px solid transparent;
 }
 
 :root[data-reader='on'] .note-card {
-  border-color: transparent;
+  border: 1px solid transparent;
   box-shadow: none;
 }
 
@@ -1738,12 +1758,18 @@ main:focus:not(:focus-visible) {
 /* ---------------------------------------------------------------- print -- */
 
 @media print {
-  /* `:root:root` is (0,2,0), which ties `:root[data-theme='dark']` in
-     tokens.css and wins on order. A plain `:root` here is (0,1,0) and loses,
-     which would print the dark palette — light text on white paper — for
-     anyone who has chosen the dark theme. A media query adds no specificity. */
+  /* `:root:root` is (0,2,0), tying `:root[data-scheme='dark']` and winning on
+     source order so every preset prints with light paper tokens even when dark
+     mode is active. A media query adds no specificity. */
   :root:root {
     color-scheme: light;
+    --color-bg: #ffffff;
+    --color-surface: #ffffff;
+    --color-surface-alt: #f5f5f5;
+    --color-text: #000000;
+    --color-muted: #444444;
+    --color-line: #cccccc;
+    --color-line-strong: #555555;
   }
 
   body {
@@ -1801,8 +1827,7 @@ main:focus:not(:focus-visible) {
     display: block;
   }
 
-  /* ponytail: prints each link's route, since the absolute canonical origin is
-     configured by TK-08. Swap `attr(href)` for the canonical URL there. */
+  /* Prints each link's route on paper, where hyperlinks cannot be hovered. */
   .prose a[href]::after,
   .note-header a[href]::after,
   .relations a[href]::after {

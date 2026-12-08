@@ -46,12 +46,12 @@
  * table or knows a locale exists.
  */
 
-/** The theme names the toggle cycles through, in cycle order. */
-export const THEME_NAMES = ['system', 'light', 'dark'] as const;
-export type ThemeName = (typeof THEME_NAMES)[number];
+import { SCHEME_NAMES, type SchemeName, type ThemePreset } from './themes.ts';
+
+export { SCHEME_NAMES, type SchemeName };
 
 /**
- * The `dataset` key carrying each theme's label, and each search state's
+ * The `dataset` key carrying each color-scheme's label, and each search state's
  * sentence, on the element the build writes them to.
  *
  * These pair a *script's* lookup with an *attribute* in the markup, and neither
@@ -72,7 +72,7 @@ export type ThemeName = (typeof THEME_NAMES)[number];
  * catches a rename in the markup and misses one in the script, which is the
  * direction that ships the defect. Verified by mutation.
  */
-export const THEME_DATASET: Readonly<Record<ThemeName, string>> = {
+export const SCHEME_DATASET: Readonly<Record<SchemeName, string>> = {
   system: 'labelSystem',
   light: 'labelLight',
   dark: 'labelDark',
@@ -188,7 +188,12 @@ export interface Translation {
   searchToggle: string;
   /** Accessible name of the search trigger; states the keyboard shortcut. */
   searchToggleLabel: string;
-  themeLabel: (theme: ThemeName) => string;
+  /** Accessible label for the built-in theme preset selector. */
+  themeSelectLabel: string;
+  /** Visible option label for each built-in theme preset. */
+  themePresetLabel: (preset: ThemePreset) => string;
+  /** Visible label for the color-scheme polarity toggle (`system`/`light`/`dark`). */
+  schemeLabel: (scheme: SchemeName) => string;
   readerToggle: string;
 
   // --- Search dialog ---------------------------------------------------------
@@ -525,7 +530,18 @@ const EN = {
 
   searchToggle: 'Search',
   searchToggleLabel: 'Search this site (press slash)',
-  themeLabel: (theme) => `Theme: ${theme}`,
+  themeSelectLabel: 'Theme preset',
+  themePresetLabel: (preset) =>
+    ({
+      garden: 'Garden',
+      songban: 'Songban',
+      cyanotype: 'Cyanotype',
+      zettel: 'Zettel',
+      marginalia: 'Marginalia',
+      instrument: 'Instrument',
+      interchange: 'Interchange',
+    })[preset],
+  schemeLabel: (scheme) => `Scheme: ${scheme}`,
   readerToggle: 'Reader mode',
 
   searchDialogLabel: 'Search',
@@ -746,7 +762,18 @@ const ZH_CN = {
 
   searchToggle: '搜索',
   searchToggleLabel: '搜索本站（按斜杠键）',
-  themeLabel: (theme) => `主题：${{ system: '跟随系统', light: '浅色', dark: '深色' }[theme]}`,
+  themeSelectLabel: '主题预设',
+  themePresetLabel: (preset) =>
+    ({
+      garden: '林园',
+      songban: '宋版',
+      cyanotype: '蓝图',
+      zettel: '卡片',
+      marginalia: '书边',
+      instrument: '仪表',
+      interchange: '换乘',
+    })[preset],
+  schemeLabel: (scheme) => `色彩：${{ system: '跟随系统', light: '浅色', dark: '深色' }[scheme]}`,
   readerToggle: '阅读模式',
 
   searchDialogLabel: '搜索',

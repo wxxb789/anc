@@ -157,6 +157,17 @@ and to no secret or deployment step.
   entry, and Pagefind record while retaining other notes.
 - **Rendered browser**: no horizontal overflow, browser console error, or broken
   internal link; search opens and indexes published pages.
+- **Selectable built-in themes (goal 0017)**: seven curated presets (`garden`
+  default, `songban`, `cyanotype`, `zettel`, `marginalia`, `instrument`,
+  `interchange`) behind orthogonal `data-theme` / `data-scheme` attributes,
+  configured via `theme:` in `publish.config.yaml` and rendered statically on
+  `<html>` for JS-disabled readers. All 14 preset × polarity palettes are
+  verified for WCAG 2.2 AA contrast (`tests/design-tokens.test.ts`), component
+  stylesheets are gated against raw hex colors outside `@media print`,
+  `tokens.css` uses `local()`-only CJK Kai emphasis with zero `url()`/`data:`
+  URIs, and real-Chromium tests verify all presets, storage reset on publisher
+  default, print light-paper override, CJK IME `/` shortcut, and transient
+  preview dismissal (`tests/themes-browser.test.ts`).
 - **Build-time math**: every expression is sanitized MathML with no inline
   `style`, present with scripting disabled; no shipped script carries Temml;
   the Math root is `data-pagefind-ignore`, so Pagefind indexes the prose around

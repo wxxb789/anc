@@ -29,7 +29,7 @@ import { GROUP_WINDOW } from '../src/lib/collection-navigation.ts';
 import {
   MESSAGE_DATASET,
   NAV_LANGUAGE,
-  THEME_DATASET,
+  SCHEME_DATASET,
   datasetAttribute,
   translate,
   type Translation,
@@ -1738,6 +1738,7 @@ test('a note page renders the chrome of its own language, and not the other', ()
     { key: 'primaryNavLabel', as: 'attribute' },
     { key: 'siteMapLabel', as: 'attribute' },
     { key: 'searchToggleLabel', as: 'attribute' },
+    { key: 'themeSelectLabel', as: 'attribute' },
     // Short chrome words the inverse gate below cannot see: each is a substring
     // of some artifact title or tag in the fixture corpus, so that gate's
     // content exclusion suppresses them. Located here by element instead, which
@@ -2192,6 +2193,11 @@ test('no shipped script carries a translation table', () => {
     '跟随系统',
     '浅色',
     '深色',
+    '主题预设',
+    '宋版',
+    '蓝图',
+    '书边',
+    '换乘',
   ];
 
   let inspected = 0;
@@ -2317,7 +2323,7 @@ test('every data- attribute a shipped script reads is present and non-empty', ()
   // toggle falls back to rendering the raw English state name inside Chinese
   // chrome, and nothing else in the suite clicks it.
   const expected = [
-    { selector: 'button id="theme-toggle"', keys: Object.values(THEME_DATASET) },
+    { selector: 'button id="scheme-toggle"', keys: Object.values(SCHEME_DATASET) },
     { selector: 'p id="search-status"', keys: Object.values(MESSAGE_DATASET) },
   ] as const;
 

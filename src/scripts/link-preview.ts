@@ -30,6 +30,7 @@ import { noteSlugFromPath } from '../lib/route-path.ts';
 import { placePreview, previewFragment, previewTitle } from '../lib/preview-model.ts';
 import type { NotePreview } from '../lib/snapshot-queries.ts';
 import { requestPreview } from './snapshot-client.ts';
+import { onDismissTransient } from './surfaces.ts';
 
 /**
  * Hover intent. Long enough that crossing a link on the way somewhere else costs
@@ -343,6 +344,7 @@ function install(panel: HTMLElement): void {
   const dismissIfShowing = (): void => {
     if (!panel.hidden) hide(state);
   };
+  onDismissTransient(() => hide(state));
   window.addEventListener('scroll', dismissIfShowing, { passive: true, capture: true });
   window.addEventListener('resize', dismissIfShowing, { passive: true });
 }

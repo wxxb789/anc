@@ -9,6 +9,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
+import { THEME_PRESETS, type ThemePreset } from '../src/lib/themes.ts';
 import { appliesByDefault, declaration, rules, specificity, splitSelectorList, wins } from './support/css-cascade.ts';
 
 const TOKENS = readFileSync(new URL('../src/styles/tokens.css', import.meta.url), 'utf8');
@@ -34,22 +35,47 @@ function contrast(a: string, b: string): number {
   return (high + 0.05) / (low + 0.05);
 }
 
-/**
- * Reads the `light-dark(<light>, <dark>)` palette out of the stylesheet, so the
- * ratios below are measured against what actually ships rather than a copy.
- */
-function palette(): { light: Record<string, string>; dark: Record<string, string> } {
-  const light: Record<string, string> = {};
-  const dark: Record<string, string> = {};
-  const declaration = /--color-([a-z-]+):\s*light-dark\((#[0-9a-f]{6}),\s*(#[0-9a-f]{6})\)/gi;
-  for (const [, name, lightValue, darkValue] of TOKENS.matchAll(declaration)) {
-    light[name!] = lightValue!;
-    dark[name!] = darkValue!;
-  }
-  return { light, dark };
+interface PresetPalette {
+  light: Record<string, string>;
+  dark: Record<string, string>;
 }
 
-const THEMES = Object.entries(palette());
+/**
+ * Reads every `:root[data-theme='<preset>']` block's `light-dark()` palette
+ * out of `tokens.css`, so all 7 × 2 = 14 palettes are verified against what
+ * actually ships.
+ */
+function presetPalettes(): Record<ThemePreset, PresetPalette> {
+  const parsed = {} as Record<ThemePreset, PresetPalette>;
+  const colorDecl = /--color-([a-z-]+):\s*light-dark\((#[0-9a-f]{6}),\s*(#[0-9a-f]{6})\)/gi;
+
+  for (const rule of rules(TOKENS)) {
+    if (!rule.conditions.some((condition) => condition.includes('light-dark'))) continue;
+    for (const selector of splitSelectorList(rule.selector)) {
+      const match = /^:root\[data-theme='([a-z-]+)'\]$/.exec(selector.trim());
+      if (match === null) continue;
+      const preset = match[1]! as ThemePreset;
+      const existing = parsed[preset] ?? { light: {}, dark: {} };
+      for (const [, name, lightValue, darkValue] of rule.body.matchAll(colorDecl)) {
+        existing.light[name!] = lightValue!;
+        existing.dark[name!] = darkValue!;
+      }
+      parsed[preset] = existing;
+    }
+  }
+  return parsed;
+}
+
+const PRESET_PALETTES = presetPalettes();
+const ALL_PALETTES: readonly [string, Record<string, string>][] = THEME_PRESETS.flatMap((preset) => {
+  const entry = PRESET_PALETTES[preset];
+  return entry === undefined
+    ? []
+    : ([
+        [`${preset}/light`, entry.light],
+        [`${preset}/dark`, entry.dark],
+      ] as const);
+});
 
 /** Every foreground that carries text, against every background it sits on. */
 const TEXT_PAIRS = [
@@ -85,36 +111,51 @@ const NON_TEXT_PAIRS = [
   ['line-strong', 'surface-alt'],
 ] as const;
 
-test('both palettes are fully declared', () => {
-  for (const [theme, colors] of THEMES) {
-    for (const name of [
-      'bg', 'surface', 'surface-alt', 'text', 'muted', 'line', 'line-strong', 'accent', 'link',
-      'focus', 'syntax-keyword', 'syntax-literal',
-    ]) {
-      assert.ok(colors[name], `${theme}: --color-${name} must be declared as a light-dark() pair`);
+const REQUIRED_COLOR_TOKENS = [
+  'bg', 'surface', 'surface-alt', 'text', 'muted', 'line', 'line-strong', 'accent', 'link',
+  'focus', 'syntax-keyword', 'syntax-literal',
+] as const;
+
+test('all 7 theme presets declare complete light and dark palettes', () => {
+  assert.equal(
+    Object.keys(PRESET_PALETTES).length,
+    THEME_PRESETS.length,
+    `expected ${THEME_PRESETS.length} preset blocks in tokens.css, found ${Object.keys(PRESET_PALETTES).length}`,
+  );
+  assert.equal(ALL_PALETTES.length, THEME_PRESETS.length * 2, 'must inspect all 14 preset × scheme palettes');
+  for (const preset of THEME_PRESETS) {
+    const entry = PRESET_PALETTES[preset];
+    assert.ok(entry !== undefined, `tokens.css is missing :root[data-theme='${preset}']`);
+    for (const scheme of ['light', 'dark'] as const) {
+      const colors = entry[scheme];
+      for (const name of REQUIRED_COLOR_TOKENS) {
+        assert.ok(colors[name], `${preset}/${scheme}: --color-${name} must be declared as a light-dark() pair`);
+      }
     }
   }
 });
 
-test('text colors meet WCAG 2.2 AA in both themes', () => {
-  for (const [theme, colors] of THEMES) {
+test('text colors meet WCAG 2.2 AA across all 14 preset × scheme palettes', () => {
+  assert.equal(ALL_PALETTES.length, 14);
+  for (const [paletteName, colors] of ALL_PALETTES) {
     for (const [fg, bg] of TEXT_PAIRS) {
       const ratio = contrast(colors[fg]!, colors[bg]!);
       assert.ok(
         ratio >= AA_TEXT,
-        `${theme}: ${fg} on ${bg} is ${ratio.toFixed(2)}:1, below the ${AA_TEXT}:1 AA text minimum`,
+        `${paletteName}: ${fg} on ${bg} is ${ratio.toFixed(2)}:1, below the ${AA_TEXT}:1 AA text minimum`,
       );
     }
   }
 });
 
-test('focus ring and strong borders meet the 3:1 non-text minimum', () => {
-  for (const [theme, colors] of THEMES) {
+test('focus ring and strong borders meet the 3:1 non-text minimum across all 14 palettes', () => {
+  assert.equal(ALL_PALETTES.length, 14);
+  for (const [paletteName, colors] of ALL_PALETTES) {
     for (const [fg, bg] of NON_TEXT_PAIRS) {
       const ratio = contrast(colors[fg]!, colors[bg]!);
       assert.ok(
         ratio >= AA_NON_TEXT,
-        `${theme}: ${fg} on ${bg} is ${ratio.toFixed(2)}:1, below the ${AA_NON_TEXT}:1 non-text minimum`,
+        `${paletteName}: ${fg} on ${bg} is ${ratio.toFixed(2)}:1, below the ${AA_NON_TEXT}:1 non-text minimum`,
       );
     }
   }
@@ -129,13 +170,14 @@ test('the documented ratios match the palette they describe', () => {
   const documented = [...rows];
   assert.ok(documented.length >= 10, 'the token file must document its measured ratios');
 
-  const themes = Object.fromEntries(THEMES);
+  const garden = PRESET_PALETTES.garden;
+  assert.ok(garden !== undefined, 'default garden preset palette missing');
   for (const [, fg, bg, lightValue, darkValue] of documented) {
     for (const [theme, expected] of [
       ['light', lightValue!],
       ['dark', darkValue!],
     ] as const) {
-      const colors = themes[theme]!;
+      const colors = garden[theme];
       assert.ok(colors[fg!], `documented row names unknown token --color-${fg}`);
       assert.ok(colors[bg!], `documented row names unknown token --color-${bg}`);
       const actual = contrast(colors[fg!]!, colors[bg!]!);
@@ -174,11 +216,80 @@ test('mixed zh-CN and English line breaking is handled explicitly', () => {
 
   // Both font stacks need a CJK face, or mixed text falls back to a different
   // family mid-sentence.
-  const CJK_FACES = /PingFang|Hiragino Sans GB|Microsoft YaHei|Noto Sans SC|Source Han|CJK/;
-  for (const stack of ['--font-sans', '--font-mono']) {
+  const CJK_FACES = /PingFang|Hiragino Sans GB|Microsoft YaHei|Noto Sans SC|Noto Sans CJK|Songti|STSong|Source Han|CJK/;
+  for (const stack of ['--font-sans', '--font-serif', '--font-mono']) {
     const declared = new RegExp(`${stack}:([^;]*)`).exec(TOKENS);
     assert.ok(declared, `${stack} must be declared`);
     assert.match(declared[1]!, CJK_FACES, `${stack} has no CJK fallback face`);
+  }
+
+  // Windows CJK comments in monospace must fall back to sans CJK before generic monospace.
+  const monoStack = /--font-mono:([^;]*)/.exec(TOKENS)?.[1] ?? '';
+  assert.match(monoStack, /PingFang SC/, '--font-mono should include PingFang SC for macOS CJK comments');
+  assert.match(monoStack, /Microsoft YaHei/, '--font-mono should include Microsoft YaHei for Windows CJK comments');
+  assert.match(monoStack, /Noto Sans CJK SC/, '--font-mono should include Noto Sans CJK SC for Linux CJK comments');
+});
+
+test('tokens.css uses local()-only @font-face rules with zero url() or data: URIs', () => {
+  const stripped = TOKENS.replace(/\/\*[\s\S]*?\*\//g, '');
+  const fontFaces = [...stripped.matchAll(/@font-face\s*\{([^}]*)\}/g)];
+  assert.ok(fontFaces.length > 0, 'tokens.css must declare the local() CJK Kai @font-face alias');
+  for (const [, body] of fontFaces) {
+    assert.match(body!, /\blocal\(/, '@font-face in tokens.css must use local()');
+    assert.doesNotMatch(body!, /\burl\(/i, '@font-face in tokens.css must not load external or bundled url() webfonts');
+  }
+  assert.doesNotMatch(stripped, /url\(/i, 'tokens.css must not contain url() references or data: URIs');
+  assert.doesNotMatch(stripped, /data:/i, 'tokens.css must not contain data: URIs');
+});
+
+test('non-light-dark fallback blocks exist for every preset and match light palettes', () => {
+  const fallbackHex = /--color-([a-z-]+):\s*(#[0-9a-f]{6})\s*;/gi;
+  const fallbacks = {} as Record<ThemePreset, Record<string, string>>;
+
+  for (const rule of rules(TOKENS)) {
+    if (rule.conditions.length > 0) continue;
+    for (const selector of splitSelectorList(rule.selector)) {
+      const trimmed = selector.trim();
+      const preset =
+        trimmed === ':root'
+          ? ('garden' as ThemePreset)
+          : (/^:root\[data-theme='([a-z-]+)'\]$/.exec(trimmed)?.[1] as ThemePreset | undefined);
+      if (preset === undefined) continue;
+      const map = fallbacks[preset] ?? {};
+      for (const [, name, value] of rule.body.matchAll(fallbackHex)) {
+        map[name!] = value!;
+      }
+      fallbacks[preset] = map;
+    }
+  }
+
+  for (const preset of THEME_PRESETS) {
+    const expected = PRESET_PALETTES[preset]!.light;
+    const actual = fallbacks[preset];
+    assert.ok(actual !== undefined, `missing non-@supports fallback block for preset "${preset}"`);
+    for (const name of REQUIRED_COLOR_TOKENS) {
+      assert.equal(
+        actual[name]?.toLowerCase(),
+        expected[name]?.toLowerCase(),
+        `${preset}: fallback --color-${name} (${actual[name]}) drifted from light-dark() light value (${expected[name]})`,
+      );
+    }
+  }
+});
+
+test('component stylesheets do not bypass semantic tokens with raw hex colors outside print', () => {
+  const stylesDir = new URL('../src/styles/', import.meta.url);
+  const HEX = /#[0-9a-fA-F]{3,8}\b/;
+  for (const name of ['global.css', 'code.css', 'diagram.css', 'graph.css', 'math.css']) {
+    const source = readFileSync(new URL(name, stylesDir), 'utf8');
+    for (const rule of rules(source)) {
+      if (rule.conditions.some((condition) => /^@media\s+print\b/i.test(condition.trim()))) continue;
+      assert.doesNotMatch(
+        rule.body,
+        HEX,
+        `${name}: "${rule.selector}" uses a raw hex color instead of a semantic --color-* token`,
+      );
+    }
   }
 });
 
@@ -358,20 +469,22 @@ test('every named font face is one the reader already has', () => {
     '-apple-system',
     // Bundled with Windows, macOS, iOS, or Android.
     'Segoe UI', 'Roboto', 'Helvetica Neue', 'Cascadia Code', 'SFMono-Regular', 'Menlo', 'Consolas',
-    'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', 'Noto Sans Mono CJK SC',
-    'Source Han Sans SC',
+    'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', 'Georgia',
+    'Songti SC', 'STSong', 'Source Han Serif SC', 'Noto Serif CJK SC',
+    'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', 'Noto Sans CJK SC',
+    'Noto Sans Mono CJK SC', 'Source Han Sans SC',
   ]);
 
   const selfHosted = new Set(
     [...TOKENS.matchAll(/@font-face[^}]*font-family:\s*'?([^;'"]+)'?/g)].map(([, name]) => name!.trim()),
   );
 
-  for (const stack of ['--font-sans', '--font-mono']) {
+  for (const stack of ['--font-sans', '--font-serif', '--font-mono', '--font-emphasis']) {
     const declared = new RegExp(`${stack}:([^;]*)`).exec(TOKENS);
     assert.ok(declared, `${stack} must be declared`);
     for (const face of declared[1]!.split(',')) {
       const name = face.trim().replace(/^'|'$/g, '');
-      if (name === '') continue;
+      if (name === '' || name.startsWith('var(')) continue;
       assert.ok(
         SYSTEM_FACES.has(name) || selfHosted.has(name),
         `${stack} names "${name}", which is neither a system face nor self-hosted with an @font-face`,
@@ -380,7 +493,7 @@ test('every named font face is one the reader already has', () => {
   }
 });
 
-test('the pre-paint script and the toggle module agree on the storage keys', () => {
+test('the pre-paint script and the toggle module agree on storage keys and preset allowlist', () => {
   // `theme-init.js` cannot import from `preferences.ts` — it must stay a
   // classic, import-free script to load before first paint — so the two files
   // duplicate the key strings. Nothing but this test stops a rename in one from
@@ -400,12 +513,21 @@ test('the pre-paint script and the toggle module agree on the storage keys', () 
     new Set([...source.matchAll(/'([a-z][a-z-]*:[a-z][a-z-]*)'/g)].map(([, key]) => key!));
 
   const stored = keys(toggles);
-  assert.equal(stored.size, 2, 'preferences.ts no longer declares the two storage keys this pairs');
+  assert.equal(stored.size, 3, 'preferences.ts no longer declares the three storage keys this pairs');
 
   assert.deepEqual(
     [...keys(init)].sort(),
     [...stored].sort(),
     'theme-init.js and preferences.ts read and write different storage keys',
+  );
+
+  const presetsMatch = /var presets = \[([^\]]+)\]/.exec(init);
+  assert.ok(presetsMatch !== null, 'theme-init.js does not declare its preset allowlist');
+  const initPresets = [...presetsMatch[1]!.matchAll(/'([a-z-]+)'/g)].map(([, preset]) => preset!);
+  assert.deepEqual(
+    initPresets,
+    [...THEME_PRESETS],
+    'theme-init.js preset allowlist drifted from src/lib/themes.ts',
   );
 
   // The identity half, which the pairing above cannot see: two files can agree

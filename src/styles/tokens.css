@@ -1,18 +1,24 @@
 /*
- * Design tokens.
+ * Design tokens and curated built-in theme presets.
  *
- * Both palettes are declared once with `light-dark()`, so a token carries its
- * light and dark value together and `prefers-color-scheme` is honoured natively
- * with no media query and no script. An explicit user choice overrides it by
- * setting `color-scheme` on the root element — one property, not a second
- * palette. The plain block below is the fallback for a browser without
- * `light-dark()`: it resolves to the light palette, which is readable rather
- * than unstyled.
+ * Theme identity (`data-theme`) and color-scheme polarity (`data-scheme`) are
+ * orthogonal axes on `<html>`:
+ *   - `data-theme`: one of the seven built-in presets (`garden`, `songban`,
+ *     `cyanotype`, `zettel`, `marginalia`, `instrument`, `interchange`),
+ *     rendered at build time from `publish.config.yaml` and overridable by the
+ *     reader before first paint.
+ *   - `data-scheme`: absent while following `prefers-color-scheme`; set to
+ *     `light` or `dark` only on explicit reader override.
  *
- * Contrast, measured against WCAG 2.2 (AA text needs 4.5:1, AA large text and
- * non-text UI need 3:1). `tests/design-tokens.test.ts` recomputes every row
- * below from the declarations that follow, so a documented number cannot drift
- * from the palette it describes. Every text-bearing background is covered.
+ * Every preset declares its full light/dark palette once with `light-dark()`,
+ * so switching presets or polarity costs zero network requests and zero inline
+ * styles (`style-src 'self'`). The plain `:root` blocks supply light fallbacks
+ * for engines without `light-dark()`.
+ *
+ * Contrast, measured against WCAG 2.2 (AA text needs 4.5:1, non-text UI needs
+ * 3.0:1). `tests/design-tokens.test.ts` parses every preset block below and
+ * verifies all 18 text pairs and 6 non-text pairs in both light and dark modes
+ * across all 7 presets (14 palettes), plus the default `garden` table below.
  *
  *   token pair                     light    dark
  *   text on bg                     15.87    16.23
@@ -40,18 +46,36 @@
  *   line-strong on surface          4.16     3.59
  *   line-strong on surface-alt      3.65     3.32
  *
- * The two `syntax-*` pairs are measured on all three backgrounds even though
- * code only ever sits on `surface-alt`: a token that meets AA on the tightest
- * of the three cannot fail if a later ticket moves the code block.
- *
- * `--color-line` is deliberately absent: at 1.33:1 light / 1.48:1 dark it is a
- * decorative divider only, used where the layout already conveys the boundary.
- * Anything that carries information — a focus ring, a table gridline — uses
- * `--color-line-strong`.
+ * `--color-line` is a decorative divider only, used where the layout already
+ * conveys the boundary. Anything carrying information — focus rings, table
+ * gridlines — uses `--color-line-strong`.
  */
 
+/*
+ * Zero-webfont CJK Kai emphasis alias.
+ *
+ * Uses `src: local(...)` exclusively (zero `url(...)`, zero network requests,
+ * strict `font-src 'self'`). Scoping to CJK codepoints lets Latin `<em>` stay
+ * true italic while Han emphasis renders in upright system Kaiti instead of
+ * synthetically slanted glyphs. When a system lacks Kaiti or blocks `local()`,
+ * browsers silently fall through to the rest of the font stack.
+ */
+@font-face {
+  font-family: 'Local Kai';
+  src:
+    local('Kaiti SC'),
+    local('STKaiti'),
+    local('KaiTi'),
+    local('AR PL UKai CN'),
+    local('FZKai-Z03');
+  font-style: italic;
+  font-weight: 400 700;
+  size-adjust: 108%;
+  unicode-range: U+2E80-2FDF, U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF;
+}
+
 :root {
-  /* Fallback palette: light, for browsers without `light-dark()`. */
+  /* Fallback palette (`garden`, light) for browsers without `light-dark()`. */
   --color-bg: #fbfaf7;
   --color-surface: #ffffff;
   --color-surface-alt: #f2f0ea;
@@ -66,67 +90,21 @@
   --color-wash: rgb(31 111 60 / 0.07);
   --color-syntax-keyword: #6b3fa0;
   --color-syntax-literal: #8f3f10;
-}
 
-@supports (color: light-dark(#000, #fff)) {
-  :root {
-    color-scheme: light dark;
-
-    --color-bg: light-dark(#fbfaf7, #0d1013);
-    --color-surface: light-dark(#ffffff, #161b21);
-    --color-surface-alt: light-dark(#f2f0ea, #1c222a);
-    --color-text: light-dark(#1b1f24, #e9edf2);
-    --color-muted: light-dark(#535d69, #a4b0be);
-    --color-line: light-dark(#d8dbe0, #2b323c);
-    --color-line-strong: light-dark(#767d87, #69737f);
-    --color-accent: light-dark(#1f6f3c, #8ad884);
-    --color-link: light-dark(#125e8a, #86c8e6);
-    --color-focus: light-dark(#1f6f3c, #8ad884);
-    --color-shadow: light-dark(rgb(27 31 36 / 0.14), rgb(0 0 0 / 0.55));
-    --color-wash: light-dark(rgb(31 111 60 / 0.07), rgb(138 216 132 / 0.06));
-
-    /*
-     * Syntax highlighting reuses the palette wherever it can — comments are
-     * `muted`, strings are `accent`, punctuation is `text` — and adds exactly
-     * two hues, because four distinguishable colours is what a Prism token
-     * stream actually needs and the existing three cannot separate a keyword
-     * from a string. Every highlighted token is also distinguished by weight or
-     * style, never by colour alone (WCAG 1.4.1).
-     */
-    --color-syntax-keyword: light-dark(#6b3fa0, #cfa8f0);
-    --color-syntax-literal: light-dark(#8f3f10, #efb08c);
-  }
-
-  /*
-   * The explicit user choice. `theme-init.js` sets the attribute before paint.
-   *
-   * Both rules live inside `@supports` deliberately. Outside it there is no
-   * dark palette to switch to, so `color-scheme: dark` alone would darken the
-   * scrollbars and form widgets while every `--color-*` stayed light — a dark
-   * frame around a light page, which is worse than no toggle. In a browser
-   * without `light-dark()` the toggle is inert and the page stays consistently
-   * light.
-   */
-  :root[data-theme='light'] {
-    color-scheme: light;
-  }
-
-  :root[data-theme='dark'] {
-    color-scheme: dark;
-  }
-}
-
-:root {
-  /* Type. Every face here is one the reader's own system provides: no webfont
-     ships, so there is no font request, no FOUT, and no `font-src` beyond
-     `'self'` to justify. A CJK face follows the Latin faces in every stack so
-     mixed zh/en text renders in one visual family instead of a browser default.
-     `Inter` was named here until TK-12 with no `@font-face` and no font file
-     anywhere in the repository — it resolved to nothing on almost every
-     machine. Naming a face means shipping it. */
+  /* Type. Every face is a system face or `local()`-only alias: zero webfonts,
+     zero requests, no FOUT, strict `font-src 'self'`. A CJK face follows the
+     Latin faces in every stack so mixed zh/en prose and code comments stay in
+     one visual family instead of falling back to SimSun on Windows. */
   --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue',
-    'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', 'Source Han Sans SC', sans-serif;
-  --font-mono: ui-monospace, 'Cascadia Code', SFMono-Regular, Menlo, Consolas, 'Noto Sans Mono CJK SC', monospace;
+    'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', 'Noto Sans CJK SC',
+    'Source Han Sans SC', sans-serif;
+  --font-serif: ui-serif, 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Georgia,
+    'Songti SC', 'STSong', 'Source Han Serif SC', 'Noto Serif CJK SC', 'Microsoft YaHei', serif;
+  --font-mono: ui-monospace, 'Cascadia Code', SFMono-Regular, Menlo, Consolas,
+    'Noto Sans Mono CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', monospace;
+  --font-prose: var(--font-sans);
+  --font-emphasis: 'Local Kai', var(--font-prose);
+  --font-chrome: var(--font-sans);
 
   --text-xs: 0.8125rem;
   --text-sm: 0.9375rem;
@@ -159,13 +137,337 @@
   --motion-fast: 120ms;
   --ease: cubic-bezier(0.2, 0, 0, 1);
 
+  /* Semantic surface ornament tokens consumed by global.css so every preset
+     remains a pure token block without overriding component cascade rules. */
+  --header-border: 1px solid var(--color-line);
+  --section-border: 1px solid var(--color-line);
+  --card-accent-width: 1px;
+  --card-accent-color: var(--color-line);
+  --blockquote-border: 3px solid var(--color-accent);
+
   /* Width. `--measure` keeps prose near 65-80 characters. */
   --measure: 68ch;
   --width-page: 68rem;
-  /* The collection rail. Wide enough for a two-line note title at
-     `--text-sm` without hyphenation, narrow enough that the article keeps its
-     full measure on a 1024 px viewport — which is the width the two-column
-     layout switches on. */
   --width-rail: 15rem;
   --gutter: clamp(1rem, 4vw, 2rem);
+}
+
+/*
+ * Non-color tokens and light fallback palettes for every preset, outside
+ * `@supports (color: light-dark(...))` so browsers without `light-dark()` still
+ * render the publisher's chosen preset (colors, typography, measure, radii).
+ */
+:root[data-theme='songban'] {
+  --color-bg: #f6f1e7;
+  --color-surface: #fcf9f2;
+  --color-surface-alt: #ede5d6;
+  --color-text: #1f1b16;
+  --color-muted: #5b5145;
+  --color-line: #d7ccba;
+  --color-line-strong: #786b59;
+  --color-accent: #a62c1e;
+  --color-link: #1f4f73;
+  --color-focus: #a62c1e;
+  --color-shadow: rgb(31 27 22 / 0.12);
+  --color-wash: rgb(166 44 30 / 0.07);
+  --color-syntax-keyword: #6a307a;
+  --color-syntax-literal: #8a4610;
+  --font-prose: var(--font-serif);
+  --leading-body: 1.82;
+  --measure: 66ch;
+  --radius-sm: 2px;
+  --radius-md: 4px;
+  --radius-lg: 6px;
+  --motion-fast: 140ms;
+  --header-border: 3px double var(--color-line-strong);
+}
+
+:root[data-theme='cyanotype'] {
+  --color-bg: #eef2f5;
+  --color-surface: #f9fbfc;
+  --color-surface-alt: #e2e9ef;
+  --color-text: #111b26;
+  --color-muted: #465668;
+  --color-line: #c5d1dc;
+  --color-line-strong: #5d7084;
+  --color-accent: #0c528c;
+  --color-link: #0c528c;
+  --color-focus: #b0470b;
+  --color-shadow: rgb(17 27 38 / 0.12);
+  --color-wash: rgb(12 82 140 / 0.08);
+  --color-syntax-keyword: #583899;
+  --color-syntax-literal: #8a400a;
+  --font-chrome: var(--font-mono);
+  --leading-body: 1.68;
+  --measure: 70ch;
+  --radius-sm: 0px;
+  --radius-md: 2px;
+  --radius-lg: 4px;
+  --motion-fast: 90ms;
+}
+
+:root[data-theme='zettel'] {
+  --color-bg: #ecece8;
+  --color-surface: #ffffff;
+  --color-surface-alt: #e3e3dd;
+  --color-text: #141413;
+  --color-muted: #50504a;
+  --color-line: #d1d1c8;
+  --color-line-strong: #6a6a60;
+  --color-accent: #9e4700;
+  --color-link: #145c52;
+  --color-focus: #9e4700;
+  --color-shadow: rgb(20 20 19 / 0.14);
+  --color-wash: rgb(158 71 0 / 0.08);
+  --color-syntax-keyword: #6d2c7a;
+  --color-syntax-literal: #145c52;
+  --leading-body: 1.72;
+  --measure: 66ch;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 14px;
+  --elevation-1: 0 2px 5px var(--color-shadow);
+  --motion-fast: 150ms;
+  --card-accent-width: 3px;
+  --card-accent-color: var(--color-accent);
+}
+
+:root[data-theme='marginalia'] {
+  --color-bg: #f6f1e7;
+  --color-surface: #fbf8f1;
+  --color-surface-alt: #ede5d5;
+  --color-text: #231f1a;
+  --color-muted: #5c5347;
+  --color-line: #d6ccb9;
+  --color-line-strong: #7e7361;
+  --color-accent: #9b2c1f;
+  --color-link: #22477a;
+  --color-focus: #9b2c1f;
+  --color-shadow: rgb(35 31 26 / 0.1);
+  --color-wash: rgb(155 44 31 / 0.06);
+  --color-syntax-keyword: #5e3a7a;
+  --color-syntax-literal: #7a4a0e;
+  --font-prose: var(--font-serif);
+  --leading-body: 1.78;
+  --measure: 65ch;
+  --radius-sm: 2px;
+  --radius-md: 3px;
+  --radius-lg: 4px;
+  --elevation-1: none;
+  --motion-fast: 0ms;
+  --blockquote-border: 4px double var(--color-accent);
+}
+
+:root[data-theme='instrument'] {
+  --color-bg: #eef0ec;
+  --color-surface: #f8f9f6;
+  --color-surface-alt: #e1e5df;
+  --color-text: #0d1114;
+  --color-muted: #46515b;
+  --color-line: #c7cec5;
+  --color-line-strong: #6a747d;
+  --color-accent: #8a4b00;
+  --color-link: #005e70;
+  --color-focus: #8a4b00;
+  --color-shadow: rgb(13 17 20 / 0.12);
+  --color-wash: rgb(138 75 0 / 0.08);
+  --color-syntax-keyword: #5b2bb0;
+  --color-syntax-literal: #a3341a;
+  --font-chrome: var(--font-mono);
+  --leading-body: 1.66;
+  --measure: 74ch;
+  --radius-sm: 0px;
+  --radius-md: 2px;
+  --radius-lg: 2px;
+  --elevation-1: none;
+  --motion-fast: 90ms;
+}
+
+:root[data-theme='interchange'] {
+  --color-bg: #f4f3ee;
+  --color-surface: #ffffff;
+  --color-surface-alt: #e8e6de;
+  --color-text: #0e0e10;
+  --color-muted: #4f4f58;
+  --color-line: #d0cec4;
+  --color-line-strong: #727178;
+  --color-accent: #1747c9;
+  --color-link: #1747c9;
+  --color-focus: #b8321a;
+  --color-shadow: rgb(14 14 16 / 0.12);
+  --color-wash: rgb(23 71 201 / 0.08);
+  --color-syntax-keyword: #643296;
+  --color-syntax-literal: #0d6e42;
+  --leading-body: 1.65;
+  --measure: 72ch;
+  --radius-sm: 2px;
+  --radius-md: 4px;
+  --radius-lg: 4px;
+  --elevation-1: none;
+  --motion-fast: 150ms;
+  --header-border: 3px solid var(--color-text);
+  --section-border: 3px solid var(--color-text);
+}
+
+@supports (color: light-dark(#000, #fff)) {
+  :root {
+    color-scheme: light dark;
+  }
+
+  /*
+   * Explicit color-scheme override (`data-scheme`), orthogonal to `data-theme`.
+   * Lives inside `@supports` so browsers without `light-dark()` never get dark
+   * scrollbars around a light fallback palette.
+   */
+  :root[data-scheme='light'] {
+    color-scheme: light;
+  }
+
+  :root[data-scheme='dark'] {
+    color-scheme: dark;
+  }
+
+  /* 1. garden (default): warm paper + forest green */
+  :root,
+  :root[data-theme='garden'] {
+    --color-bg: light-dark(#fbfaf7, #0d1013);
+    --color-surface: light-dark(#ffffff, #161b21);
+    --color-surface-alt: light-dark(#f2f0ea, #1c222a);
+    --color-text: light-dark(#1b1f24, #e9edf2);
+    --color-muted: light-dark(#535d69, #a4b0be);
+    --color-line: light-dark(#d8dbe0, #2b323c);
+    --color-line-strong: light-dark(#767d87, #69737f);
+    --color-accent: light-dark(#1f6f3c, #8ad884);
+    --color-link: light-dark(#125e8a, #86c8e6);
+    --color-focus: light-dark(#1f6f3c, #8ad884);
+    --color-shadow: light-dark(rgb(27 31 36 / 0.14), rgb(0 0 0 / 0.55));
+    --color-wash: light-dark(rgb(31 111 60 / 0.07), rgb(138 216 132 / 0.06));
+    --color-syntax-keyword: light-dark(#6b3fa0, #cfa8f0);
+    --color-syntax-literal: light-dark(#8f3f10, #efb08c);
+  }
+
+  /* 2. songban: xuan ivory / pine-soot lacquer, serif/Songti prose, vermilion seal */
+  :root[data-theme='songban'] {
+    --color-bg: light-dark(#f6f1e7, #151310);
+    --color-surface: light-dark(#fcf9f2, #1d1a16);
+    --color-surface-alt: light-dark(#ede5d6, #26221c);
+    --color-text: light-dark(#1f1b16, #ece4d5);
+    --color-muted: light-dark(#5b5145, #afa493);
+    --color-line: light-dark(#d7ccba, #352f27);
+    --color-line-strong: light-dark(#786b59, #8b7f6e);
+    --color-accent: light-dark(#a62c1e, #eb8372);
+    --color-link: light-dark(#1f4f73, #8ec2de);
+    --color-focus: light-dark(#a62c1e, #eb8372);
+    --color-shadow: light-dark(rgb(31 27 22 / 0.12), rgb(0 0 0 / 0.55));
+    --color-wash: light-dark(rgb(166 44 30 / 0.07), rgb(235 131 114 / 0.08));
+    --color-syntax-keyword: light-dark(#6a307a, #d5a8eb);
+    --color-syntax-literal: light-dark(#8a4610, #e6b47a);
+  }
+
+  /* 3. cyanotype: drafting vellum / Prussian blueprint, sharp corners, cobalt + amber */
+  :root[data-theme='cyanotype'] {
+    --color-bg: light-dark(#eef2f5, #0c1622);
+    --color-surface: light-dark(#f9fbfc, #122030);
+    --color-surface-alt: light-dark(#e2e9ef, #192b3f);
+    --color-text: light-dark(#111b26, #e6f0f8);
+    --color-muted: light-dark(#465668, #9bb3c9);
+    --color-line: light-dark(#c5d1dc, #253c54);
+    --color-line-strong: light-dark(#5d7084, #7898b6);
+    --color-accent: light-dark(#0c528c, #6cc5f0);
+    --color-link: light-dark(#0c528c, #8ad2f5);
+    --color-focus: light-dark(#b0470b, #f29f61);
+    --color-shadow: light-dark(rgb(17 27 38 / 0.12), rgb(0 0 0 / 0.55));
+    --color-wash: light-dark(rgb(12 82 140 / 0.08), rgb(108 197 240 / 0.08));
+    --color-syntax-keyword: light-dark(#583899, #cbb2ff);
+    --color-syntax-literal: light-dark(#8a400a, #f2b179);
+  }
+
+  /* 4. zettel: archival stone desk / obsidian studio, tactile slip cards, ochre + teal */
+  :root[data-theme='zettel'] {
+    --color-bg: light-dark(#ecece8, #111211);
+    --color-surface: light-dark(#ffffff, #1a1b19);
+    --color-surface-alt: light-dark(#e3e3dd, #232522);
+    --color-text: light-dark(#141413, #ededeb);
+    --color-muted: light-dark(#50504a, #a3a59e);
+    --color-line: light-dark(#d1d1c8, #31332f);
+    --color-line-strong: light-dark(#6a6a60, #82857c);
+    --color-accent: light-dark(#9e4700, #f0a642);
+    --color-link: light-dark(#145c52, #6ad4c2);
+    --color-focus: light-dark(#9e4700, #f0a642);
+    --color-shadow: light-dark(rgb(20 20 19 / 0.14), rgb(0 0 0 / 0.55));
+    --color-wash: light-dark(rgb(158 71 0 / 0.08), rgb(240 166 66 / 0.08));
+    --color-syntax-keyword: light-dark(#6d2c7a, #d8a6f0);
+    --color-syntax-literal: light-dark(#145c52, #6ad4c2);
+  }
+
+  /* 5. marginalia: vellum / lamplight scholar's book, cinnabar + iron-gall, zero motion */
+  :root[data-theme='marginalia'] {
+    --color-bg: light-dark(#f6f1e7, #17140f);
+    --color-surface: light-dark(#fbf8f1, #1f1b15);
+    --color-surface-alt: light-dark(#ede5d5, #28221a);
+    --color-text: light-dark(#231f1a, #ece3d2);
+    --color-muted: light-dark(#5c5347, #b3a68e);
+    --color-line: light-dark(#d6ccb9, #3a3228);
+    --color-line-strong: light-dark(#7e7361, #8a7e69);
+    --color-accent: light-dark(#9b2c1f, #f09a7f);
+    --color-link: light-dark(#22477a, #a3c3ea);
+    --color-focus: light-dark(#9b2c1f, #f09a7f);
+    --color-shadow: light-dark(rgb(35 31 26 / 0.1), rgb(0 0 0 / 0.5));
+    --color-wash: light-dark(rgb(155 44 31 / 0.06), rgb(240 154 127 / 0.08));
+    --color-syntax-keyword: light-dark(#5e3a7a, #d7b0e6);
+    --color-syntax-literal: light-dark(#7a4a0e, #e7bf7a);
+  }
+
+  /* 6. instrument: daylight / night-ops research console, hairline technical grid, amber + cyan */
+  :root[data-theme='instrument'] {
+    --color-bg: light-dark(#eef0ec, #0a0d10);
+    --color-surface: light-dark(#f8f9f6, #10151a);
+    --color-surface-alt: light-dark(#e1e5df, #161d24);
+    --color-text: light-dark(#0d1114, #dde5ec);
+    --color-muted: light-dark(#46515b, #8d9ba8);
+    --color-line: light-dark(#c7cec5, #26313c);
+    --color-line-strong: light-dark(#6a747d, #6b7b8a);
+    --color-accent: light-dark(#8a4b00, #ffb547);
+    --color-link: light-dark(#005e70, #5fd4e6);
+    --color-focus: light-dark(#8a4b00, #ffb547);
+    --color-shadow: light-dark(rgb(13 17 20 / 0.12), rgb(0 0 0 / 0.6));
+    --color-wash: light-dark(rgb(138 75 0 / 0.08), rgb(255 181 71 / 0.09));
+    --color-syntax-keyword: light-dark(#5b2bb0, #c4a3ff);
+    --color-syntax-literal: light-dark(#a3341a, #ff8f70);
+  }
+
+  /* 7. interchange: Swiss bilingual transit signage, stark surfaces, cobalt + vermilion */
+  :root[data-theme='interchange'] {
+    --color-bg: light-dark(#f4f3ee, #0f1012);
+    --color-surface: light-dark(#ffffff, #18191c);
+    --color-surface-alt: light-dark(#e8e6de, #222328);
+    --color-text: light-dark(#0e0e10, #f3f2ec);
+    --color-muted: light-dark(#4f4f58, #a9a8b0);
+    --color-line: light-dark(#d0cec4, #34363d);
+    --color-line-strong: light-dark(#727178, #7a7b84);
+    --color-accent: light-dark(#1747c9, #8eacff);
+    --color-link: light-dark(#1747c9, #8eacff);
+    --color-focus: light-dark(#b8321a, #ff8a6b);
+    --color-shadow: light-dark(rgb(14 14 16 / 0.12), rgb(0 0 0 / 0.55));
+    --color-wash: light-dark(rgb(23 71 201 / 0.08), rgb(142 172 255 / 0.1));
+    --color-syntax-keyword: light-dark(#643296, #cfa8ff);
+    --color-syntax-literal: light-dark(#0d6e42, #45c98a);
+  }
+}
+
+/* Suppress transitions for one paint frame while switching theme presets so
+   surfaces do not flicker at staggered rates. */
+html[data-theme-switching],
+html[data-theme-switching] *,
+html[data-theme-switching] *::before,
+html[data-theme-switching] *::after {
+  transition-duration: 0ms !important;
+  animation-duration: 0ms !important;
+}
+
+/* Separate rule so engines lacking `::details-content` do not invalidate the
+   universal suppression selector list above. */
+html[data-theme-switching] *::details-content {
+  transition-duration: 0ms !important;
+  animation-duration: 0ms !important;
 }

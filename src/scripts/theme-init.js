@@ -24,8 +24,12 @@
   // cannot import; `tests/design-tokens.test.ts` asserts the two agree. It names
   // what wrote the value rather than this project, so a stranger's visitor does
   // not carry the tool's name in their own browser storage.
+  var presets = ['garden', 'songban', 'cyanotype', 'zettel', 'marginalia', 'instrument', 'interchange'];
   var theme = stored('publish:theme');
-  if (theme === 'light' || theme === 'dark') root.dataset.theme = theme;
+  if (theme !== null && presets.indexOf(theme) !== -1) root.dataset.theme = theme;
+
+  var scheme = stored('publish:scheme');
+  if (scheme === 'light' || scheme === 'dark') root.dataset.scheme = scheme;
 
   if (stored('publish:reader') === 'on') root.dataset.reader = 'on';
 

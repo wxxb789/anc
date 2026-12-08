@@ -549,7 +549,7 @@ test('no allowed tag can carry a body-authored id to the page', async () => {
   // This walks every tag the allowlist admits so that distinction stays true:
   // if a future ticket grants `id` to another tag, this fails rather than
   // quietly handing body content a page-global name.
-  const HOOKS = ['search-toggle', 'search-dialog', 'main', 'link-preview', 'theme-toggle'];
+  const HOOKS = ['search-toggle', 'search-dialog', 'main', 'link-preview', 'scheme-toggle', 'theme-select'];
   const TAGS = [
     'p', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
     'strong', 'b', 'em', 'i', 'u', 'del', 's', 'ins', 'mark', 'sup', 'sub',
