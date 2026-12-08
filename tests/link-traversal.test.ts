@@ -1554,12 +1554,16 @@ test('the traversal imports no package absent from the manifest', async () => {
   // the module that actually pulls the parser in. pnpm's symlinked
   // `node_modules` makes this a real failure mode: a module importing a
   // transitive dependency resolves here and fails in a consumer's install.
-  const source = readFileSync(new URL('../scripts/resolve-links.ts', import.meta.url), 'utf8');
   const manifest = JSON.parse(
     readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
   ) as { dependencies: Record<string, string> };
 
-  const imports = [...source.matchAll(/from '([^']+)'/g)]
+  const sources = [
+    readFileSync(new URL('../scripts/resolve-links.ts', import.meta.url), 'utf8'),
+    readFileSync(new URL('../scripts/markdown-span-edits.ts', import.meta.url), 'utf8'),
+  ];
+  const imports = sources
+    .flatMap((source) => [...source.matchAll(/from '([^']+)'/g)])
     .map((match) => match[1]!)
     .filter((specifier) => !specifier.startsWith('.') && !specifier.startsWith('node:'));
 

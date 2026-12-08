@@ -514,6 +514,7 @@ test('the tarball carries what the build reads and none of this owner\'s content
     'scripts/dist-lock.ts',
     'scripts/npm-command.ts',
     'scripts/release-changelog.ts',
+    'scripts/smoke-tarball-browser.ts',
     'scripts/smoke-tarball.ts',
   ]) {
     assert.ok(

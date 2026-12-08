@@ -48,7 +48,7 @@ import {
   parseArguments,
   previewTitleBase,
   requireReference,
-} from '../scripts/check-deployed-site.ts';
+} from '../scripts/deployed-site-inspect.ts';
 import { PREVIEW_TITLE_LIMIT, previewTitle } from '../src/lib/preview-model.ts';
 import { TAG_PAGE_SIZE, TAG_WINDOW_SIZE } from '../src/lib/tag-browser-model.ts';
 import { buildAndServe, buildIn, buildSite, removeWorkspace, serveDist } from './support/browser-site.ts';
