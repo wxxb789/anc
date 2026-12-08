@@ -243,8 +243,10 @@ cardinality and are called out under Limitations.
 - `pnpm run smoke:tarball`: passes on Linux x64 (WSL Ubuntu 24.04, Node
   24.18.1, pnpm 11.18.0): the packed tarball installs into a foreign repository,
   publishes 2 notes, withholds 2, and emits 8 images through the release build.
-- CI `verify` run @@CI@@ green; Codex review 0 findings and 0 unresolved threads
-  before the squash merge (`@@MERGE@@`).
+- CI `verify` run
+  [48008559874](https://github.com/wxxb789/anc/actions/runs/48008559874) green
+  on `9c39180`; Codex review 0 findings and 0 unresolved threads before the
+  squash merge into `main`.
 
 ### Limitations
 
