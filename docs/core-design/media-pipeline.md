@@ -1,12 +1,14 @@
 # Media processing and delivery
 
-Status: accepted design for Goals 0009–0013, 2026-11-08.
-**Goals 0009, 0010, 0011 and 0012 are implemented and verified**; their completion
+Status: implemented design for Goals 0009–0014, updated 2026-12-08.
+**Goals 0009–0014 are implemented and verified**; their completion
 records ([0009](../goals/archive/0009-zero-config-static-images.md),
-[0010](../goals/archive/0010-readable-image-figures.md) and
-[0011](../goals/archive/0011-webp-first-image-delivery.md)) carry the evidence, and
-[0012](../goals/archive/0012-safe-svg-rasterization.md) and
-[0013](../goals/archive/0013-optional-managed-image-hosting.md) report their own. Every
+[0010](../goals/archive/0010-readable-image-figures.md),
+[0011](../goals/archive/0011-webp-first-image-delivery.md),
+[0012](../goals/archive/0012-safe-svg-rasterization.md),
+[0013](../goals/archive/0013-optional-managed-image-hosting.md), and
+[0014](../goals/archive/0014-stranger-clean-publication-surface.md)) report their
+own evidence. Every
 section below describes an implemented contract; 0013 shipped in `0.0.3` with its live
 R2/custom-domain round trip recorded as an unverified gap.
 
@@ -77,7 +79,7 @@ Order of outcomes:
 4. **0012 — shipped:** self-contained *static* SVG is accepted as **build-only
    input** and becomes lossless WebP; the original SVG is never served. The
    subset, refusals, budgets and font gate are in the 0012 section below.
-5. **0013:** later, an explicitly authorized external storage/publication flow
+5. **0013 — shipped:** an explicitly authorized external storage/publication flow
    may replace the delivery location. Local same-origin output remains default.
 
 These outcomes must not be implemented as parallel image pipelines. A single

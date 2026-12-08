@@ -47,7 +47,7 @@ const ABOUT_EN: FixedPageProse = {
     {
       kind: 'p',
       parts: [
-        'This is a reading site. Each page is a note written in Markdown and published as a static page, generated ahead of time rather than assembled when you ask for it.',
+        '{site} is a reading site. Each page is a note written in Markdown and published as a static page, generated ahead of time rather than assembled when you ask for it.',
       ],
     },
     { kind: 'h2', parts: ['How pages get here'] },
@@ -114,7 +114,7 @@ const PRIVACY_EN: FixedPageProse = {
     {
       kind: 'p',
       parts: [
-        'An image published from this site’s own files is served from this address like everything else. Images are the exception only where a note’s author linked one hosted elsewhere: that image renders from wherever it lives, so displaying it tells that host you loaded the page — the same as following a link there. Nothing on this site does that on its own; it happens only where the writing itself points outward.',
+        'An image published from this site’s own files is served from this address like everything else, unless the site opted into external image hosting, in which case that host serves it. Images are the exception only where a note’s author linked one hosted elsewhere: that image renders from wherever it lives, so displaying it tells that host you loaded the page — the same as following a link there. Nothing on this site does that on its own; it happens only where the writing itself points outward.',
       ],
     },
     {
@@ -158,7 +158,7 @@ const ABOUT_ZH_CN: FixedPageProse = {
     {
       kind: 'p',
       parts: [
-        '这是一个阅读站点。每个页面都是一篇用 Markdown 写成的笔记，提前生成为静态页面，而不是在你请求时才组装。',
+        '{site} 是一个阅读站点。每个页面都是一篇用 Markdown 写成的笔记，提前生成为静态页面，而不是在你请求时才组装。',
       ],
     },
     { kind: 'h2', parts: ['页面如何来到这里'] },
@@ -223,7 +223,7 @@ const PRIVACY_ZH_CN: FixedPageProse = {
     {
       kind: 'p',
       parts: [
-        '从这个站点自己的文件发布的图片，和其他内容一样由这个地址提供。唯一的例外是笔记作者链接了托管在别处的图片：那张图片从它所在的位置加载，因此显示它就等于告诉那个主机你访问了这个页面——和点击指向那里的链接一样。这个站点自身不会这样做；只有写作本身指向外部时才会发生。',
+        '从这个站点自己的文件发布的图片，和其他内容一样由这个地址提供；如果站点选择了外部图片托管，则由该主机提供。唯一的例外是笔记作者链接了托管在别处的图片：那张图片从它所在的位置加载，因此显示它就等于告诉那个主机你访问了这个页面——和点击指向那里的链接一样。这个站点自身不会这样做；只有写作本身指向外部时才会发生。',
       ],
     },
     {
@@ -267,9 +267,23 @@ export function fixedPageLocale(siteLanguage: string): 'en' | 'zh-CN' {
   return primary === 'zh' || primary === 'zho' ? 'zh-CN' : 'en';
 }
 
-/** The prose for one fixed route in the configured locale. */
-export function fixedPageProse(kind: 'about' | 'privacy', language: string): FixedPageProse {
+/**
+ * The prose for one fixed route in the configured locale.
+ *
+ * `siteName` is the publisher's own title; it replaces the `{site}` token in
+ * the about lead sentence so a configured site still names itself there. The
+ * default is a neutral phrase rather than this project's name.
+ */
+export function fixedPageProse(
+  kind: 'about' | 'privacy',
+  language: string,
+  siteName = 'This site',
+): FixedPageProse {
   const locale = fixedPageLocale(language);
-  if (kind === 'about') return locale === 'zh-CN' ? ABOUT_ZH_CN : ABOUT_EN;
-  return locale === 'zh-CN' ? PRIVACY_ZH_CN : PRIVACY_EN;
+  const page = kind === 'about'
+    ? locale === 'zh-CN' ? ABOUT_ZH_CN : ABOUT_EN
+    : locale === 'zh-CN' ? PRIVACY_ZH_CN : PRIVACY_EN;
+  const substitute = (parts: readonly ProsePart[]): ProsePart[] =>
+    parts.map((part) => (typeof part === 'string' ? part.replaceAll('{site}', siteName) : part));
+  return { ...page, blocks: page.blocks.map((block) => ({ ...block, parts: substitute(block.parts) })) };
 }

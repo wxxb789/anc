@@ -38,6 +38,26 @@ export interface StrippedContainer {
 }
 
 /**
+ * Whether a WebP bitstream is the lossless `VP8L` form.
+ *
+ * Used by the orientation re-encode: a lossless diagram must not be silently
+ * turned into a lossy one just because it carried an orientation tag.
+ */
+export function isLosslessWebp(bytes: Buffer): boolean {
+  if (bytes.length < 12 || bytes.toString('latin1', 0, 4) !== 'RIFF') return false;
+  if (bytes.toString('latin1', 8, 12) !== 'WEBP') return false;
+  let offset = 12;
+  while (offset + 8 <= bytes.length) {
+    const type = bytes.toString('latin1', offset, offset + 4);
+    const size = bytes.readUInt32LE(offset + 4);
+    if (type === 'VP8L') return true;
+    if (type === 'VP8 ') return false;
+    offset += 8 + size + (size & 1);
+  }
+  return false;
+}
+
+/**
  * Remove camera/location metadata from one already-authorized container.
  *
  * @returns the rewritten bytes, or `undefined` when the container cannot be
@@ -64,7 +84,12 @@ export function stripContainerMetadata(bytes: Buffer, format: ImageFormat): Stri
 
 /** Whether a JPEG APP2 segment is an ICC profile, the one APP2 kept. */
 function isIccProfile(payload: Buffer): boolean {
-  return payload.length >= 12 && payload.toString('latin1', 0, 11) === 'ICC_PROFILE';
+  return payload.length >= 14 && payload.toString('latin1', 0, 12) === 'ICC_PROFILE\0';
+}
+
+/** Whether an APP14 payload is the Adobe colour-transform marker. */
+function isAdobeMarker(payload: Buffer): boolean {
+  return payload.length >= 12 && payload.toString('latin1', 0, 5) === 'Adobe';
 }
 
 /** Whether a marker is an application segment or a comment. */
@@ -85,14 +110,17 @@ function stripJpeg(bytes: Buffer): StrippedContainer | undefined {
     if (markerOffset >= bytes.length) return undefined;
     const marker = bytes[markerOffset]!;
 
-    // Standalone markers: SOI, RSTn, TEM.
-    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+    // Standalone markers: TEM and RSTn. A second SOI mid-stream is not a
+    // container this walker understands.
+    if (marker === 0xd8) return undefined;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
       parts.push(bytes.subarray(offset, markerOffset + 1));
       offset = markerOffset + 1;
       continue;
     }
-    // EOI ends the scan; nothing after it is ours to rewrite.
+    // EOI must be the final marker; trailing bytes are not copied through.
     if (marker === 0xd9) {
+      if (markerOffset + 1 !== bytes.length) return undefined;
       parts.push(bytes.subarray(offset));
       return { bytes: Buffer.concat(parts), changed };
     }
@@ -102,15 +130,39 @@ function stripJpeg(bytes: Buffer): StrippedContainer | undefined {
     const segmentEnd = markerOffset + 1 + length;
     const segment = bytes.subarray(offset, segmentEnd);
 
-    // Start of scan: the entropy-coded data runs to EOI and is copied verbatim.
+    // Start of scan: copy the scan header, then walk entropy-coded data to the
+    // next real marker. A JPEG may carry additional APPn/COM segments between
+    // scans (progressive files) or after the last scan before EOI; treating the
+    // first SOS as "everything to EOI is entropy data" would let those through.
     if (marker === 0xda) {
-      parts.push(bytes.subarray(offset));
-      return { bytes: Buffer.concat(parts), changed };
+      parts.push(segment);
+      offset = segmentEnd;
+      const scanStart = offset;
+      while (offset < bytes.length) {
+        if (bytes[offset] !== 0xff) {
+          offset += 1;
+          continue;
+        }
+        let next = offset + 1;
+        while (next < bytes.length && bytes[next] === 0xff) next += 1;
+        if (next >= bytes.length) return undefined;
+        const following = bytes[next]!;
+        // `FF00` is a stuffed data byte; `FFD0`–`FFD7` are restart markers.
+        if (following === 0x00 || (following >= 0xd0 && following <= 0xd7)) {
+          offset = next + 1;
+          continue;
+        }
+        parts.push(bytes.subarray(scanStart, offset));
+        break;
+      }
+      if (offset >= bytes.length) return undefined;
+      continue;
     }
 
     if (isMetadataMarker(marker)) {
+      const payload = bytes.subarray(markerOffset + 3, segmentEnd);
       const keep =
-        marker === 0xe2 && isIccProfile(bytes.subarray(markerOffset + 3, segmentEnd));
+        (marker === 0xe2 && isIccProfile(payload)) || (marker === 0xee && isAdobeMarker(payload));
       if (!keep) changed = true;
       if (keep) parts.push(segment);
     } else {
@@ -134,6 +186,10 @@ const PNG_KEEP_ANCILLARY: Readonly<Record<string, true>> = {
   sBIT: true,
   pHYs: true,
   bKGD: true,
+  tRNS: true,
+  cICP: true,
+  mDCv: true,
+  cLLi: true,
   acTL: true,
   fcTL: true,
   fdAT: true,
@@ -181,23 +237,33 @@ function stripWebp(bytes: Buffer): StrippedContainer | undefined {
 
   const chunks: Buffer[] = [];
   let changed = false;
+  let hasImage = false;
   let offset = 12;
   while (offset + 8 <= bytes.length) {
     const type = bytes.toString('latin1', offset, offset + 4);
     const size = bytes.readUInt32LE(offset + 4);
     const end = offset + 8 + size + (size & 1);
     if (end > bytes.length) return undefined;
+    if (type === 'VP8 ' || type === 'VP8L' || type === 'ANMF') hasImage = true;
     let chunk = bytes.subarray(offset, end);
     if (type === 'EXIF' || type === 'XMP ') {
       changed = true;
-    } else if (type === 'VP8X' && chunk.length > 8) {
-      // Clear the EXIF (0x08) and XMP (0x04) flags alongside the chunks.
+    } else if (type === 'VP8X') {
+      if (size !== 10) return undefined;
+      // Clear the EXIF (0x08) and XMP (0x04) flags alongside the chunks. A
+      // VP8X whose only reason to exist was metadata advertises nothing once
+      // those bits are clear; drop it rather than emit a zero-flag extended
+      // header beside a plain VP8/VP8L bitstream.
       const copy = Buffer.from(chunk);
       copy[8] = copy[8]! & ~0x0c;
       if (copy[8] !== chunk[8]) {
-        chunk = copy;
         changed = true;
+        if (copy[8] === 0) {
+          offset = end;
+          continue;
+        }
       }
+      chunk = copy;
       chunks.push(chunk);
     } else {
       chunks.push(chunk);
@@ -207,6 +273,7 @@ function stripWebp(bytes: Buffer): StrippedContainer | undefined {
   // libwebp pads the file itself to an even length beyond the chunk padding;
   // those trailing zero bytes are not a chunk. Preserve them rather than
   // refusing a container the decoder accepts.
+  if (!hasImage) return undefined;
   const tail = bytes.subarray(offset);
   if (tail.some((byte) => byte !== 0)) return undefined;
 
@@ -247,9 +314,16 @@ function stripGif(bytes: Buffer): StrippedContainer | undefined {
   while (offset < bytes.length) {
     const introducer = bytes[offset]!;
     if (introducer === 0x3b) {
+      if (offset + 1 !== bytes.length) return undefined;
       parts.push(bytes.subarray(offset));
       offset = bytes.length;
       break;
+    }
+    if (introducer === 0x00) {
+      // Inter-block padding, accepted by `gifComplete` and legal in the wild.
+      parts.push(bytes.subarray(offset, offset + 1));
+      offset += 1;
+      continue;
     }
     if (introducer === 0x21) {
       if (offset + 2 > bytes.length) return undefined;
@@ -260,6 +334,7 @@ function stripGif(bytes: Buffer): StrippedContainer | undefined {
       const isXmp =
         label === 0xff &&
         bytes.length >= offset + 14 &&
+        bytes[offset + 2] === 0x0b &&
         bytes.toString('latin1', offset + 3, offset + 14) === 'XMP DataXMP';
       if (isComment || isXmp) changed = true;
       else parts.push(bytes.subarray(offset, end));
@@ -273,9 +348,11 @@ function stripGif(bytes: Buffer): StrippedContainer | undefined {
       // LZW minimum code size before the data sub-blocks.
       let end = offset + 11;
       if (imageFlags & 0x80) end += 3 * 2 ** ((imageFlags & 0x07) + 1);
-      end = blockEnd(end) ?? end;
-      // `blockEnd` returns after the first zero-length terminator; LZW data is
-      // one or more sub-blocks, all of which it consumed.
+      const dataEnd = blockEnd(end);
+      if (dataEnd === undefined) return undefined;
+      end = dataEnd;
+      // `blockEnd` returns after the zero-length terminator; LZW data is one or
+      // more sub-blocks, all of which it consumed.
       if (end > bytes.length) return undefined;
       parts.push(bytes.subarray(offset, end));
       offset = end;
@@ -343,6 +420,41 @@ function makeBox(type: string, payload: Buffer): Buffer {
   return Buffer.concat([header, payload]);
 }
 
+/**
+ * Whether an `ipma` property association names one of the removed items.
+ *
+ * Removing an item from `iinf`/`iloc` while leaving its `ipma` entry produces a
+ * dangling item ID. The walker refuses that container instead of emitting one.
+ */
+function ipmaReferencesRemoved(
+  bytes: Buffer,
+  children: readonly IsoBox[],
+  removed: ReadonlySet<number>,
+): boolean | undefined {
+  for (const box of children) {
+    if (box.type !== 'ipma') continue;
+    const { payload, end } = box;
+    if (payload + 8 > end) return undefined;
+    const version = bytes[payload]!;
+    if (version > 1) return undefined;
+    const idWidth = version >= 1 ? 4 : 2;
+    const associationWidth = version >= 1 ? 2 : 1;
+    const count = u32be(bytes, payload + 4);
+    let cursor = payload + 8;
+    for (let index = 0; index < count; index += 1) {
+      if (cursor + idWidth + 1 > end) return undefined;
+      const itemId = idWidth === 4 ? u32be(bytes, cursor) : u16be(bytes, cursor);
+      cursor += idWidth;
+      const associations = bytes[cursor]!;
+      cursor += 1 + associations * associationWidth;
+      if (cursor > end) return undefined;
+      if (removed.has(itemId)) return true;
+    }
+    if (cursor !== end) return undefined;
+  }
+  return false;
+}
+
 /** One parsed `infe` item declaration. */
 interface InfeEntry {
   readonly itemId: number;
@@ -355,31 +467,20 @@ interface IlocEntry {
   readonly itemId: number;
   readonly raw: Buffer;
   readonly method: number;
+  readonly dataReference: number;
   readonly base: number;
   readonly extents: readonly { offset: number; length: number }[];
 }
 
 function parseInfe(bytes: Buffer, box: IsoBox): InfeEntry | undefined {
   const { payload, end } = box;
-  if (payload + 8 > end) return undefined;
   const version = bytes[payload]!;
-  const itemId = version >= 3 ? u32be(bytes, payload + 4) : u16be(bytes, payload + 4);
-  let cursor = payload + 6;
-  if (version >= 2) {
-    if (cursor + 6 > end) return undefined;
-    cursor += 2; // item_protection_index
-    if (cursor + 4 > end) return undefined;
-    const itemType = bytes.toString('latin1', cursor, cursor + 4);
-    cursor += 4;
-    const zero = bytes.subarray(cursor, end).indexOf(0);
-    const name = bytes.toString('latin1', cursor, zero === -1 ? end : cursor + zero);
-    return {
-      itemId,
-      raw: bytes.subarray(box.start, box.end),
-      metadata: /exif|xmp|rdf/i.test(itemType) || /xmp|rdf/i.test(name),
-    };
-  }
-  // Version 0/1: item_name then content_type, both NUL-terminated.
+  if (version > 3) return undefined;
+  const idWidth = version >= 3 ? 4 : 2;
+  if (payload + 4 + idWidth + 2 > end) return undefined;
+  const itemId = idWidth === 4 ? u32be(bytes, payload + 4) : u16be(bytes, payload + 4);
+  // `item_protection_index` follows the item ID in every version.
+  let cursor = payload + 4 + idWidth + 2;
   const readCString = (): string | undefined => {
     const zero = bytes.subarray(cursor, end).indexOf(0);
     if (zero === -1) return undefined;
@@ -387,13 +488,38 @@ function parseInfe(bytes: Buffer, box: IsoBox): InfeEntry | undefined {
     cursor += zero + 1;
     return value;
   };
+
+  if (version >= 2) {
+    if (cursor + 4 > end) return undefined;
+    const itemType = bytes.toString('latin1', cursor, cursor + 4);
+    cursor += 4;
+    const name = readCString();
+    if (name === undefined) return undefined;
+    // For a `mime` item the MIME type is the item name; some writers leave the
+    // name empty and carry the content type as a following C-string. Read the
+    // rest of the box as a final C-string candidate and match every field.
+    const contentType = cursor < end ? readCString() : '';
+    const trailing = bytes.toString('latin1', Math.min(cursor, end), end);
+    return {
+      itemId,
+      raw: bytes.subarray(box.start, box.end),
+      metadata:
+        /exif|xmp|rdf/i.test(itemType) ||
+        /xmp|rdf/i.test(name) ||
+        /xmp|rdf/i.test(contentType ?? '') ||
+        /xmp|rdf/i.test(trailing),
+    };
+  }
+
+  // Version 0/1: item_name then content_type, both NUL-terminated.
   const name = readCString();
   const contentType = readCString();
   if (name === undefined || contentType === undefined) return undefined;
   return {
     itemId,
     raw: bytes.subarray(box.start, box.end),
-    metadata: /xmp|rdf/i.test(name) || /xmp|rdf/i.test(contentType),
+    metadata:
+      /exif|xmp|rdf/i.test(name) || /exif|xmp|rdf/i.test(contentType),
   };
 }
 
@@ -402,10 +528,12 @@ function readIloc(bytes: Buffer, box: IsoBox): IlocEntry[] | undefined {
   const { payload, end } = box;
   if (payload + 6 > end) return undefined;
   const version = bytes[payload]!;
+  if (version > 2) return undefined;
   const offsetSize = bytes[payload + 4]! >>> 4;
   const lengthSize = bytes[payload + 4]! & 0x0f;
   const baseSize = bytes[payload + 5]! >>> 4;
   const indexSize = version === 0 ? 0 : bytes[payload + 5]! & 0x0f;
+  if ([offsetSize, lengthSize, baseSize, indexSize].some((size) => size > 8)) return undefined;
   const idWidth = version < 2 ? 2 : 4;
   const countWidth = version < 2 ? 2 : 4;
   let cursor = payload + 6;
@@ -424,9 +552,13 @@ function readIloc(bytes: Buffer, box: IsoBox): IlocEntry[] | undefined {
       const raw = u16be(bytes, cursor);
       method = raw & 0x0f;
       cursor += 2;
-    } else {
-      cursor += 2; // data_reference_index; non-zero is not a file offset
     }
+    // Every version carries data_reference_index, including v1/v2 where it
+    // follows the reserved/construction_method field. Consuming only one of the
+    // two misaligns every field that follows.
+    if (cursor + 2 > end) return undefined;
+    const dataReference = u16be(bytes, cursor);
+    cursor += 2;
     if (cursor + baseSize + 2 > end) return undefined;
     let base = 0;
     for (let byte = 0; byte < baseSize; byte += 1) base = base * 256 + bytes[cursor + byte]!;
@@ -448,9 +580,10 @@ function readIloc(bytes: Buffer, box: IsoBox): IlocEntry[] | undefined {
       let length = 0;
       for (let byte = 0; byte < lengthSize; byte += 1) length = length * 256 + bytes[cursor + byte]!;
       cursor += lengthSize;
+      if (!Number.isSafeInteger(base + extentOffset + length)) return undefined;
       extents.push({ offset: extentOffset, length });
     }
-    entries.push({ itemId, raw: bytes.subarray(start, cursor), method, base, extents });
+    entries.push({ itemId, raw: bytes.subarray(start, cursor), method, dataReference, base, extents });
   }
   if (cursor !== end) return undefined;
   return entries;
@@ -483,8 +616,32 @@ function readIref(bytes: Buffer, box: IsoBox, removed: ReadonlySet<number>): Buf
       position += width;
     }
     if (position !== cursor + size) return undefined;
-    if (removed.has(from) || to.some((id) => removed.has(id))) changed = true;
-    else kept.push(entry);
+    if (removed.has(from)) {
+      changed = true;
+      cursor += size;
+      continue;
+    }
+    const remaining = to.filter((id) => !removed.has(id));
+    if (remaining.length !== to.length) {
+      changed = true;
+      const rebuilt = Buffer.alloc(8 + width + 2 + remaining.length * width);
+      rebuilt.writeUInt32BE(rebuilt.length, 0);
+      bytes.copy(rebuilt, 4, cursor + 4, cursor + 8);
+      let at = 8;
+      if (width === 2) rebuilt.writeUInt16BE(from, at);
+      else rebuilt.writeUInt32BE(from, at);
+      at += width;
+      rebuilt.writeUInt16BE(remaining.length, at);
+      at += 2;
+      for (const id of remaining) {
+        if (width === 2) rebuilt.writeUInt16BE(id, at);
+        else rebuilt.writeUInt32BE(id, at);
+        at += width;
+      }
+      kept.push(rebuilt);
+    } else {
+      kept.push(entry);
+    }
     cursor += size;
   }
   if (cursor !== end) return undefined;
@@ -497,6 +654,7 @@ function stripAvif(bytes: Buffer): StrippedContainer | undefined {
   const top = isoBoxes(bytes, 0, bytes.length);
   if (top === undefined) return undefined;
   const metas = top.filter((box) => box.type === 'meta');
+  const mdats = top.filter((box) => box.type === 'mdat');
   if (metas.length !== 1) return undefined;
   const meta = metas[0]!;
   if (meta.payload + 4 > meta.end || bytes[meta.payload] !== 0) return undefined;
@@ -532,6 +690,16 @@ function stripAvif(bytes: Buffer): StrippedContainer | undefined {
   }
   if (removed.size === 0) return { bytes, changed: false };
 
+  const metaChildren = isoBoxes(bytes, meta.payload + 4, meta.end);
+  if (metaChildren === undefined) return undefined;
+  const pitms = metaChildren.filter((box) => box.type === 'pitm');
+  if (pitms.length !== 1 || pitms[0]!.payload + 4 > pitms[0]!.end) return undefined;
+  const pitm = pitms[0]!;
+  const primary = bytes[pitm.payload]! === 0 ? u16be(bytes, pitm.payload + 4) : u32be(bytes, pitm.payload + 4);
+  if (removed.has(primary)) return undefined;
+  const ipma = ipmaReferencesRemoved(bytes, metaChildren, removed);
+  if (ipma === undefined || ipma) return undefined;
+
   const newIinfCount = Buffer.alloc(countWidth);
   if (countWidth === 2) newIinfCount.writeUInt16BE(keptInfes.length, 0);
   else newIinfCount.writeUInt32BE(keptInfes.length, 0);
@@ -547,12 +715,9 @@ function stripAvif(bytes: Buffer): StrippedContainer | undefined {
   if (idatChildren.length > 1) return undefined;
   const idatStart = idatChildren[0]?.payload;
   const output = Buffer.from(bytes);
-  let zeroed = true;
+  const keptRanges: { method: number; start: number; end: number }[] = [];
   for (const entry of entries) {
-    if (!removed.has(entry.itemId)) {
-      keptIloc.push(entry.raw);
-      continue;
-    }
+    if (removed.has(entry.itemId) || entry.dataReference !== 0) continue;
     for (const extent of entry.extents) {
       if (extent.length === 0) continue;
       const absolute =
@@ -561,11 +726,41 @@ function stripAvif(bytes: Buffer): StrippedContainer | undefined {
           : entry.method === 1 && idatStart !== undefined
             ? idatStart + extent.offset
             : undefined;
-      if (absolute === undefined || absolute + extent.length > output.length) {
+      if (absolute === undefined) return undefined;
+      keptRanges.push({ method: entry.method, start: absolute, end: absolute + extent.length });
+    }
+  }
+  let zeroed = true;
+  for (const entry of entries) {
+    if (!removed.has(entry.itemId)) {
+      keptIloc.push(entry.raw);
+      continue;
+    }
+    if (entry.dataReference !== 0) return undefined;
+    for (const extent of entry.extents) {
+      if (extent.length === 0) continue;
+      const absolute =
+        entry.method === 0
+          ? entry.base + extent.offset
+          : entry.method === 1 && idatStart !== undefined
+            ? idatStart + extent.offset
+            : undefined;
+      const inside =
+        absolute !== undefined &&
+        (entry.method === 0
+          ? mdats.some((box) => absolute >= box.payload && absolute + extent.length <= box.end)
+          : entry.method === 1 &&
+            idatChildren[0] !== undefined &&
+            absolute >= idatChildren[0].payload &&
+            absolute + extent.length <= idatChildren[0].end);
+      const overlapsKept = keptRanges.some(
+        (range) => range.method === entry.method && absolute! < range.end && range.start < absolute! + extent.length,
+      );
+      if (!inside || overlapsKept) {
         zeroed = false;
         break;
       }
-      output.fill(0, absolute, absolute + extent.length);
+      output.fill(0, absolute!, absolute! + extent.length);
     }
     if (!zeroed) break;
   }
@@ -619,7 +814,6 @@ function stripAvif(bytes: Buffer): StrippedContainer | undefined {
   const result: Buffer[] = [];
   for (const box of top) {
     if (box.start === meta.start) result.push(newMeta);
-    else if (box.type === 'ftyp') result.push(bytes.subarray(box.start, box.end));
     else result.push(bytes.subarray(box.start, box.end));
   }
   // Method-0 extents point into `mdat`, whose absolute offset is unchanged
@@ -628,6 +822,7 @@ function stripAvif(bytes: Buffer): StrippedContainer | undefined {
   if (rebuilt.length !== bytes.length) return undefined;
   for (const entry of entries) {
     if (!removed.has(entry.itemId)) continue;
+    if (entry.dataReference !== 0) return undefined;
     for (const extent of entry.extents) {
       if (extent.length === 0) continue;
       if (entry.method !== 0) continue;

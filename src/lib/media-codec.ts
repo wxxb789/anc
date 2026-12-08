@@ -58,7 +58,7 @@ import {
   type ImageFormat,
   type MediaProcessingFailureReason,
 } from './media.ts';
-import { stripContainerMetadata } from './media-metadata.ts';
+import { isLosslessWebp, stripContainerMetadata } from './media-metadata.ts';
 
 /**
  * The fixed encoder settings for each format.
@@ -345,7 +345,9 @@ async function reencodeOriented(
           )
             .png()
             .toBuffer()
-        : pipeline.webp({ quality: 95 }).toBuffer(),
+        : isLosslessWebp(bytes)
+          ? pipeline.webp({ lossless: true, effort: 4 }).toBuffer()
+          : pipeline.webp({ quality: 95 }).toBuffer(),
     limits.encodeTimeoutMs,
   );
   if (encoded.length === 0) return undefined;
@@ -416,7 +418,9 @@ export async function prepareImage(
     // changing its timing is not a container rewrite. AVIF is the exception:
     // its orientation is `irot`/`imir`, which is kept.
     if (orientation !== undefined && orientation !== 1 && format !== 'avif') {
-      if (pages > 1 || format === 'gif') return { ok: false, reason: 'corrupt' };
+      if (pages > 1 || format === 'gif' || (format === 'png' && isAnimatedPng(bytes))) {
+        return { ok: false, reason: 'corrupt' };
+      }
       let reencoded: Buffer | undefined;
       try {
         reencoded = await reencodeOriented(bytes, format, metadata, limits);
@@ -494,9 +498,13 @@ export async function prepareImage(
   if (candidate === undefined) return { ok: false, reason: 'encode-failed' };
 
   // The only automatic comparison in this pass: emitted candidate bytes against
-  // the bytes the source would have published. A larger or equal candidate is
-  // discarded, not shipped for the sake of a `.webp` name.
-  if (candidate.length >= bytes.length) return passthrough();
+  // the bytes the source would have published — the *stripped* passthrough, not
+  // the raw source whose EXIF thumbnail must not make a larger candidate look
+  // smaller. A larger or equal candidate is discarded, not shipped for the sake
+  // of a `.webp` name.
+  const strippedSource = stripContainerMetadata(bytes, format);
+  if (strippedSource === undefined) return { ok: false, reason: 'corrupt' };
+  if (candidate.length >= strippedSource.bytes.length) return passthrough();
 
   // 0010's reader owns the pair the artifact publishes, and it reads the emitted
   // bytes.

@@ -110,26 +110,28 @@ test('no header name is set by more than one rule', () => {
       );
     return regexp(left).test(sample(right)) || regexp(right).test(sample(left));
   };
-  const owner = new Map<string, { pattern: string; value: string }>();
+  const owner = new Map<string, { pattern: string; value: string }[]>();
   for (const rule of RULES) {
     for (const name of rule.headers.keys()) {
-      const first = owner.get(name);
+      const existing = owner.get(name) ?? [];
       const value = rule.headers.get(name)!;
       // `Cache-Control` is the one header several rules may set, because the
       // content-addressed directories are disjoint: `/_astro/*`, `/_assets/*`,
-      // and `/wasm/sqlite3.*.wasm` cannot match one request. A duplicate on
-      // patterns that *can* overlap is still the comma-join hazard.
-      if (first !== undefined && name === 'Cache-Control' && first.value === value && !overlaps(first.pattern, rule.pattern)) {
-        owner.set(name, { pattern: first.pattern, value });
-        continue;
-      }
+      // and `/wasm/sqlite3.*.wasm` cannot match one request. Every prior rule
+      // is compared, not just the first, so a later overlapping pattern cannot
+      // slip through. A duplicate on patterns that *can* overlap is still the
+      // comma-join hazard.
+      const conflict = existing.find(
+        (prior) => !(name === 'Cache-Control' && prior.value === value && !overlaps(prior.pattern, rule.pattern)),
+      );
       assert.equal(
-        first?.pattern,
+        conflict?.pattern,
         undefined,
-        `${name} is set by both "${first?.pattern}" and "${rule.pattern}"; Cloudflare comma-joins them ` +
+        `${name} is set by both "${conflict?.pattern}" and "${rule.pattern}"; Cloudflare comma-joins them ` +
           'rather than picking the most specific — remove one or override with `! Header-Name`',
       );
-      owner.set(name, { pattern: rule.pattern, value });
+      existing.push({ pattern: rule.pattern, value });
+      owner.set(name, existing);
     }
   }
 

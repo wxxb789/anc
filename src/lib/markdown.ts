@@ -1361,8 +1361,9 @@ const POLICY: sanitizeHtml.IOptions = {
     // `diagram` is the figure a rendered diagram sits in; `code-block` the one a
     // fence sits in; `image-figure` a standalone image with an authored caption.
     // `diagram-canvas` is the scroll container the rendered SVG is substituted
-    // into, and it is the one `div` the `div` transform below gives a pinned
-    // `tabindex` — the same arrangement `pre` gets.
+    // into; `table-scroll` is the one this pipeline emits around an authored
+    // table. They are the two `div` classes the `div` transform below gives a
+    // pinned `tabindex` — the same arrangement `pre` gets.
     figure: ['code-block', 'diagram', 'image-figure'],
     div: ['diagram-canvas', 'table-scroll'],
     pre: [],
@@ -1711,10 +1712,10 @@ function sanitize(
         const isScrollable = (attribs['class'] ?? '').split(/\s+/).includes('math-display');
         return { tagName, attribs: isScrollable ? { ...rest, tabindex: '0' } : rest };
       },
-      // The diagram's scroll container, by the same rule and for the same
-      // reason: it is the one `div` this pipeline gives a `tabindex`, and the
-      // value is pinned here so a raw-HTML `<div tabindex="5">` cannot claim a
-      // place in the document's tab order.
+      // The diagram's scroll container and the table's, by the same rule and
+      // for the same reason: they are the two `div` classes this pipeline
+      // gives a `tabindex`, and the value is pinned here so a raw-HTML
+      // `<div tabindex="5">` cannot claim a place in the document's tab order.
       div: (tagName, attribs) => {
         const { tabindex: _dropped, ...rest } = attribs;
         const isScrollable = (attribs['class'] ?? '')

@@ -32,10 +32,13 @@ import { afterAll, beforeAll, test } from 'vitest';
 
 import {
   buildAndServe,
+  buildSiteWithMedia,
   removeWorkspace,
+  serveDist,
   workerScriptPath,
   type RunningSite,
 } from './support/browser-site.ts';
+import { PNG_UNICODE } from './support/media.ts';
 import { snapshotPath } from './support/snapshot.ts';
 
 /**
@@ -190,6 +193,30 @@ test('the hashed WASM binary is immutable, and its stable-named neighbours reval
     await assertRevalidating(`/wasm/${stable}`);
   }
 });
+
+test('a content-addressed image is cached immutably over HTTP', async () => {
+  // The static `_headers` text is checked in `tests/deployment.test.ts`; this is
+  // the served exchange, using a real build with one referenced image.
+  const built = buildSiteWithMedia(
+    {
+      'alpha.md': '# Alpha\n\n![a picture](pic.png)\n',
+      'beta.md': '# Beta\n\nOrdinary prose so the search index has a second page.\n',
+    },
+    { 'pic.png': PNG_UNICODE },
+  );
+  const served = await serveDist(built.dist);
+  try {
+    const assets = readdirSync(join(built.dist, '_assets'));
+    assert.equal(assets.length, 1, `expected one emitted asset, got: ${assets.join(', ')}`);
+    const response = await fetch(`${served.origin}/_assets/${encodeURIComponent(assets[0]!)}`);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), IMMUTABLE, 'a content-addressed image did not receive the immutable rule');
+    await response.body?.cancel();
+  } finally {
+    await served.close();
+    removeWorkspace(built.workspace);
+  }
+}, 120_000);
 
 test('the digest-named snapshot revalidates and is never immutable', async () => {
   // The DB URL contains the full SHA-256 of its bytes, but the bytes still

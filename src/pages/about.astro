@@ -18,9 +18,9 @@
 import Layout from '../layouts/Layout.astro';
 import { fixedPageLocale, fixedPageProse } from '../lib/fixed-pages.ts';
 import { NAV_LANGUAGE } from '../lib/translations.ts';
-import { TITLE_SUFFIX } from '../lib/site.ts';
+import { SITE_NAME, TITLE_SUFFIX } from '../lib/site.ts';
 
-const prose = fixedPageProse('about', NAV_LANGUAGE);
+const prose = fixedPageProse('about', NAV_LANGUAGE, SITE_NAME);
 const lang = fixedPageLocale(NAV_LANGUAGE);
 ---
 

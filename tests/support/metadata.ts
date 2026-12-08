@@ -182,3 +182,30 @@ export async function orientedAnimatedWebp(orientation: number): Promise<Buffer>
   if (!patched) throw new Error('the encoder wrote no Orientation tag to patch');
   return output;
 }
+
+/** A TIFF block whose IFD0 carries the given orientation. */
+function tiffOrientation(orientation: number): Buffer {
+  const tiff = Buffer.alloc(26);
+  tiff.write('II', 0, 'latin1');
+  tiff.writeUInt16LE(42, 2);
+  tiff.writeUInt32LE(8, 4);
+  tiff.writeUInt16LE(1, 8);
+  tiff.writeUInt16LE(0x0112, 10);
+  tiff.writeUInt16LE(3, 12);
+  tiff.writeUInt32LE(1, 14);
+  tiff.writeUInt16LE(orientation, 18);
+  tiff.writeUInt32LE(0, 22);
+  return tiff;
+}
+
+/** A 16-bit PNG with an `eXIf` orientation and a text marker. */
+export async function orientedSixteenBitPng(orientation: number): Promise<Buffer> {
+  const raw = Buffer.alloc(16 * 8 * 3 * 2);
+  for (let index = 0; index < raw.length; index += 1) raw[index] = (index * 37 + 11) & 0xff;
+  const base = await sharp(raw, { raw: { width: 16, height: 8, channels: 3 } })
+    .toColourspace('rgb16')
+    .png()
+    .toBuffer();
+  const withExif = insertPngChunk(base, 'eXIf', tiffOrientation(orientation));
+  return insertPngChunk(withExif, 'tEXt', Buffer.concat([Buffer.from('GPS\0'), Buffer.from(EXIF_MARKER)]));
+}
