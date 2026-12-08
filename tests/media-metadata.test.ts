@@ -310,6 +310,11 @@ test('a GIF comment extension is removed without touching the frames', async () 
   const after = await sharp(stripped.bytes, { animated: true }).metadata();
   assert.equal(after.pages, before.pages);
   assert.deepEqual(after.delay, before.delay);
+
+  const padded = Buffer.concat([injected, Buffer.alloc(8)]);
+  const fromPadded = stripContainerMetadata(padded, 'gif');
+  assert.ok(fromPadded !== undefined, 'zero padding after the GIF trailer was refused');
+  assert.ok(!fromPadded.bytes.includes(Buffer.from(XMP_MARKER)));
 });
 
 test('an oriented 16-bit PNG is rotated upright and stays 16-bit', async () => {

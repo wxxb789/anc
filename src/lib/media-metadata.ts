@@ -314,8 +314,10 @@ function stripGif(bytes: Buffer): StrippedContainer | undefined {
   while (offset < bytes.length) {
     const introducer = bytes[offset]!;
     if (introducer === 0x3b) {
-      if (offset + 1 !== bytes.length) return undefined;
-      parts.push(bytes.subarray(offset));
+      // `gifComplete` accepts zero padding after the trailer; keep the trailer
+      // and drop the padding, and still reject any other trailing byte.
+      if (bytes.subarray(offset + 1).some((byte) => byte !== 0)) return undefined;
+      parts.push(bytes.subarray(offset, offset + 1));
       offset = bytes.length;
       break;
     }
