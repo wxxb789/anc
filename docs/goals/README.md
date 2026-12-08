@@ -155,7 +155,8 @@ between `v0.0.5` and a stranger-ready `0.1.0`, and the owner approved all four
 for consecutive PRs: [0014](archive/0014-stranger-clean-publication-surface.md)
 (completed 2026-12-08), [0015](archive/0015-linear-large-corpus-build-and-atomic-output.md)
 (completed 2026-12-08), [0016](archive/0016-build-time-mathml-unification.md)
-(completed 2026-12-08), and [0017](0017-selectable-built-in-themes.md). 0016 and
+(completed 2026-12-08), and [0017](archive/0017-selectable-built-in-themes.md)
+(completed 2026-12-08). 0016 and
 0017 were refined from the review's `provisional` drafts to `ready` with the
 owner's decisions recorded in
 each file: math is unified onto build-time MathML with the client runtime and
@@ -176,11 +177,11 @@ not a mandatory execution schedule. Numbers are stable identifiers.
 
 | Goal | Status | Single completion judgment | Material prerequisites |
 | --- | --- | --- | --- |
-| [0017 — Selectable built-in themes](0017-selectable-built-in-themes.md) | Ready | Seven curated presets behind orthogonal `data-theme` / `data-scheme`, publisher default from `publish.config.yaml`, reader control, and WCAG 2.2 AA parity for every preset × polarity | 0014 recommended for the localization baseline; technically independent |
+| *(none)* | — | All accepted `0.1.0` goals (`0002`–`0017`) are archived under [`archive/`](archive/README.md). | — |
 
-0017 is the remaining accepted `0.1.0` outcome. Completing it is a
-prerequisite for claiming `0.1.0`; it is not a release authorization, which
-remains a separate owner action along with hosting and registry publication.
+All four `v0.1.0` readiness outcomes (`0014`–`0017`) are now complete and
+archived. Release authorization, hosting, and npm registry publication remain
+separate owner actions.
 
 ## Image publishing goals — Issue #31 (2026-11-08)
 

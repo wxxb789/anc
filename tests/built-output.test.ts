@@ -207,6 +207,21 @@ test('every control has an accessible name', () => {
         /\saria-labelledby="[^"]+"/i.test(attributes!);
       assert.ok(named, `${file}: control has no accessible name: ${tag}`);
     }
+    for (const match of html.matchAll(/<select\b([^>]*)>/gi)) {
+      const [tag, attributes] = match;
+      const before = html.slice(Math.max(0, (match.index ?? 0) - 200), match.index ?? 0);
+      const id = /\sid="([^"]+)"/i.exec(attributes!)?.[1];
+      const escapedId = id?.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const hasLabelFor = escapedId !== undefined && new RegExp(`<label\\b[^>]*\\sfor="${escapedId}"`, 'i').test(html);
+      const wrappedInLabel = /<label\b[^>]*>(?:(?!<\/label>).)*$/is.test(before);
+      const ariaLabel = /\saria-label="([^"]+)"/i.exec(attributes!)?.[1]?.trim();
+      const named =
+        (ariaLabel !== undefined && ariaLabel !== '') ||
+        /\saria-labelledby="[^"]+"/i.test(attributes!) ||
+        hasLabelFor ||
+        wrappedInLabel;
+      assert.ok(named, `${file}: select control has no accessible name: ${tag}`);
+    }
   }
 });
 

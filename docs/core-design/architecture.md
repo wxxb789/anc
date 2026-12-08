@@ -62,6 +62,7 @@ Do not serialize those batches into a new public JSON file or corpus-sized JS ob
 | Related-note suggestions | Build query results plus IR where necessary | Preserve existing shared-tag ranking and collection tie-break; do not store synthetic graph edges |
 | Publication report and reviewed slug ledger | Existing private/repository workflow | Approval and diagnostics are not public graph data |
 | Sitemap, feed, CSP and caching headers | Static emitters/host | Distinct discovery and hosting protocols |
+| Visual theme presets and polarity | `src/styles/tokens.css`, `src/lib/themes.ts`, `Layout.astro`, `theme-init.js`, `preferences.ts` | Seven closed built-in presets behind orthogonal `data-theme` / `data-scheme` in one same-origin stylesheet; publisher default from `publish.config.yaml` (`theme:`) rendered statically for no-JS readers; zero webfonts or external theme fetches |
 | Corpus listing pages (home, recent, tag, collection) | Astro with `src/lib/routes.ts` | One bounded pagination derivation feeds the pages, head links, sitemap, and exact output inventory; no client runtime is needed to reach a note |
 
 The phrase “one public structured read model” refers to relational and preview

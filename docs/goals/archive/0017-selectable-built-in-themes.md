@@ -1,6 +1,6 @@
 # 0017 — Selectable built-in themes with a publisher default and WCAG 2.2 AA parity
 
-Status: ready. Created: 2026-12-08. Source: 2026-12-08 architecture review of
+Status: completed 2026-12-08. Created: 2026-12-08. Source: 2026-12-08 architecture review of
 `v0.0.5` (§3). Owner approved on 2026-12-08: ship the curated built-in roster
 of seven presets — `garden` (default), `songban`, `cyanotype`, `zettel`,
 `marginalia`, `instrument`, and `interchange` — with orthogonal
@@ -43,7 +43,7 @@ settled, though technically independent.
 
 ## Material scope and constraints
 
-- Governed by [`docs/core-design/README.md`](../core-design/README.md) and
+- Governed by [`docs/core-design/README.md`](../../core-design/README.md) and
   requirements §§16–17. No external theme packages, runtime CSS fetches, inline
   `<style>` tags, or arbitrary user CSS injection. `style-src 'self'` and
   `font-src 'self'` remain strict, and initial total CSS stays within the 40 KB
@@ -86,3 +86,69 @@ settled, though technically independent.
    selector itself is progressively enhanced rather than required.
 5. `pnpm run verify`, `pnpm run build:fixture`, and `pnpm run smoke:tarball`
    pass, with the CSS budget and per-preset contrast results recorded.
+
+## Completion record
+
+Implementation: branch `wxxb789/anc-0017` off `main` at `b422081`.
+
+### What changed
+
+- **Orthogonal theme preset & polarity seam (`src/lib/themes.ts`,
+  `scripts/load-config.ts`, `scripts/init-repository.ts`,
+  `src/layouts/Layout.astro`, `src/scripts/theme-init.js`,
+  `src/scripts/preferences.ts`):** Separated visual theme identity
+  (`data-theme="<preset>"`) from color-scheme polarity (`data-scheme="light|dark"`,
+  absent when following `prefers-color-scheme`). Added optional top-level
+  `theme:` key to `publish.config.yaml` validated against the closed 7-preset
+  roster with disclosure-checked refusals and YAML eaten-tag rejection,
+  defaulting to `garden`. `Layout.astro` emits static
+  `<html lang data-theme data-site-theme>` so JS-disabled readers receive the
+  publisher's chosen theme, and renders build-translated `#theme-select` and
+  `#scheme-toggle` controls from `src/lib/translations.ts` (`en` and `zh-CN`)
+  carrying zero locale strings in client JS.
+- **Seven curated built-in theme presets & typography polish
+  (`src/styles/tokens.css`, `src/styles/global.css`):** Implemented pure token
+  blocks (with non-`light-dark()` light fallbacks and semantic ornament tokens
+  consumed by `global.css`) for `garden`, `songban`, `cyanotype`, `zettel`,
+  `marginalia`, `instrument`, and `interchange`. Added `local()`-only CJK Kai
+  emphasis (`@font-face` with zero `url()` or `data:` URIs), Windows/macOS/Linux
+  CJK sans fallback in `--font-mono`, and light-paper `@media print` overrides
+  that reset dark-scheme print output cleanly across all presets.
+- **Reader UX polish (`src/scripts/preferences.ts`,
+  `src/scripts/search-dialog.ts`, `src/scripts/link-preview.ts`,
+  `src/scripts/surfaces.ts`):** Selecting back to `data-site-theme` deletes
+  `publish:theme` from `localStorage`; preset/scheme switches briefly set
+  `data-theme-switching` (suppressing transitions including `*::details-content`
+  for one frame) and preserve the top visible reading block's viewport offset;
+  search shortcut recognises `/`, full-width `／`, and non-composing IME
+  `Process`/`Unidentified` + `Slash` while preserving `<select>` and text-input
+  guards; opening search or changing appearance controls dismisses any active
+  `#link-preview`.
+
+### Measured CSS budget
+
+- Total built non-Pagefind CSS (5 sheets): **10,225 bytes gzipped** (25.0% of
+  the 40,960-byte / 40 KB gzip budget):
+  - `Layout.*.css`: 6,805 B gzip (28,801 B raw)
+  - `code.*.css`: 475 B gzip (1,131 B raw)
+  - `diagram.*.css`: 558 B gzip (1,641 B raw)
+  - `graph.*.css`: 706 B gzip (2,126 B raw)
+  - `math.*.css`: 1,681 B gzip (5,117 B raw)
+
+### Measured WCAG 2.2 AA contrast floors (14 palettes, 18 text + 6 non-text pairs each)
+
+| Preset | Light min text | Light min non-text | Light body | Dark min text | Dark min non-text | Dark body |
+| --- | --- | --- | --- | --- | --- | --- |
+| `garden` | 5.42:1 | 3.65:1 | 15.87:1 | 7.27:1 | 3.32:1 | 16.23:1 |
+| `songban` | 5.59:1 | 4.15:1 | 15.21:1 | 6.04:1 | 4.04:1 | 14.68:1 |
+| `cyanotype` | 6.08:1 | 4.16:1 | 15.44:1 | 6.64:1 | 4.78:1 | 15.76:1 |
+| `zettel` | 4.86:1 | 4.24:1 | 15.56:1 | 6.20:1 | 4.12:1 | 16.02:1 |
+| `marginalia` | 5.96:1 | 3.72:1 | 14.55:1 | 6.57:1 | 3.95:1 | 14.42:1 |
+| `instrument` | 5.34:1 | 3.74:1 | 16.53:1 | 5.98:1 | 3.91:1 | 15.30:1 |
+| `interchange` | 5.05:1 | 3.86:1 | 17.36:1 | 6.66:1 | 3.73:1 | 16.97:1 |
+
+### Verification (WSL Ubuntu-24.04, Node v24.18.1, pnpm 11.18.0, Gitleaks 8.30.1, Chromium 158.0.8127.18)
+
+- `pnpm run verify`: **107 files / 1,431 passed / 38 skipped** (0 errors in oxlint and `astro check`; `output inventory ok: 50 files`; `secret scan ok: 50 files, 0 findings`; `residue scan ok: 30 files, 0 findings`).
+- `pnpm run build:fixture`: **107 files / 1,464 passed / 5 skipped** (`output inventory ok: 136 files`; `secret scan ok: 136 files, 0 findings`; real Chromium verified all 14 preset × polarity palettes across prose, syntax highlighting, build-time `pele` diagrams, and `NoteGraph`, 320 px overflow, scroll-anchor preservation, pre-paint zero-FOUC, zero CSP/console errors, light-paper print, and no-JS publisher default).
+- `pnpm run smoke:tarball`: **passed** (`tarball adoption smoke ok: 2 published notes, 2 withheld notes, 8 images`; `wxxb789-anc-0.0.5.tgz`).

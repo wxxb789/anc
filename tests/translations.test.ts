@@ -26,12 +26,13 @@ import { test } from 'vitest';
 
 import {
   NAV_LANGUAGE,
-  THEME_NAMES,
-  type ThemeName,
+  SCHEME_NAMES,
+  type SchemeName,
   type Translation,
   partLanguage,
   translate,
 } from '../src/lib/translations.ts';
+import { THEME_PRESETS, type ThemePreset } from '../src/lib/themes.ts';
 import { fixedPageLocale, fixedPageProse } from '../src/lib/fixed-pages.ts';
 import { REDIRECT_RULES } from '../src/lib/routes.ts';
 
@@ -65,7 +66,8 @@ const TEXT_KEYS = [
   'socialCardAlt',
   'footnoteBackLabel',
 ] as const;
-const THEME_KEYS = ['themeLabel'] as const;
+const SCHEME_KEYS = ['schemeLabel'] as const;
+const PRESET_KEYS = ['themePresetLabel'] as const;
 /**
  * Entries taking two counts: a drawn number and a total.
  *
@@ -149,8 +151,11 @@ function formsOf(locale: Translation, key: string): string[] {
   if ((COUNT_KEYS as readonly string[]).includes(key)) {
     return [0, 1, 2, 11].map((n) => String((value as (n: number) => string)(n)));
   }
-  if ((THEME_KEYS as readonly string[]).includes(key)) {
-    return THEME_NAMES.map((theme) => String((value as (t: ThemeName) => string)(theme)));
+  if ((SCHEME_KEYS as readonly string[]).includes(key)) {
+    return SCHEME_NAMES.map((scheme) => String((value as (s: SchemeName) => string)(scheme)));
+  }
+  if ((PRESET_KEYS as readonly string[]).includes(key)) {
+    return THEME_PRESETS.map((preset) => String((value as (p: ThemePreset) => string)(preset)));
   }
   if ((COUNT_PAIR_KEYS as readonly string[]).includes(key)) {
     // Both singular and plural on each side, and the 1-of-1 case, which is the
@@ -175,7 +180,8 @@ test('every function-valued key is classified, so none goes unexercised', () => 
   const named = new Set<string>([
     ...COUNT_KEYS,
     ...TEXT_KEYS,
-    ...THEME_KEYS,
+    ...SCHEME_KEYS,
+    ...PRESET_KEYS,
     ...COUNT_PAIR_KEYS,
     ...NODE_KEYS,
   ]);
@@ -263,7 +269,7 @@ test('the Chinese locale uses Chinese script and full-width punctuation', () => 
   // A colon or comma in Chinese prose is `：` and `，`; the ASCII forms read as a
   // typographic error. Asserted on the entries that carry one rather than
   // globally, because a URL inside a sentence legitimately carries `://`.
-  for (const rendered of [zh.themeLabel('dark'), zh.tagPageTitle('x'), zh.collectionPageTitle('x')]) {
+  for (const rendered of [zh.schemeLabel('dark'), zh.tagPageTitle('x'), zh.collectionPageTitle('x')]) {
     assert.match(rendered, /：/, `zh-CN uses an ASCII colon: ${rendered}`);
     assert.ok(!rendered.includes(': '), `zh-CN uses an ASCII colon: ${rendered}`);
   }
@@ -342,21 +348,29 @@ test('an interpolated entry carries its value through unchanged', () => {
   }
 });
 
-test('the theme label names all three states, in each language', () => {
+test('the scheme label and theme preset labels name every state distinctly in each language', () => {
   for (const language of LANGUAGES) {
     const locale = translate(language);
-    const labels = THEME_NAMES.map((theme) => locale.themeLabel(theme));
-    assert.equal(new Set(labels).size, THEME_NAMES.length, `${language}: two themes share a label`);
-    for (const label of labels) assert.ok(label.trim() !== '', `${language}: an empty theme label`);
+    const schemeLabels = SCHEME_NAMES.map((scheme) => locale.schemeLabel(scheme));
+    assert.equal(new Set(schemeLabels).size, SCHEME_NAMES.length, `${language}: two schemes share a label`);
+    for (const label of schemeLabels) assert.ok(label.trim() !== '', `${language}: an empty scheme label`);
+
+    const presetLabels = THEME_PRESETS.map((preset) => locale.themePresetLabel(preset));
+    assert.equal(new Set(presetLabels).size, THEME_PRESETS.length, `${language}: two presets share a label`);
+    for (const label of presetLabels) assert.ok(label.trim() !== '', `${language}: an empty preset label`);
   }
-  // The English label is the raw state name; the Chinese one is not, because
-  // "Theme: system" transliterated leaves an English word in Chinese chrome.
-  assert.equal(translate('en').themeLabel('dark'), 'Theme: dark');
-  assert.equal(translate('zh-CN').themeLabel('dark'), '主题：深色');
-  for (const theme of THEME_NAMES) {
+  assert.equal(translate('en').schemeLabel('dark'), 'Scheme: dark');
+  assert.equal(translate('zh-CN').schemeLabel('dark'), '色彩：深色');
+  for (const scheme of SCHEME_NAMES) {
     assert.ok(
-      !translate('zh-CN').themeLabel(theme).includes(theme),
-      `zh-CN theme label for "${theme}" leaves the English state name in the string`,
+      !translate('zh-CN').schemeLabel(scheme).includes(scheme),
+      `zh-CN scheme label for "${scheme}" leaves the English state name in the string`,
+    );
+  }
+  for (const preset of THEME_PRESETS) {
+    assert.ok(
+      !translate('zh-CN').themePresetLabel(preset).includes(preset),
+      `zh-CN preset label for "${preset}" leaves the English preset id in the string`,
     );
   }
 });
@@ -416,6 +430,11 @@ test('a locale missing a key, or carrying an unknown one, fails type checking', 
   assert.ok(source.includes(marker), 'the mutation target is not in translations.ts');
 
   const scratch = mkdtempSync(join(tmpdir(), 'tk16-contract-'));
+  writeFileSync(
+    join(scratch, 'themes.ts'),
+    readFileSync(fileURLToPath(new URL('../src/lib/themes.ts', import.meta.url)), 'utf8'),
+    'utf8',
+  );
   const compile = (name: string, contents: string) => {
     const file = join(scratch, name);
     writeFileSync(file, contents, 'utf8');
@@ -432,6 +451,7 @@ test('a locale missing a key, or carrying an unknown one, fails type checking', 
         'esnext',
         '--moduleResolution',
         'bundler',
+        '--allowImportingTsExtensions',
         file,
       ],
       { encoding: 'utf8' },

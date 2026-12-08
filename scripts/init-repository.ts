@@ -124,6 +124,12 @@ export const CONFIG_TEMPLATE = `# ${CONFIG_FILENAME} — every key is optional, 
 # sentences. Without it, the default is English.
 # language: zh-CN
 
+# The site's default built-in visual theme preset. Readers can still switch
+# presets and light/dark scheme independently in their browser. Available
+# presets: garden (default), songban, cyanotype, zettel, marginalia,
+# instrument, interchange.
+# theme: garden
+
 # Optional managed image hosting (Cloudflare R2). This table is read only by
 # the installed command's "build --release --media r2"; every ordinary build
 # and preview stays offline even when this table and the credentials exist. Images publish under

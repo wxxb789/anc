@@ -15,11 +15,11 @@ import { entries } from '../lib/content.ts';
 import { collectionNavigation } from '../lib/collection-navigation.ts';
 import { PRIMARY_NAV, SITE_MAP, type PageLinks } from '../lib/routes.ts';
 import { canonicalUrl, describe, SITE_NAME } from '../lib/site.ts';
+import { SCHEME_NAMES, THEME_PRESETS, siteTheme } from '../lib/themes.ts';
 import {
   MESSAGE_DATASET,
   NAV_LANGUAGE,
-  THEME_DATASET,
-  THEME_NAMES,
+  SCHEME_DATASET,
   datasetAttribute,
   translate,
 } from '../lib/translations.ts';
@@ -40,6 +40,7 @@ interface Props {
 }
 
 const { title, lang = NAV_LANGUAGE, pagination } = Astro.props;
+const defaultTheme = siteTheme();
 
 /**
  * This document's chrome, resolved from this document's own language.
@@ -127,7 +128,7 @@ const metaPolicy = (() => {
 ---
 
 <!doctype html>
-<html lang={lang}>
+<html lang={lang} data-theme={defaultTheme} data-site-theme={defaultTheme}>
   <head>
     <meta charset="UTF-8" />
     {/* First after the charset: a meta policy governs only what follows it. */}
@@ -175,20 +176,26 @@ const metaPolicy = (() => {
           aria-label={t.searchToggleLabel}
           data-js-only
         >{t.searchToggle}</button>
-        {/* The three theme labels travel as `data-` attributes rather than as a
-            locale table in the bundle: `preferences.ts` cycles the attribute and
-            reads back the label the build already resolved, so the script ships
-            no strings, knows no locale, and adds no bytes that scale with the
-            number of languages. The rendered text is the `system` label, which
-            is the state before any preference is stored. */}
+        {/* Built-in theme preset selector and color-scheme toggle. Every label
+            is resolved at build time in the document's language so client JS
+            ships zero locale strings. */}
+        <select
+          id="theme-select"
+          aria-label={t.themeSelectLabel}
+          data-js-only
+        >
+          {THEME_PRESETS.map((preset) => (
+            <option value={preset} selected={preset === defaultTheme}>{t.themePresetLabel(preset)}</option>
+          ))}
+        </select>
         <button
-          id="theme-toggle"
+          id="scheme-toggle"
           type="button"
           data-js-only
           {...Object.fromEntries(
-            THEME_NAMES.map((theme) => [datasetAttribute(THEME_DATASET[theme]), t.themeLabel(theme)]),
+            SCHEME_NAMES.map((scheme) => [datasetAttribute(SCHEME_DATASET[scheme]), t.schemeLabel(scheme)]),
           )}
-        >{t.themeLabel(THEME_NAMES[0])}</button>
+        >{t.schemeLabel(SCHEME_NAMES[0])}</button>
         <button id="reader-toggle" type="button" aria-pressed="false" data-js-only>{t.readerToggle}</button>
       </nav>
     </header>

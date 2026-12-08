@@ -1327,13 +1327,21 @@ test('a rendered diagram follows the theme change', async () => {
       });
     const light = await measure();
     await page.evaluate(() => {
-      document.documentElement.dataset.theme = 'dark';
+      document.documentElement.dataset.scheme = 'dark';
     });
     const dark = await measure();
     assert.equal(light.paint, light.token, 'a node painted from var(--_s) is not --color-surface in the light scheme');
     assert.equal(dark.paint, dark.token, 'a node painted from var(--_s) is not --color-surface in the dark scheme');
     assert.notEqual(light.token, dark.token, 'the token no longer differs between schemes, so the flip proves nothing');
     assert.notEqual(light.paint, dark.paint, 'the diagram did not follow the theme flip');
+
+    // Orthogonal preset switch also propagates into the Pele SVG without re-render.
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = 'cyanotype';
+    });
+    const cyanotypeDark = await measure();
+    assert.equal(cyanotypeDark.paint, cyanotypeDark.token, 'a node painted from var(--_s) did not follow cyanotype preset');
+    assert.notEqual(cyanotypeDark.paint, dark.paint, 'switching theme preset did not repaint the diagram');
   } finally {
     await browser.close();
   }

@@ -78,7 +78,8 @@ promise.
 | Relationships | Backlinks, outgoing links, and a link graph, rendered to static HTML |
 | Navigation | Tags, collections, breadcrumbs, table of contents, and recent changes |
 | Search | Pagefind full-text search, with a per-document language |
-| Rich content | Client-rendered math with a source fallback; Mermaid fences rendered to SVG at build time |
+| Rich content | Build-time sanitized MathML and build-time Mermaid SVG diagrams (no client runtime) |
+| Themes | Seven curated built-in presets (`garden`, `songban`, `cyanotype`, `zettel`, `marginalia`, `instrument`, `interchange`) with independent `system`/`light`/`dark` scheme |
 | Discovery | Atom feed, sitemap, `robots.txt`, canonical URLs, and Open Graph metadata |
 | Languages | Per-document chrome in English and Simplified Chinese (`zh-CN`) |
 | Privacy | Default-publish with explicit withholding; released names stay out of logs |

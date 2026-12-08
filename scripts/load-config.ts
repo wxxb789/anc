@@ -111,6 +111,13 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { LineCounter, parseAllDocuments } from 'yaml';
 import { FIELD_LIMITS, isLanguageTag } from '../src/lib/schema.ts';
+import {
+  DEFAULT_THEME_PRESET,
+  SITE_THEME_VARIABLE,
+  THEME_PRESETS,
+  isThemePreset,
+  type ThemePreset,
+} from '../src/lib/themes.ts';
 import { BuildFailure } from './write-report.ts';
 import type { ExclusionOptions } from './markdown-to-artifact.ts';
 
@@ -171,7 +178,7 @@ export const NEAR_MISS_NAMES: readonly string[] = [
 ];
 
 /** Every key the file may carry. The order is the order they are documented in. */
-const KNOWN_KEYS = ['title', 'origin', 'exclude', 'language', 'media'] as const;
+const KNOWN_KEYS = ['title', 'origin', 'exclude', 'language', 'theme', 'media'] as const;
 
 /**
  * Every key a `media:` table may carry.
@@ -252,6 +259,14 @@ export interface LoadedConfig {
    */
   language: string | undefined;
   /**
+   * The site's default visual theme preset from the curated built-in roster.
+   *
+   * Defaults to {@link DEFAULT_THEME_PRESET} (`garden`) when omitted. Rendered
+   * onto `<html data-theme data-site-theme>` at build time so readers without
+   * JavaScript receive the publisher's chosen theme.
+   */
+  theme: ThemePreset;
+  /**
    * The opt-in managed-media configuration, when the user wrote one.
    *
    * Its presence does **not** authorize anything. Only `anc build --release
@@ -290,6 +305,7 @@ export const DEFAULTS: LoadedConfig = Object.freeze({
   origin: undefined,
   exclude: Object.freeze([]) as readonly string[],
   language: undefined,
+  theme: DEFAULT_THEME_PRESET,
   media: undefined,
 });
 
@@ -608,6 +624,30 @@ function checkLanguage(value: unknown, line: number | undefined, issues: string[
   if (!isLanguageTag(value) || value.length > FIELD_LIMITS.strings.language) {
     issues.push(`${at}: must be a BCP 47 language tag such as en, zh-CN, or zh-Hans-CN`);
     details.push(`language = ${JSON.stringify(value)}`);
+  }
+}
+
+/**
+ * A built-in theme preset name from the closed roster.
+ *
+ * Refused rather than trimmed, case-folded, or defaulted: a misspelled theme
+ * must fail loudly and name the closed roster (without echoing the user's raw
+ * value on stdout/stderr, under the disclosure rule).
+ */
+function checkTheme(value: unknown, line: number | undefined, issues: string[], details: string[]): void {
+  const at = line === undefined ? 'theme' : `theme (line ${line})`;
+  if (typeof value !== 'string') {
+    issues.push(
+      `${at}: must be one of ${THEME_PRESETS.join(', ')}, found ${typeName(value)}`,
+    );
+    details.push(`theme = ${JSON.stringify(value)}`);
+    return;
+  }
+  if (!isThemePreset(value)) {
+    issues.push(
+      `${at}: unknown theme preset — must be one of ${THEME_PRESETS.join(', ')}`,
+    );
+    details.push(`theme = ${JSON.stringify(value)}`);
   }
 }
 
@@ -1248,6 +1288,7 @@ export function parseConfig(text: string): LoadedConfig {
   if ('title' in table) checkTitle(table['title'], lines.get('title'), issues, details);
   if ('origin' in table) checkOrigin(table['origin'], lines.get('origin'), issues, details);
   if ('language' in table) checkLanguage(table['language'], lines.get('language'), issues, details);
+  if ('theme' in table) checkTheme(table['theme'], lines.get('theme'), issues, details);
   if ('media' in table) {
     media = checkMedia(
       table['media'],
@@ -1279,6 +1320,7 @@ export function parseConfig(text: string): LoadedConfig {
     origin: 'origin' in table ? (table['origin'] as string) : DEFAULTS.origin,
     exclude: 'exclude' in table ? [...(table['exclude'] as string[])] : [],
     language: 'language' in table ? (table['language'] as string) : DEFAULTS.language,
+    theme: 'theme' in table ? (table['theme'] as ThemePreset) : DEFAULTS.theme,
     media,
   };
 }
@@ -1402,6 +1444,7 @@ export function configForBuild(): LoadedConfig {
   // `src/lib/translations.ts`; `tests/config.test.ts` holds the two equal.
   if (config.language === undefined) delete process.env[SITE_LANGUAGE_VARIABLE];
   else process.env[SITE_LANGUAGE_VARIABLE] = config.language;
+  process.env[SITE_THEME_VARIABLE] = config.theme;
   return config;
 }
 
@@ -1411,3 +1454,4 @@ export function configForBuild(): LoadedConfig {
  * evaluate its `NAV_LANGUAGE` before this module has set the variable.
  */
 export const SITE_LANGUAGE_VARIABLE = 'PUBLISH_SITE_LANGUAGE';
+export { SITE_THEME_VARIABLE };

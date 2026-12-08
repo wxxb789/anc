@@ -27,6 +27,7 @@
 
 /** Where the Pagefind bundle lives, as both a `<link>` href and an import base. */
 import { MESSAGE_DATASET } from '../lib/translations.ts';
+import { dismissTransientSurfaces } from './surfaces.ts';
 
 const BUNDLE_PATH = '/pagefind/';
 
@@ -38,7 +39,41 @@ const BUNDLE_PATH = '/pagefind/';
  * browser or screen-reader binding. It is suppressed while the reader is typing
  * — see `isTypingTarget` — because a reader filling in a field expects a slash.
  */
-const SHORTCUT_KEY = '/';
+const NON_TEXT_INPUT_TYPES: Readonly<Record<string, true>> = {
+  button: true,
+  checkbox: true,
+  color: true,
+  file: true,
+  hidden: true,
+  image: true,
+  radio: true,
+  range: true,
+  reset: true,
+  submit: true,
+};
+
+/**
+ * Match `/` across standard keyboards and CJK IME states.
+ *
+ * Handles ASCII `/` (including Shift-modified layouts like QWERTZ Shift+7),
+ * full-width `／` emitted by Chinese IMEs, and initial non-composing IME
+ * `Process` / `Unidentified` key events whose physical key is `Slash` without
+ * Shift (avoiding `?`). Note: `Process`/`Unidentified` + `code === 'Slash'`
+ * is a US/ANSI-physical-key heuristic for Windows CJK IMEs that omit `／` on
+ * `keydown`.
+ */
+export function isSearchShortcut(
+  event: Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'> & {
+    isComposing?: boolean;
+  },
+): boolean {
+  if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return false;
+  if (event.key === '/' || event.key === '／') return true;
+  if ((event.key === 'Process' || event.key === 'Unidentified') && event.code === 'Slash' && !event.shiftKey) {
+    return true;
+  }
+  return false;
+}
 
 /**
  * How long a secondary-language merge may take before it is abandoned.
@@ -59,14 +94,14 @@ function withTimeout<T>(work: Promise<T>, limit: number): Promise<T> {
 }
 
 /** Elements that swallow the shortcut: a slash typed into one of these is a slash. */
-function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  return (
-    target.isContentEditable ||
-    target instanceof HTMLInputElement ||
-    target instanceof HTMLTextAreaElement ||
-    target instanceof HTMLSelectElement
-  );
+export function isTypingTarget(target: EventTarget | null): boolean {
+  if (typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
+  if (target instanceof HTMLInputElement) {
+    return NON_TEXT_INPUT_TYPES[(target.type || 'text').toLowerCase()] !== true;
+  }
+  return false;
 }
 
 /** Append a same-origin `<link>` or `<script>` and resolve when it has loaded. */
@@ -628,6 +663,7 @@ if (trigger != null && dialog != null) {
 
   function open(): void {
     if (dialog!.open) return;
+    dismissTransientSurfaces();
     // `showModal` puts the dialog in the top layer, which makes the rest of the
     // document inert and gives `Escape` its close behaviour without a handler.
     dialog!.showModal();
@@ -638,8 +674,9 @@ if (trigger != null && dialog != null) {
   trigger.addEventListener('click', open);
 
   document.addEventListener('keydown', (event) => {
-    if (event.key !== SHORTCUT_KEY || event.ctrlKey || event.metaKey || event.altKey) return;
-    if (dialog.open || isTypingTarget(event.target)) return;
+    if (!isSearchShortcut(event)) return;
+    const target = typeof event.composedPath === 'function' ? (event.composedPath()[0] ?? event.target) : event.target;
+    if (dialog.open || isTypingTarget(target)) return;
     // Only once the shortcut is certain to act: a `preventDefault` on a slash
     // the reader meant to type would be a broken keyboard.
     event.preventDefault();
