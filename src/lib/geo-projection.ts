@@ -12,7 +12,7 @@
  */
 
 /** The latitude where the Mercator projection becomes singular. */
-export const MERCATOR_MAX_LATITUDE = 85.05112878;
+const MERCATOR_MAX_LATITUDE = 85.05112878;
 
 /** World width at zoom 0, in the units every function here returns. */
 export const WORLD_SIZE = 256;
@@ -116,11 +116,6 @@ export function fitFrame(points: readonly ProjectedPoint[]): Frame {
 export function zoomFrame(center: ProjectedPoint, zoom: number): Frame {
   const span = WORLD_SIZE / 2 ** zoom;
   return { x: center.x - span / 2, y: center.y - span / 2, width: span, height: span };
-}
-
-/** One tile's width in zoom-0 world units at tile level `zoom`. */
-export function tileWorldSize(zoom: number): number {
-  return WORLD_SIZE / 2 ** zoom;
 }
 
 /** A graticule step, in degrees, that draws at most eight lines across a span. */

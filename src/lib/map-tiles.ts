@@ -10,10 +10,8 @@
  * configured tile host reaches a page the builder believed was offline.
  */
 
-/** Environment variable carrying the validated tile URL template. */
 export const MAP_TILES_VARIABLE = 'PUBLISH_MAP_TILES';
 
-/** Environment variable carrying the tile provider's required attribution. */
 export const MAP_ATTRIBUTION_VARIABLE = 'PUBLISH_MAP_ATTRIBUTION';
 
 /** Longest accepted tile template, in UTF-16 units. */
@@ -26,7 +24,6 @@ const MAX_ATTRIBUTION_LENGTH = 300;
 export interface MapTilesConfig {
   /** The template exactly as configured, still carrying `{z}`, `{x}`, `{y}`. */
   readonly tiles: string;
-  /** The provider's required attribution text, non-empty. */
   readonly attribution: string;
   /** The template's HTTPS origin, for a host-policy check. */
   readonly origin: string;

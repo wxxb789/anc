@@ -17,7 +17,7 @@
  * runs; with scripting off the figure and table are complete.
  */
 
-import type { HastNode, HastPluginDefinition } from 'satteri';
+import type { HastPluginDefinition } from 'satteri';
 import { parse as parseYaml } from 'yaml';
 import {
   GLOBAL_NODE_LIMIT,
@@ -35,17 +35,19 @@ import { selectGlobal, type SelectionEdge } from './graph-selection.ts';
 import { noteRoute } from './route-path.ts';
 import {
   boundText,
+  element,
+  escapeXml,
   noteLanguage,
   publishedEntry,
   resolveFacet,
   resolveNote,
+  text,
   wikilinkScalar,
   type EmbedContext,
+  type ElementNode,
 } from './embed-targets.ts';
-import type { CollectedNoteMetadata } from './markdown-plugins.ts';
+import { asClassList, fenceLanguage, type CollectedNoteMetadata } from './markdown-plugins.ts';
 import type { ContentEntry } from './schema.ts';
-
-type ElementNode = Extract<HastNode, { type: 'element' }>;
 
 /** Trusted-markup token prefix for an inline graph's SVG and controls. */
 export const INLINE_GRAPH_TOKEN_PREFIX = 'renderedInlineGraphPlaceholder';
@@ -194,32 +196,16 @@ function select(context: EmbedContext, spec: GraphSpec): Selection {
   };
 }
 
-const XML_ESCAPES: Readonly<Record<string, string>> = {
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#39;',
-};
-
-function escapeXml(value: string): string {
-  return value.replace(/[&<>"']/g, (character) => XML_ESCAPES[character] ?? character);
-}
+const RELATION_LABELS = {
+  subject: 'graphSubjectRelation',
+  outgoing: 'graphOutgoingRelation',
+  incoming: 'graphIncomingRelation',
+  mutual: 'graphMutualRelation',
+  linked: 'graphLinkedRelation',
+} as const;
 
 function relationWord(context: EmbedContext, key: RelationKey): string {
-  return {
-    subject: context.t.graphSubjectRelation,
-    outgoing: context.t.graphOutgoingRelation,
-    incoming: context.t.graphIncomingRelation,
-    mutual: context.t.graphMutualRelation,
-    linked: context.t.graphLinkedRelation,
-  }[key];
-}
-
-function nodeClass(node: GraphNode): string {
-  const classes = ['graph-node'];
-  if (node.isSubject) classes.push('graph-node-subject');
-  return classes.join(' ');
+  return context.t[RELATION_LABELS[key]];
 }
 
 /** Render the static SVG. Every value is escaped; no `style` attribute appears. */
@@ -243,9 +229,10 @@ export function renderInlineGraphSvg(
   const nodes = graph.nodes
     .map((node) => {
       const lang = noteLanguage(node.entry, context.lang);
+      const nodeClass = node.isSubject ? 'graph-node graph-node-subject' : 'graph-node';
       const name = context.t.graphNodeLabel(node.entry.title, relationWord(context, relationKey(node)), node.degree);
       return (
-        `<a class="${nodeClass(node)}" href="${escapeXml(noteRoute(node.entry.slug))}" ` +
+        `<a class="${nodeClass}" href="${escapeXml(noteRoute(node.entry.slug))}" ` +
         `aria-label="${escapeXml(name)}"${lang === undefined ? '' : ` lang="${escapeXml(lang)}"`}>` +
         `<circle class="graph-dot" cx="${node.x}" cy="${node.y}" r="${node.isSubject ? 9 : 6}" aria-hidden="true" />` +
         `<text class="graph-label" x="${node.x}" y="${node.y}" dy="1.9em" aria-hidden="true">` +
@@ -262,20 +249,6 @@ export function renderInlineGraphSvg(
     `<g class="graph-edges" aria-hidden="true">${edges}</g>` +
     `<g class="graph-nodes">${nodes}</g></svg>`
   );
-}
-
-type ElementChild = ElementNode['children'][number];
-
-function text(value: string): ElementChild {
-  return { type: 'text', value };
-}
-
-function element(
-  tagName: string,
-  properties: ElementNode['properties'],
-  children: ElementNode['children'],
-): ElementNode {
-  return { type: 'element', tagName, properties, children };
 }
 
 function joinedCell(
@@ -331,13 +304,10 @@ function controlsMarkup(selection: Selection, context: EmbedContext): string {
     ['data-graph-node-label-one', context.t.graphExplorerNodeLabelOne],
     ['data-graph-figure-name', context.t.graphDescription],
     ['data-graph-no-links', context.t.graphNoLinks],
-    ...Object.entries({
-      subject: context.t.graphSubjectRelation,
-      outgoing: context.t.graphOutgoingRelation,
-      incoming: context.t.graphIncomingRelation,
-      mutual: context.t.graphMutualRelation,
-      linked: context.t.graphLinkedRelation,
-    }).map(([key, label]): [string, string] => [`data-graph-relation-${key}`, label]),
+    ...(Object.keys(RELATION_LABELS) as RelationKey[]).map((key): [string, string] => [
+      `data-graph-relation-${key}`,
+      relationWord(context, key),
+    ]),
   ];
   const attributes = data.map(([name, value]) => `${name}="${escapeXml(value)}"`).join(' ');
   return (
@@ -363,10 +333,8 @@ export function inlineGraphPlugin(
       visit(node, ctx) {
         const code = node.children?.find((child) => child.type === 'element' && child.tagName === 'code');
         if (!code || code.type !== 'element') return;
-        const classes = code.properties?.['className'];
-        const list = Array.isArray(classes) ? classes.filter((name): name is string => typeof name === 'string') : [];
-        const data = code.data as Record<string, unknown> | undefined;
-        if (!list.includes('language-graph') && data?.['lang'] !== 'graph') return;
+        const classes = asClassList(code.properties?.['className']);
+        if (!classes.includes('language-graph') && fenceLanguage(code.data) !== 'graph') return;
         const spec = parseGraphSpec(ctx.textContent(code).replace(/\n$/, ''));
         if (spec === undefined) return;
         const selection = select(context, spec);

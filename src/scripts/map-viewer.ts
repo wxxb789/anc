@@ -61,7 +61,6 @@ function install(controls: HTMLElement): void {
   const canvas = figure?.querySelector<HTMLElement>('.map-canvas');
   const svg = canvas?.querySelector<SVGSVGElement>('svg.map-svg');
   if (!figure || !canvas || !svg) return;
-  const mapSvg: SVGSVGElement = svg;
 
   const data: MapData = {
     scale: numberAttribute(controls.dataset, 'mapScale'),
@@ -75,8 +74,8 @@ function install(controls: HTMLElement): void {
   };
   if (data.scale <= 0) return;
 
-  const initialAttribute = mapSvg.getAttribute('viewBox');
-  const initial = readViewBox(mapSvg);
+  const initialAttribute = svg.getAttribute('viewBox');
+  const initial = readViewBox(svg);
 
   const status = document.createElement('p');
   status.className = 'map-status';
@@ -96,18 +95,18 @@ function install(controls: HTMLElement): void {
   };
 
   const zoom = (factor: number): void => {
-    const box = readViewBox(mapSvg);
+    const box = readViewBox(svg);
     const width = clamp(box.width * factor, MIN_SPAN, MAX_SPAN);
     const height = box.height * (width / box.width);
     const centerX = box.x + box.width / 2;
     const centerY = box.y + box.height / 2;
-    writeViewBox(mapSvg, { x: centerX - width / 2, y: centerY - height / 2, width, height });
+    writeViewBox(svg, { x: centerX - width / 2, y: centerY - height / 2, width, height });
     refreshTiles();
   };
 
   const reset = (): void => {
-    if (initialAttribute !== null) mapSvg.setAttribute('viewBox', initialAttribute);
-    else writeViewBox(mapSvg, { ...initial });
+    if (initialAttribute !== null) svg.setAttribute('viewBox', initialAttribute);
+    else writeViewBox(svg, { ...initial });
     refreshTiles();
   };
 
@@ -122,17 +121,17 @@ function install(controls: HTMLElement): void {
 
   let dragging: { pointerId: number; clientX: number; clientY: number; box: ViewBox } | undefined;
 
-  mapSvg.addEventListener('pointerdown', (event) => {
+  svg.addEventListener('pointerdown', (event) => {
     if (event.button !== 0) return;
-    dragging = { pointerId: event.pointerId, clientX: event.clientX, clientY: event.clientY, box: readViewBox(mapSvg) };
-    mapSvg.setPointerCapture(event.pointerId);
-    mapSvg.classList.add('is-panning');
+    dragging = { pointerId: event.pointerId, clientX: event.clientX, clientY: event.clientY, box: readViewBox(svg) };
+    svg.setPointerCapture(event.pointerId);
+    svg.classList.add('is-panning');
     event.preventDefault();
   });
-  mapSvg.addEventListener('pointermove', (event) => {
+  svg.addEventListener('pointermove', (event) => {
     if (dragging === undefined || dragging.pointerId !== event.pointerId) return;
-    const perPixel = dragging.box.width / Math.max(1, mapSvg.clientWidth);
-    writeViewBox(mapSvg, {
+    const perPixel = dragging.box.width / Math.max(1, svg.clientWidth);
+    writeViewBox(svg, {
       x: dragging.box.x - (event.clientX - dragging.clientX) * perPixel,
       y: dragging.box.y - (event.clientY - dragging.clientY) * perPixel,
       width: dragging.box.width,
@@ -142,17 +141,17 @@ function install(controls: HTMLElement): void {
   });
   const endDrag = (event: PointerEvent): void => {
     if (dragging === undefined) return;
-    if (mapSvg.hasPointerCapture(dragging.pointerId)) mapSvg.releasePointerCapture(dragging.pointerId);
+    if (svg.hasPointerCapture(dragging.pointerId)) svg.releasePointerCapture(dragging.pointerId);
     dragging = undefined;
-    mapSvg.classList.remove('is-panning');
+    svg.classList.remove('is-panning');
     refreshTiles();
     event.preventDefault();
   };
-  mapSvg.addEventListener('pointerup', endDrag);
-  mapSvg.addEventListener('pointercancel', endDrag);
+  svg.addEventListener('pointerup', endDrag);
+  svg.addEventListener('pointercancel', endDrag);
 
   canvas.addEventListener('keydown', (event) => {
-    const box = readViewBox(mapSvg);
+    const box = readViewBox(svg);
     const step = box.width / 8;
     let changed = true;
     switch (event.key) {
@@ -186,7 +185,7 @@ function install(controls: HTMLElement): void {
         return;
     }
     if (changed) {
-      writeViewBox(mapSvg, box);
+      writeViewBox(svg, box);
       refreshTiles();
     }
     event.preventDefault();
@@ -208,19 +207,19 @@ function install(controls: HTMLElement): void {
     return clamp(wanted, 0, MAX_TILE_ZOOM);
   };
 
-  function refreshTiles(): void {
-    mapSvg?.querySelector('.map-tiles')?.remove();
+  const refreshTiles = (): void => {
+    svg.querySelector('.map-tiles')?.remove();
     if (data.tiles === '') return;
-    const box = readViewBox(mapSvg);
+    const box = readViewBox(svg);
     let level = tileLevel(box);
     let tileWorld = 256 / 2 ** level;
-    let count = () =>
+    const count = () =>
       Math.ceil((box.width / data.scale) / tileWorld) + 2 + Math.ceil((box.height / data.scale) / tileWorld) * 2;
     while (level < MAX_TILE_ZOOM && count() > MAX_TILES) {
       level += 1;
       tileWorld = 256 / 2 ** level;
     }
-    const tiles = Math.min(2 ** level, 2 ** 20);
+    const tiles = 2 ** level;
     const worldLeft = data.originX + box.x / data.scale;
     const worldTop = data.originY + box.y / data.scale;
     const worldRight = worldLeft + box.width / data.scale;
@@ -229,13 +228,13 @@ function install(controls: HTMLElement): void {
     const lastX = Math.floor(worldRight / tileWorld);
     const firstY = Math.max(0, Math.floor(worldTop / tileWorld));
     const lastY = Math.min(tiles - 1, Math.floor(worldBottom / tileWorld));
-    const layer = document.createElementNS('http://www.w3.org/2000/mapSvg', 'g');
+    const layer = document.createElementNS('http://www.w3.org/2000/svg', 'g');
     layer.setAttribute('class', 'map-tiles');
     layer.setAttribute('aria-hidden', 'true');
     for (let x = firstX; x <= lastX; x += 1) {
       for (let y = firstY; y <= lastY; y += 1) {
         const wrapped = ((x % tiles) + tiles) % tiles;
-        const image = document.createElementNS('http://www.w3.org/2000/mapSvg', 'image');
+        const image = document.createElementNS('http://www.w3.org/2000/svg', 'image');
         image.setAttribute('class', 'map-tile');
         image.setAttribute(
           'href',
@@ -250,10 +249,10 @@ function install(controls: HTMLElement): void {
         layer.append(image);
       }
     }
-    const background = mapSvg.querySelector('.map-background');
-    if (background === null) mapSvg.prepend(layer);
+    const background = svg.querySelector('.map-background');
+    if (background === null) svg.prepend(layer);
     else background.after(layer);
-  }
+  };
 
   const describe = (target: EventTarget | null): void => {
     const feature = target instanceof Element ? target.closest<SVGGElement>('.map-feature') : null;
@@ -268,7 +267,7 @@ function install(controls: HTMLElement): void {
         : data.featureStatus.replace('{name}', name).replace('{kind}', kind);
     status.textContent = [heading, description, category].filter((part) => part !== '').join(' — ');
   };
-  mapSvg.addEventListener('focusin', (event) => describe(event.target));
+  svg.addEventListener('focusin', (event) => describe(event.target));
   svg.addEventListener('click', (event) => describe(event.target));
 
   refreshTiles();

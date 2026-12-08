@@ -79,15 +79,12 @@
   outline: none;
 }
 
-.map-feature:focus-visible .map-marker,
 .map-feature:focus .map-marker {
   stroke: var(--color-focus, var(--color-link));
   stroke-width: 3;
 }
 
-.map-feature:focus-visible .map-polygon,
 .map-feature:focus .map-polygon,
-.map-feature:focus-visible .map-line,
 .map-feature:focus .map-line {
   stroke-width: 3;
 }

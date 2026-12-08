@@ -21,17 +21,18 @@ import { WITHHELD_ROUTE, noteRoute } from './route-path.ts';
 import {
   backlinkCount,
   boundText,
+  element,
   noteLanguage,
   noteReference,
   resolveNote,
   tagRouteForLabel,
+  text,
   wikilinkScalar,
   type EmbedContext,
+  type ElementNode,
 } from './embed-targets.ts';
-import type { CollectedNoteMetadata } from './markdown-plugins.ts';
+import { asClassList, fenceLanguage, type CollectedNoteMetadata } from './markdown-plugins.ts';
 import type { ContentEntry } from './schema.ts';
-
-type ElementNode = Extract<HastNode, { type: 'element' }>;
 
 const MAX_ITEMS = 50;
 const MAX_FENCE_CHARS = 100_000;
@@ -189,20 +190,6 @@ export function parseCards(source: string): CardItem[] | undefined {
   });
 }
 
-type ElementChild = ElementNode['children'][number];
-
-function text(value: string): ElementChild {
-  return { type: 'text', value };
-}
-
-function element(
-  tagName: string,
-  properties: ElementNode['properties'],
-  children: ElementNode['children'],
-): ElementNode {
-  return { type: 'element', tagName, properties, children };
-}
-
 function paragraph(className: string, children: ElementNode['children'], language?: string): ElementNode {
   return element('p', { className: [className], ...(language === undefined ? {} : { lang: language }) }, children);
 }
@@ -280,6 +267,12 @@ function linkCard(item: Extract<CardItem, { kind: 'link' }>, context: EmbedConte
   return element('article', { className: ['note-card', 'note-card-external'] }, children);
 }
 
+function cardNode(item: CardItem, context: EmbedContext): ElementNode {
+  if (item.kind === 'link') return linkCard(item, context);
+  const entry = resolveNote(context, item.reference);
+  return entry === undefined ? privateCard(item, context) : noteCard(entry, item, context);
+}
+
 /** Render parsed items as the semantic card grid. */
 export function cardsNode(items: readonly CardItem[], context: EmbedContext): HastNode {
   return element(
@@ -289,27 +282,14 @@ export function cardsNode(items: readonly CardItem[], context: EmbedContext): Ha
       element(
         'ul',
         { className: ['note-cards'] },
-        items.map((item) => {
-          const card =
-            item.kind === 'link'
-              ? linkCard(item, context)
-              : (() => {
-                  const entry = resolveNote(context, item.reference);
-                  return entry === undefined ? privateCard(item, context) : noteCard(entry, item, context);
-                })();
-          return element('li', {}, [card]);
-        }),
+        items.map((item) => element('li', {}, [cardNode(item, context)])),
       ),
     ],
   );
 }
 
 function isCardsFence(code: { properties?: Record<string, unknown>; data?: unknown }): boolean {
-  const classes = code.properties?.['className'];
-  const list = Array.isArray(classes) ? classes.filter((name): name is string => typeof name === 'string') : [];
-  if (list.includes('language-cards')) return true;
-  const data = code.data;
-  return typeof data === 'object' && data !== null && (data as Record<string, unknown>)['lang'] === 'cards';
+  return asClassList(code.properties?.['className']).includes('language-cards') || fenceLanguage(code.data) === 'cards';
 }
 
 /** Intercept `pre > code.language-cards`; an empty block stays ordinary code. */

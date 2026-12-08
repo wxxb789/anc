@@ -177,12 +177,14 @@ export function diagramCaption(source: string, caption: Translation['diagramCapt
   return caption(DIAGRAM_KIND_NAMES[kind.toLowerCase()] ?? kind);
 }
 
-function asClassList(value: unknown): string[] {
+/** A `className` property as a list, whether the renderer wrote a string or an array. */
+export function asClassList(value: unknown): string[] {
   if (Array.isArray(value)) return value.filter((item): item is string => typeof item === 'string');
   return typeof value === 'string' ? value.split(/\s+/) : [];
 }
 
-function fenceLanguage(data: unknown): string | undefined {
+/** The info-string language a fenced code node carries. */
+export function fenceLanguage(data: unknown): string | undefined {
   if (typeof data !== 'object' || data === null) return undefined;
   const lang = (data as Record<string, unknown>)['lang'];
   return typeof lang === 'string' ? lang : undefined;

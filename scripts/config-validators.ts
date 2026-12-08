@@ -8,7 +8,7 @@
 
 import { FIELD_LIMITS, isLanguageTag } from '../src/lib/schema.ts';
 import { THEME_PRESETS, isThemePreset } from '../src/lib/themes.ts';
-import { attributionProblem, tileTemplateProblem, type MapTilesConfig } from '../src/lib/map-tiles.ts';
+import { attributionProblem, tileOrigin, tileTemplateProblem, type MapTilesConfig } from '../src/lib/map-tiles.ts';
 
 /** Every top-level key the config file may carry, in documented order. */
 export const KNOWN_KEYS = ['title', 'origin', 'exclude', 'language', 'theme', 'media', 'map'] as const;
@@ -432,11 +432,9 @@ export function checkMap(
   }
   if (issues.length !== before) return undefined;
   const tiles = value['tiles'] as string;
-  return {
-    tiles,
-    attribution: value['attribution'] as string,
-    origin: new URL(tiles.replace('{z}', '0').replace('{x}', '0').replace('{y}', '0')).origin,
-  };
+  const origin = tileOrigin(tiles);
+  if (origin === undefined) return undefined;
+  return { tiles, attribution: value['attribution'] as string, origin };
 }
 
 /** Validate gitignore-style exclusion patterns with per-member line coordinates and eaten-tag checks. */

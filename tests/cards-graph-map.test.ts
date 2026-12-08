@@ -214,7 +214,6 @@ test('a concise map block reads [lat, lon] and closes an open ring', async () =>
     ].join('\n'),
   );
   assert.match(html, /<figcaption>Sketch<\/figcaption>/);
-  assert.match(html, /<figcaption>Sketch<\/figcaption>/);
   assert.match(html, /<td>10.0000, 20.0000<\/td>/, 'marker [lat, lon] was read in the wrong order');
   assert.match(html, /<th scope="row">Yard<\/th><td>Polygon<\/td>/);
   assert.match(html, /0\.0000, 0\.0000 · 4\.0000, 0\.0000 · 4\.0000, 4\.0000 · 0\.0000, 0\.0000/, 'the open ring was not closed');

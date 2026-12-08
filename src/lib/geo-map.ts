@@ -14,25 +14,21 @@
  * absence of any note lookup.
  */
 
-import type { HastNode, HastPluginDefinition } from 'satteri';
+import type { HastPluginDefinition } from 'satteri';
 import { parse as parseYaml } from 'yaml';
 import {
-  MERCATOR_MAX_LATITUDE,
   WORLD_SIZE,
   fitFrame,
   graticuleStep,
   needsLongitudeShift,
   projectPosition,
-  tileWorldSize,
   zoomFrame,
   type Frame,
   type Position,
   type ProjectedPoint,
 } from './geo-projection.ts';
-import { boundText, type EmbedContext } from './embed-targets.ts';
-import type { CollectedNoteMetadata } from './markdown-plugins.ts';
-
-type ElementNode = Extract<HastNode, { type: 'element' }>;
+import { boundText, element, escapeXml, text, type EmbedContext } from './embed-targets.ts';
+import { asClassList, fenceLanguage, type CollectedNoteMetadata } from './markdown-plugins.ts';
 
 /** Trusted-markup token prefix for a map's SVG and controls. */
 export const GEO_MAP_TOKEN_PREFIX = 'renderedGeoMapPlaceholder';
@@ -63,7 +59,6 @@ const MARKER_KEYS: ReadonlySet<string> = new Set(['name', 'lat', 'lon', 'lng', '
 const LINE_KEYS: ReadonlySet<string> = new Set(['name', 'points', 'coords', 'description']);
 const AREA_KEYS: ReadonlySet<string> = new Set(['name', 'points', 'coords', 'description', 'category', 'group']);
 
-/** A malformed GeoJSON or map block. */
 export class GeoMapError extends Error {
   readonly block: 'geojson' | 'map';
 
@@ -85,7 +80,6 @@ interface Feature {
     | { readonly kind: 'polygon'; readonly polygons: readonly (readonly (readonly Position[])[])[] };
 }
 
-/** One parsed map, before projection. */
 export interface MapModel {
   readonly title?: string;
   readonly features: readonly Feature[];
@@ -419,12 +413,12 @@ export function parseMapBlock(source: string): MapModel | undefined {
         throw new GeoMapError('map', 'a marker needs numeric "lat" and "lon"');
       }
       countPositions(bounds, 1, 'map');
+      const description = scalar(item['description'], 'description', 'map');
+      const category = categoryOf(item);
       push({
         name,
-        ...(scalar(item['description'], 'description', 'map') === undefined
-          ? {}
-          : { description: scalar(item['description'], 'description', 'map')! }),
-        ...(categoryOf(item) === undefined ? {} : { category: categoryOf(item)! }),
+        ...(description === undefined ? {} : { description }),
+        ...(category === undefined ? {} : { category }),
         type: 'Point',
         shape: { kind: 'point', positions: [[lon, item['lat']]] },
       });
@@ -442,11 +436,11 @@ export function parseMapBlock(source: string): MapModel | undefined {
       }
       if (positions.length < 2) throw new GeoMapError('map', 'a line needs at least two points');
       countPositions(bounds, positions.length, 'map');
+      const name = scalar(item['name'], 'name', 'map');
+      const description = scalar(item['description'], 'description', 'map');
       push({
-        ...(scalar(item['name'], 'name', 'map') === undefined ? {} : { name: scalar(item['name'], 'name', 'map')! }),
-        ...(scalar(item['description'], 'description', 'map') === undefined
-          ? {}
-          : { description: scalar(item['description'], 'description', 'map')! }),
+        ...(name === undefined ? {} : { name }),
+        ...(description === undefined ? {} : { description }),
         type: 'LineString',
         shape: { kind: 'line', lines: [positions] },
       });
@@ -467,12 +461,13 @@ export function parseMapBlock(source: string): MapModel | undefined {
       const last = rawPositions[rawPositions.length - 1]!;
       const ring = first[0] === last[0] && first[1] === last[1] ? rawPositions : [...rawPositions, first];
       countPositions(bounds, ring.length, 'map');
+      const name = scalar(item['name'], 'name', 'map');
+      const description = scalar(item['description'], 'description', 'map');
+      const category = categoryOf(item);
       push({
-        ...(scalar(item['name'], 'name', 'map') === undefined ? {} : { name: scalar(item['name'], 'name', 'map')! }),
-        ...(scalar(item['description'], 'description', 'map') === undefined
-          ? {}
-          : { description: scalar(item['description'], 'description', 'map')! }),
-        ...(categoryOf(item) === undefined ? {} : { category: categoryOf(item)! }),
+        ...(name === undefined ? {} : { name }),
+        ...(description === undefined ? {} : { description }),
+        ...(category === undefined ? {} : { category }),
         type: 'Polygon',
         shape: { kind: 'polygon', polygons: [[ring]] },
       });
@@ -490,18 +485,6 @@ export function parseMapBlock(source: string): MapModel | undefined {
 }
 
 // --- projection and SVG -----------------------------------------------------
-
-const XML_ESCAPES: Readonly<Record<string, string>> = {
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#39;',
-};
-
-function escapeXml(value: string): string {
-  return value.replace(/[&<>"']/g, (character) => XML_ESCAPES[character] ?? character);
-}
 
 function positionsOf(feature: Feature): Position[] {
   const positions: Position[] = [];
@@ -522,14 +505,24 @@ interface GeometryText {
 }
 
 function projectGeometry(feature: Feature, shift: boolean, frame: Frame, scale: number): GeometryText {
-  const x = (position: Position): number => (projectPosition(position, shift).x - frame.x) * scale;
-  const y = (position: Position): number => (projectPosition(position, shift).y - frame.y) * scale;
+  const coordinates = (position: Position): [string, string] => {
+    const projected = projectPosition(position, shift);
+    return [((projected.x - frame.x) * scale).toFixed(2), ((projected.y - frame.y) * scale).toFixed(2)];
+  };
   const pointPath = (positions: readonly Position[]): string =>
-    positions.map((position, index) => `${index === 0 ? 'M' : 'L'} ${x(position).toFixed(2)} ${y(position).toFixed(2)}`).join(' ');
+    positions
+      .map((position, index) => {
+        const [x, y] = coordinates(position);
+        return `${index === 0 ? 'M' : 'L'} ${x} ${y}`;
+      })
+      .join(' ');
 
   if (feature.shape.kind === 'point') {
     const circles = feature.shape.positions
-      .map((position) => `<circle class="map-marker" cx="${x(position).toFixed(2)}" cy="${y(position).toFixed(2)}" r="4" />`)
+      .map((position) => {
+        const [cx, cy] = coordinates(position);
+        return `<circle class="map-marker" cx="${cx}" cy="${cy}" r="4" />`;
+      })
       .join('');
     return { d: '', circles, anchor: feature.shape.positions[0]! };
   }
@@ -543,7 +536,6 @@ function projectGeometry(feature: Feature, shift: boolean, frame: Frame, scale: 
   return { d, circles: '', anchor: feature.shape.polygons[0]![0]![0]! };
 }
 
-/** The projected SVG and the three numbers a tile layer needs to align to it. */
 export interface RenderedMap {
   readonly svg: string;
   readonly scale: number;
@@ -630,20 +622,6 @@ function formatCoordinates(feature: Feature): string {
   return positions.length > shown.length ? `${shown.join(' · ')} … (+${positions.length - shown.length})` : shown.join(' · ');
 }
 
-type ElementChild = ElementNode['children'][number];
-
-function text(value: string): ElementChild {
-  return { type: 'text', value };
-}
-
-function element(
-  tagName: string,
-  properties: ElementNode['properties'],
-  children: ElementNode['children'],
-): ElementNode {
-  return { type: 'element', tagName, properties, children };
-}
-
 function controlsMarkup(
   rendered: RenderedMap,
   context: EmbedContext,
@@ -681,11 +659,9 @@ export function geoMapPlugin(
       visit(node, ctx) {
         const code = node.children?.find((child) => child.type === 'element' && child.tagName === 'code');
         if (!code || code.type !== 'element') return;
-        const classes = code.properties?.['className'];
-        const list = Array.isArray(classes) ? classes.filter((name): name is string => typeof name === 'string') : [];
-        const data = code.data as Record<string, unknown> | undefined;
-        const language = list.find((name) => name === 'language-geojson' || name === 'language-map');
-        const fence = language === 'language-geojson' ? 'geojson' : language === 'language-map' ? 'map' : data?.['lang'];
+        const classes = asClassList(code.properties?.['className']);
+        const language = classes.find((name) => name === 'language-geojson' || name === 'language-map');
+        const fence = language === 'language-geojson' ? 'geojson' : language === 'language-map' ? 'map' : fenceLanguage(code.data);
         if (fence !== 'geojson' && fence !== 'map') return;
         const source = ctx.textContent(code).replace(/\n$/, '');
         const model = fence === 'geojson' ? parseGeojsonBlock(source) : parseMapBlock(source);
@@ -744,5 +720,3 @@ export function geoMapPlugin(
     },
   };
 }
-
-export { MERCATOR_MAX_LATITUDE, tileWorldSize };

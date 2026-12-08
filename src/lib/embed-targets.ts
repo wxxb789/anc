@@ -8,9 +8,12 @@
  * closed — a card links to `/private/` with only the author's written label,
  * and a graph omits the node entirely.
  *
- * Pure and artifact-free like `relations.ts`: callers pass the corpus in.
+ * Pure and artifact-free like `relations.ts`: callers pass the corpus in. The
+ * XML escaper and HAST builders every embed renderer splices with live here too,
+ * so cards, graphs and maps escape through one table.
  */
 
+import type { HastNode } from 'satteri';
 import { partLanguage, type Translation } from './translations.ts';
 import type { MapTilesConfig } from './map-tiles.ts';
 import type { ContentEntry } from './schema.ts';
@@ -152,4 +155,36 @@ export function boundText(value: string, limit: number): string {
   const collapsed = value.replace(/\s+/g, ' ').trim();
   const characters = [...collapsed];
   return characters.length <= limit ? collapsed : `${characters.slice(0, limit).join('')}…`;
+}
+
+const XML_ESCAPES: Readonly<Record<string, string>> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+
+export type ElementNode = Extract<HastNode, { type: 'element' }>;
+
+/** One child value of a HAST element. */
+export type ElementChild = ElementNode['children'][number];
+
+/** Escape the five characters that end text or an attribute value in markup. */
+export function escapeXml(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => XML_ESCAPES[character] ?? character);
+}
+
+/** A HAST element node. */
+export function element(
+  tagName: string,
+  properties: ElementNode['properties'],
+  children: ElementNode['children'],
+): ElementNode {
+  return { type: 'element', tagName, properties, children };
+}
+
+/** A HAST text child. */
+export function text(value: string): ElementChild {
+  return { type: 'text', value };
 }

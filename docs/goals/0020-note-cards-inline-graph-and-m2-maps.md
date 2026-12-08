@@ -243,11 +243,39 @@ stylesheets are outside the non-Pagefind budget.
 | `timeline.*.css` | 398 |
 | `formula.*.css` | 398 |
 | `cards.*.css` | 544 |
-| `map.*.css` | 702 |
-| **Total** | **13,494** |
+| `map.*.css` | 688 |
+| **Total** | **13,480** |
 
-The two new sheets add 1,246 B gzip and are linked only where their construct
+The two new sheets add 1,232 B gzip and are linked only where their construct
 exists. The total is 33% of the 40 KB budget.
+
+### Stage 2 simplification (`ce-simplify-code`)
+
+One behavior-preserving pass over the stage-1 diff, plus the renderer defect it
+found:
+
+- Shared `escapeXml`, the HAST `element`/`text` builders and the `ElementNode`
+  type live in `embed-targets.ts`; cards, graphs and maps carried three copies
+  of the same escaping table.
+- `asClassList`/`fenceLanguage` are exported from `markdown-plugins.ts` and
+  reused by the three fence plugins instead of three hand-rolled class/data
+  reads.
+- Inline-graph relation labels are one table feeding both the node label and
+  the explorer's `data-graph-relation-*` attributes.
+- Map geometry projects each position once, not twice; the concise `map` parser
+  reads each optional field once; `checkMap` reuses `tileOrigin`; the note page
+  passes its already-computed `lang` into the embed context.
+- Deleted dead surface: `tileWorldSize`, the `MERCATOR_MAX_LATITUDE` re-export,
+  an always-true `2 ** 20` tile clamp, six declaration-restating comments and
+  one repeated `figcaption` assertion (no coverage removed).
+- `map.css` dropped `:focus-visible` selectors already covered by `:focus`.
+- **Defect fixed:** `map-viewer.ts` created tile `<g>`/`<image>` elements in a
+  non-SVG namespace (`http://www.w3.org/2000/mapSvg`), so a configured tile
+  layer could never paint. Both now use the SVG namespace; the browser gate's
+  DOM-order, failed-tile and zero-request assertions are unchanged.
+
+Gates after the pass: `pnpm run verify` — 112 files / 1,507 passed / 38 skipped,
+exit 0; `pnpm run build:fixture` — 112 files / 1,540 passed / 5 skipped, exit 0.
 
 ### Limitations
 
