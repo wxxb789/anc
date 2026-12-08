@@ -13,7 +13,7 @@ accessible fallback remain available without JavaScript.
 | Document | Contract |
 | --- | --- |
 | [Architecture](architecture.md) | Product scope, ownership, source/IR/output boundaries |
-| [Media processing and delivery](media-pipeline.md) | Same-origin referenced images with captions, layout and WebP-first delivery (0009–0011 shipped); build-only static SVG rasterization and host-font coverage (0012 shipped); accepted target for 0013: opt-in R2 publishing |
+| [Media processing and delivery](media-pipeline.md) | Same-origin referenced images with captions, layout and WebP-first delivery (0009–0011 shipped); build-only static SVG rasterization and host-font coverage (0012 shipped); opt-in R2 publishing (0013 shipped); EXIF/GPS/XMP/IPTC removal on every published raster (0014 shipped) |
 | [Content semantics](content-semantics.md) | Publication, links, identity, aliases, tags |
 | [SQLite contract](sqlite-contract.md) | Exact schema, invariants, query semantics |
 | [Build and browser runtime](build-and-runtime.md) | Artifact binding, Worker protocol, loading, failure, caching |
@@ -61,7 +61,8 @@ for historical formats. Any future compatibility commitment needs its own decisi
   Goal 0009 shipped that path; Goal 0011 added the one pinned sharp-based encoder for JPEG
   and PNG WebP candidates, after authorization and with final-byte identity. Goal 0012
   shipped a self-contained static SVG as **build-only input**: policy-checked XML/CSS,
-  rasterized from bytes to lossless WebP, with the source never published. The
+  rasterized from bytes to lossless WebP, with the source never published. Goal 0014
+  strips EXIF/GPS/XMP/IPTC from every published raster, including passthrough bytes. The
   [media design](media-pipeline.md) does not authorize an image index, extra browser runtime,
   resize matrix, or image CDN requirement.
 - Every added structure must name its consumer and survive an ablation check.

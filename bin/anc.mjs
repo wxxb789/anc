@@ -3,10 +3,11 @@
  * The `anc` command: build a site from the directory the user
  * ran it in.
  *
- * This is TK-24's whole deliverable. Everything downstream — discovery,
- * exclusion, link resolution — is TK-26 onward; what this owns is the far
- * narrower question the adoption path stops on first: **when the package is
- * installed in somebody else's repository, where does the build think it is?**
+ * This file owns the packaged command surface. Discovery, exclusion, and link
+ * resolution live in `scripts/markdown-to-artifact.ts`; what this file owns for
+ * them is the far narrower question the adoption path stops on first: **when
+ * the package is installed in somebody else's repository, where does the build
+ * think it is?**
  *
  * ## The root decision
  *
@@ -87,15 +88,14 @@
  * giving the project two places a config lives. `astro.config.mjs` staying the
  * only one is worth more.
  *
- * ## What it does not do
+ * ## What it does now
  *
- * **It does not produce an artifact from Markdown.** That is TK-26. Until it
- * lands, `--content` is bridged by `scripts/markdown-to-artifact.ts`, which is
- * deliberately the narrowest thing that turns `.md` files into the existing
- * artifact shape so that this ticket's acceptance test can run end to end. It is
- * temporary and marked as such at its own definition.
+ * **It produces the artifact from Markdown.** `scripts/markdown-to-artifact.ts`
+ * is the producer this command runs: discovery, exclusion, link resolution,
+ * image authorization and the private artifact handoff. It is not a temporary
+ * bridge behind a future ticket.
  *
- * **It gives the site the user's identity, and did not until TK-31.** A site
+ * **It gives the site the user's identity.** A site
  * built here used to carry *this repository's*: this project's own name under
  * `.invalid` as its origin in every canonical link, feed id, sitemap `<loc>`,
  * and `robots.txt`; that same name as its site name; this owner's social card; and an
@@ -110,9 +110,9 @@
  * from *this* file is the `PUBLISH_CONFIG_DIR` assignment in `buildInto`, which
  * documents at its own site why it is an environment variable.
  *
- * Version 1 deliberately omits `og:image`: a package-owned default brands every
- * user's site, while a user-owned image requires a non-Markdown asset pipeline
- * and threat model that this Markdown-only release does not claim.
+ * This release deliberately omits a package-owned `og:image`: a default image
+ * would brand every user's site, and a user-owned social card is a separate
+ * product decision rather than a consequence of publishing article images.
  */
 
 import { cp, mkdir, mkdtemp, rm } from 'node:fs/promises';

@@ -1281,7 +1281,7 @@ test('a result excerpt carries public body text and links to a real route', asyn
     for (const excerpt of excerpts) {
       // The privacy properties the residue scan enforces over `dist/`, restated
       // for the one string the search UI puts on screen that no other gate sees.
-      assert.ok(!excerpt.includes('msw/'), `an excerpt carries a private marker: ${excerpt}`);
+      assert.ok(!excerpt.includes('/home/'), `an excerpt carries a private home path: ${excerpt}`);
       assert.ok(!excerpt.includes('[['), `an excerpt carries an unresolved wikilink: ${excerpt}`);
       assert.ok(!/[A-Za-z]:\\/.test(excerpt), `an excerpt carries a local path: ${excerpt}`);
       // The dialog's own chrome must never appear in an excerpt: it is on every

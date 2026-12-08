@@ -33,6 +33,11 @@ const hostile = await renderMarkdown(fixture('hostile.md'), { routeForSlug });
 // --- Supported constructs (requirements 15.1) ---------------------------------
 
 test('renders GFM tables with alignment preserved as a data attribute', () => {
+  assert.match(
+    kitchenSink.html,
+    /<div[^>]*class="table-scroll"[^>]*tabindex="0"[^>]*><table>/,
+    'a rendered table is not inside the focusable scroll container',
+  );
   assert.match(kitchenSink.html, /<table>/);
   assert.match(kitchenSink.html, /<th data-align="left">Language<\/th>/);
   assert.match(kitchenSink.html, /<th data-align="center">Runs at<\/th>/);
@@ -1041,7 +1046,7 @@ test('the shipped artifact renders clean of residue markers', async () => {
   const { entries, publishedAssets } = await import('../src/lib/content.ts');
   for (const entry of entries) {
     const rendered = await renderMarkdown(entry.markdown, { routeForSlug, publishedAssets });
-    for (const pattern of [/msw\//i, /\[\[/, /<script/i, /\son[a-z]+\s*=/i, /javascript:/i, /file:\/\//i]) {
+    for (const pattern of [/\[\[/, /<script/i, /\son[a-z]+\s*=/i, /javascript:/i, /file:\/\//i]) {
       assert.doesNotMatch(rendered.html, pattern, `entry "${entry.slug}" leaked ${pattern}`);
     }
     assert.doesNotMatch(rendered.html, /(?<![A-Za-z])[A-Za-z]:[\\/]/, `entry "${entry.slug}" leaked a drive path`);

@@ -94,19 +94,44 @@ test('no header name is set by more than one rule', () => {
   // "there is exactly one rule", which was true and sufficient while the file
   // had one; TK-08 added `/_astro/*` for the immutable hashed-asset cache, and
   // that rule shares no header name with the site-wide block. The direct form
-  // is the stricter one — it also rejects two *non*-overlapping patterns that
-  // set the same header, which the count never inspected.
-  const owner = new Map<string, string>();
+  // is the stricter one. The one deliberate exception is `Cache-Control` on
+  // disjoint content-addressed patterns, checked below by asking whether either
+  // regex can match the other's sample path.
+  /** The path a pattern matches, with its wildcards replaced by one segment. */
+  const sample = (pattern: string): string => pattern.replace(/\*/g, 'x').replace(/:\w+/g, 'x');
+  /** Whether two path patterns can match one request. */
+  const overlaps = (left: string, right: string): boolean => {
+    const regexp = (pattern: string): RegExp =>
+      new RegExp(
+        `^${pattern
+          .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+          .replace(/\*/g, '.*')
+          .replace(/:\w+/g, '[^/]+')}$`,
+      );
+    return regexp(left).test(sample(right)) || regexp(right).test(sample(left));
+  };
+  const owner = new Map<string, { pattern: string; value: string }[]>();
   for (const rule of RULES) {
     for (const name of rule.headers.keys()) {
-      const first = owner.get(name);
+      const existing = owner.get(name) ?? [];
+      const value = rule.headers.get(name)!;
+      // `Cache-Control` is the one header several rules may set, because the
+      // content-addressed directories are disjoint: `/_astro/*`, `/_assets/*`,
+      // and `/wasm/sqlite3.*.wasm` cannot match one request. Every prior rule
+      // is compared, not just the first, so a later overlapping pattern cannot
+      // slip through. A duplicate on patterns that *can* overlap is still the
+      // comma-join hazard.
+      const conflict = existing.find(
+        (prior) => !(name === 'Cache-Control' && prior.value === value && !overlaps(prior.pattern, rule.pattern)),
+      );
       assert.equal(
-        first,
+        conflict?.pattern,
         undefined,
-        `${name} is set by both "${first}" and "${rule.pattern}"; Cloudflare comma-joins them ` +
+        `${name} is set by both "${conflict?.pattern}" and "${rule.pattern}"; Cloudflare comma-joins them ` +
           'rather than picking the most specific — remove one or override with `! Header-Name`',
       );
-      owner.set(name, rule.pattern);
+      existing.push({ pattern: rule.pattern, value });
+      owner.set(name, existing);
     }
   }
 
@@ -123,15 +148,21 @@ test('the whole site is covered by the security rule', () => {
 
 test('hashed assets are cached immutably, and nothing else is', () => {
   // Requirements section 20: `public, max-age=31536000, immutable` for hashed
-  // assets. `/_astro/*` is exactly Astro's content-hashed output, so a changed
-  // file is a changed URL and a cached copy can never be stale.
+  // assets. Three rules qualify, each because the URL contains a digest of the
+  // exact bytes served: Astro's content-hashed `/_astro/*` output, the
+  // `/_assets/<sha256>-<name>` images, and the hashed `sqlite3.<sha256>.wasm`
+  // runtime. A changed file is a changed URL, so a cached copy can never be
+  // stale. The stable-named runtime members beside the WASM binary deliberately
+  // fall through to revalidation.
   const immutable = RULES.filter((rule) => rule.headers.get('Cache-Control')?.includes('immutable'));
   assert.deepEqual(
     immutable.map((rule) => rule.pattern),
-    ['/_astro/*'],
+    ['/_astro/*', '/_assets/*', '/wasm/sqlite3.*.wasm'],
     'exactly the content-hashed output directory may be cached immutably',
   );
-  assert.equal(immutable[0]!.headers.get('Cache-Control'), 'public, max-age=31536000, immutable');
+  for (const rule of immutable) {
+    assert.equal(rule.headers.get('Cache-Control'), 'public, max-age=31536000, immutable');
+  }
 
   // `/pagefind/*` must never join it. Only `index/` and `fragment/` are
   // content-hashed there; `pagefind-entry.json` and `wasm.*.pagefind` are

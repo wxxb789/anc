@@ -32,6 +32,7 @@ import {
   partLanguage,
   translate,
 } from '../src/lib/translations.ts';
+import { fixedPageLocale, fixedPageProse } from '../src/lib/fixed-pages.ts';
 import { REDIRECT_RULES } from '../src/lib/routes.ts';
 
 const SOURCE = fileURLToPath(new URL('../src/lib/translations.ts', import.meta.url));
@@ -490,7 +491,10 @@ test('no module outside the contract holds a chrome string of its own', () => {
    * documents on navigation-language routes; translating them is a content
    * decision this ticket does not own.
    */
-  const PROSE_PAGES = new Set(['about.astro', 'privacy.astro']);
+  // `fixed-pages.ts` holds the same long-form prose for `/about/` and
+  // `/privacy/`, moved out of the two `.astro` files so the pages can resolve a
+  // locale. It is a prose module, not a chrome table.
+  const PROSE_PAGES = new Set(['about.astro', 'privacy.astro', 'fixed-pages.ts']);
 
   const files: string[] = [];
   const walk = (directory: URL, prefix: string): void => {
@@ -556,5 +560,37 @@ test('no module outside the contract holds a chrome string of its own', () => {
         );
       }
     }
+  }
+});
+
+/**
+ * The two shipped prose routes follow the configured site language.
+ *
+ * `/about/` and `/privacy/` are not chrome, but their `lang` attribute and
+ * prose are a reader-facing localization decision: a site built as `zh-CN`
+ * must not serve English boilerplate with Chinese navigation around it. The
+ * Chinese and English structures are asserted to have the same block count, so
+ * a paragraph added to one locale and not the other fails here rather than
+ * shipping a silently stale translation.
+ */
+test('fixed prose pages resolve English or Simplified Chinese from the site language', () => {
+  for (const language of ['zh', 'zh-CN', 'zh-cn', 'zh-Hans-CN', 'zho']) {
+    assert.equal(fixedPageLocale(language), 'zh-CN', `${language} did not resolve to Chinese prose`);
+  }
+  for (const language of ['en', 'en-GB', 'fr', 'de-AT']) {
+    assert.equal(fixedPageLocale(language), 'en', `${language} did not resolve to English prose`);
+  }
+
+  for (const kind of ['about', 'privacy'] as const) {
+    const en = fixedPageProse(kind, 'en');
+    const zh = fixedPageProse(kind, 'zh-CN');
+    assert.notEqual(zh.heading, en.heading, `${kind}: both locales render the same heading`);
+    assert.notEqual(zh.description, en.description, `${kind}: both locales render the same description`);
+    assert.equal(zh.blocks.length, en.blocks.length, `${kind}: the locales have different block shapes`);
+    assert.deepEqual(
+      zh.blocks.map((block) => block.kind),
+      en.blocks.map((block) => block.kind),
+      `${kind}: the locales disagree about which blocks are headings`,
+    );
   }
 });

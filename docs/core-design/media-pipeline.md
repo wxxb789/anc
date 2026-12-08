@@ -1,12 +1,14 @@
 # Media processing and delivery
 
-Status: accepted design for Goals 0009–0013, 2026-11-08.
-**Goals 0009, 0010, 0011 and 0012 are implemented and verified**; their completion
+Status: implemented design for Goals 0009–0014, updated 2026-12-08.
+**Goals 0009–0014 are implemented and verified**; their completion
 records ([0009](../goals/archive/0009-zero-config-static-images.md),
-[0010](../goals/archive/0010-readable-image-figures.md) and
-[0011](../goals/archive/0011-webp-first-image-delivery.md)) carry the evidence, and
-[0012](../goals/archive/0012-safe-svg-rasterization.md) and
-[0013](../goals/archive/0013-optional-managed-image-hosting.md) report their own. Every
+[0010](../goals/archive/0010-readable-image-figures.md),
+[0011](../goals/archive/0011-webp-first-image-delivery.md),
+[0012](../goals/archive/0012-safe-svg-rasterization.md),
+[0013](../goals/archive/0013-optional-managed-image-hosting.md), and
+[0014](../goals/archive/0014-stranger-clean-publication-surface.md)) report their
+own evidence. Every
 section below describes an implemented contract; 0013 shipped in `0.0.3` with its live
 R2/custom-domain round trip recorded as an unverified gap.
 
@@ -43,11 +45,13 @@ Order of outcomes:
      infers `Content-Type` from it. The name is percent-encoded in the URL while
      the staged file keeps the raw bytes, so `#`, `&`, `?` and `%` round-trip
      through the artifact, the copy step, and the exact output inventory.
-   - Bytes are copied byte-identically: no transcoding, resize, or metadata
-     rewrite. (This is Goal 0009's contract; Goal 0011 adds a WebP candidate for
-     JPEG and PNG before publication, with the exemptions in its row below.) An animated GIF or WebP keeps every frame. **This phase is not
-     metadata sanitization** — a passthrough photo keeps its EXIF/GPS, and a
-     later privacy policy that strips it is a separate product decision.
+   - Goal 0009's contract was byte-identical copying: no transcoding, resize, or
+     metadata rewrite. Goal 0011 adds a WebP candidate for JPEG and PNG before
+     publication, with the exemptions in its row below, and Goal 0014 adds
+     container-level metadata removal for every published raster. An animated
+     GIF or WebP keeps every frame; its ancillary EXIF/XMP chunks are removed
+     without touching the frame table. Passthrough no longer means "the
+     source's camera metadata ships too".
    - The bytes are staged beside the private artifact and emitted after Astro
      empties the output directory; the exact output inventory owns `/_assets/`
      (a declared file must be present and hash to its digest, and an undeclared
@@ -75,7 +79,7 @@ Order of outcomes:
 4. **0012 — shipped:** self-contained *static* SVG is accepted as **build-only
    input** and becomes lossless WebP; the original SVG is never served. The
    subset, refusals, budgets and font gate are in the 0012 section below.
-5. **0013:** later, an explicitly authorized external storage/publication flow
+5. **0013 — shipped:** an explicitly authorized external storage/publication flow
    may replace the delivery location. Local same-origin output remains default.
 
 These outcomes must not be implemented as parallel image pipelines. A single
@@ -172,10 +176,11 @@ The implemented reading rules are deliberately narrow:
   reserve their ratio without overflow or distortion. A malformed dimension
   header yields no attributes, never a guess. It does not fail the build on its
   own, but it does not excuse an incomplete container: the completeness gate
-  described under 0011 refuses truncated source bytes before publication. So
-  does an orientation or transform that would make the stored pixels differ from
-  the displayed pixels — a JPEG/WebP/PNG EXIF orientation other than 1, or an
-  AVIF `irot`/`imir` — because a transposed pair would reserve the wrong box.
+  described under 0011 refuses truncated source bytes before publication. Since
+  0014, a still JPEG/PNG/WebP whose EXIF orientation is not 1 is re-encoded
+  upright before publication, so the header pair it emits is the displayed pair.
+  An AVIF carrying `irot`/`imir` still yields no attributes unless the reader
+  applies the transform; a transposed pair would reserve the wrong box.
 - **Loading follows rendered order.** The first `<img>` that keeps a source is
   `loading="eager"`; every later one is `loading="lazy"`; all are
   `decoding="async"`. No IntersectionObserver, placeholder script, or client-side
@@ -207,10 +212,10 @@ Initial encoding policy is deliberately small:
 | --- | --- | --- |
 | JPEG (ordinary photo) | Lossy WebP at quality 80, effort 4 | Keep WebP only if its emitted bytes are smaller and libwebp can represent the dimensions; otherwise retain the original JPEG. Visual acceptability is a fixture-qualification gate, not a per-build comparison |
 | 8-bit PNG (screenshot, text, diagrams, alpha) | Lossless WebP, effort 4 | Compare actual published bytes with PNG; keep PNG if there is no saving or libwebp cannot represent the dimensions. Lossless conversion preserves displayed pixels and alpha. Only 8-bit samples with a colour model WebP lossless carries faithfully |
-| 16-bit or other-depth PNG | Unchanged | WebP lossless is 8-bit; an encoder candidate would reduce visible values. Publish the PNG bytes exactly |
-| Existing WebP or AVIF | Unchanged | Do not pay for speculative generation loss or re-encode an already effective format |
-| Animated GIF / animated WebP / animated PNG | Unchanged | No first-frame-only conversion, lost timing, changed loop count, or unreviewed full-animation encoder cost. APNG is detected structurally because sharp does not report its frame count |
-| Static GIF | Unchanged | No policy row selects an encoder for it; the file is copied byte-identically |
+| 16-bit or other-depth PNG | Unchanged | WebP lossless is 8-bit; an encoder candidate would reduce visible values. Publish the PNG container with metadata removed |
+| Existing WebP or AVIF | Unchanged container and bitstream, metadata removed | Do not pay for speculative generation loss or re-encode an already effective format. EXIF/XMP chunks and their VP8X/ISOBMFF declarations are removed (0014) |
+| Animated GIF / animated WebP / animated PNG | Unchanged frames, metadata removed | No first-frame-only conversion, lost timing, changed loop count, or unreviewed full-animation encoder cost. APNG is detected structurally because sharp does not report its frame count. An ancillary chunk is dropped, never a frame |
+| Static GIF | Unchanged container, metadata removed | No policy row selects an encoder for it; comment and XMP application extensions are dropped |
 | Any decoded invalid/corrupt or structurally incomplete image | Build failure | Never put unidentified, truncated, or unsafe bytes into public assets. A header read is not evidence the container is complete |
 
 Before any image reaches a pixel decode or encoder, one structural gate checks the container
@@ -240,12 +245,33 @@ using lossless WebP for an image just because it can be decoded as PNG.
 When transcoding JPEG, apply its EXIF orientation before removing metadata so
 the displayed orientation remains unchanged. Preserve intended color behavior
 and alpha; validate the resulting image's actual dimensions, orientation and
-format, not only its encoder call status. Sharp normally strips source metadata
-from *transcoded* output. **Unchanged original bytes still carry their original
-metadata (potentially EXIF/GPS): ANC does not promise automatic metadata
-scrubbing for passthrough assets.** A future privacy policy that requires
-unconditional stripping is a distinct product trade-off, not a silent
-consequence of "WebP preferred".
+format, not only its encoder call status.
+
+### 0014 — Metadata-free publication on every raster path
+
+**Implemented 2026-12-08.** A published raster carries no camera, location, or
+author metadata, whichever policy row selected it. `src/lib/media-metadata.ts` is a
+container walker, not an encoder: it removes JPEG `APP1`/`APP13`/`COM` and
+unknown `APPn` segments (keeping `APP0`, the ICC `APP2`, and `APP14`); PNG
+`eXIf`, `tEXt`, `zTXt`, `iTXt`, `tIME` and unknown ancillary chunks (keeping
+`iCCP`, the colour chunks, and APNG frame chunks); WebP `EXIF`/`XMP ` chunks
+plus the VP8X flags that advertise them; and AVIF `Exif`/XMP items with their
+`iloc` extents, `iref` edges, and a same-size `free` box so absolute offsets do
+not move. GIF comment and XMP application extensions are removed.
+
+- **Orientation is not metadata to keep.** EXIF orientation is the display
+  contract, so a still JPEG/PNG/WebP whose orientation is not 1 is re-encoded in
+  its own container *after* `autoOrient`, and the emitted header is validated
+  against the displayed size. An animated container that declares orientation
+  fails closed (`corrupt`): rotating every frame without changing timing is not
+  a container rewrite, and publishing it unrotated would change what a reader
+  sees. AVIF's `irot`/`imir` are transform properties and are kept.
+- **Colour is kept.** ICC profiles are colour fidelity, not author data. A
+  transcode converts to sRGB and attaches no profile; a passthrough keeps its
+  ICC chunk. Pixels are not decoded on the strip path.
+- **Failing closed is the only fallback.** A container this walker cannot parse
+  is refused as `corrupt`; the build never publishes the source bytes when the
+  strip returned nothing.
 
 Hash the **final emitted bytes** for public identity, and deduplicate identical
 outputs. A private per-build source-byte cache may avoid repeated transformations

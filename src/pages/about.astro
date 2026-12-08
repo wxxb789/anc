@@ -2,99 +2,41 @@
 /**
  * What this site is, for a reader who did not build it.
  *
- * **Rewritten by TK-31, because every substantive claim it made was false.**
- * The previous version told a reader that "every page here is a note that was
- * reviewed and explicitly approved for publication, one item at a time" and
- * that a note "appears here only because it was named on an explicit approval
- * list". That described the retired owner-specific bridge. This tool publishes a directory
- * of Markdown by default and withholds what the user's `publish.config.yaml`
- * excludes — the opposite arrangement — so the sentence a reader consults *to
- * find out whether the boundary is trustworthy* was the sentence that lied
- * about which direction it runs.
+ * The prose lives in `src/lib/fixed-pages.ts`, in English and Simplified
+ * Chinese, and the route resolves it from the configured site language. That
+ * replaced an English-only page that hardcoded `lang="en"` even when the build
+ * was configured as `language: zh-CN`: a Chinese reader got Chinese navigation
+ * around English boilerplate, and `RESERVED_SLUGS` forbids them from replacing
+ * `about.md` with their own.
  *
- * **A shipped page rather than a Markdown note the user seeds.** The plan
- * (§4.4) proposes deleting both prose pages and having `init` write them into
- * the notes repository. That is the better end state and it is not reachable
- * from here: `init` does not exist yet — it is TK-32's — and deleting the pages
- * now would remove `/about/` and `/privacy/` from `SITE_MAP` and from three
- * gates, leaving a build with no privacy statement at all in the interval. A
- * page that is true is worth more than a page that is absent, and the sentences
- * below are true of *every* build this tool produces rather than of one corpus.
- *
- * **So it says only what the tool guarantees.** Every claim here is a property
- * of the generator — static output, no analytics, no third-party requests,
- * exclusion by configuration — and none of it describes the user's own
- * editorial process, which this repository cannot know and must not narrate on
- * their behalf. Where the honest answer depends on the operator, it says so and
- * points at them rather than inventing a policy.
- *
- * The prose is in the navigation language and is not translated, which is the
- * same treatment `tests/translations.test.ts` records for this file: it is a
- * document rather than chrome, and translating a document is a content decision
- * this ticket does not own.
- *
- * **The withheld-link paragraph was rewritten on 2026-08-17** and it is the one
- * claim here a reader could previously have been misled by. It said a link to an
- * unpublished note "is not rendered as a link" and that "their content, their
- * number, or that any exist" is not represented. Both became false when the
- * owner made those links live: they are anchors now, they land on `/private/`,
- * and a link's text is routinely the note's own path — so a reader can count
- * them and read where they lived. The paragraph says that plainly, because a
- * reader consulting this page to calibrate trust is exactly the person the
- * omission would cost.
+ * Every claim in the prose is a property of the generator — static output, no
+ * analytics, no third-party requests, exclusion by configuration — and none of
+ * it describes the user's own editorial process, which this repository cannot
+ * know and must not narrate on their behalf. Where the honest answer depends on
+ * the operator, the page says so rather than inventing a policy.
  */
 import Layout from '../layouts/Layout.astro';
-import { DEFAULT_NAV_LANGUAGE } from '../lib/translations.ts';
+import { fixedPageLocale, fixedPageProse } from '../lib/fixed-pages.ts';
+import { NAV_LANGUAGE } from '../lib/translations.ts';
 import { SITE_NAME, TITLE_SUFFIX } from '../lib/site.ts';
+
+const prose = fixedPageProse('about', NAV_LANGUAGE, SITE_NAME);
+const lang = fixedPageLocale(NAV_LANGUAGE);
 ---
 
-{/* The prose below is English whatever the site language, so the page says so. */}
-<Layout
-  title={`About${TITLE_SUFFIX}`}
-  lang={DEFAULT_NAV_LANGUAGE}
-  description="What this site is, and how its pages came to be here."
->
+<Layout title={`${prose.title}${TITLE_SUFFIX}`} lang={lang} description={prose.description}>
   <article class="prose">
-    <h1>About</h1>
-
-    <p>
-      {SITE_NAME} is a reading site. Each page is a note written in Markdown and published as a
-      static page, generated ahead of time rather than assembled when you ask for it.
-    </p>
-
-    <h2>How pages get here</h2>
-
-    <p>
-      The site is built from a set of notes written in Markdown. Publication is the default: a note
-      becomes a page unless it was explicitly excluded, and the person who runs the build chooses
-      what to exclude by listing patterns in a configuration file, or by marking an individual note.
-      An excluded note produces no page, no search entry, and none of its content appears here.
-    </p>
-
-    <p>
-      Links between notes are resolved when the site is built. A link whose target was not
-      published points at a page saying so, rather than at the note — so following one cannot
-      lead to something that is not here.
-    </p>
-
-    <p>
-      One thing this site does still show you about an unpublished note is the words a published
-      note used to refer to it. That link keeps its text exactly as the author wrote it, which
-      often means the note's own name and the path it had among the author's notes. It is the
-      author's writing rather than anything read from the note it names, and nothing else about
-      unpublished notes — their content, their titles, their number — is represented here.
-    </p>
-
-    <h2>How it is built</h2>
-
-    <p>
-      Every page is generated ahead of time and served as a static file. There is no server-side
-      application, no database behind a page view, and no account system. Reading, navigating,
-      following links, and browsing backlinks all work with JavaScript turned off.
-    </p>
-
-    <p>
-      For what this site does and does not collect, see <a href="/privacy/">Privacy</a>.
-    </p>
+    <h1>{prose.heading}</h1>
+    {prose.blocks.map((block) =>
+      block.kind === 'h2' ? (
+        <h2>
+          {block.parts.map((part) => (typeof part === 'string' ? part : <a href={part.href}>{part.label}</a>))}
+        </h2>
+      ) : (
+        <p>
+          {block.parts.map((part) => (typeof part === 'string' ? part : <a href={part.href}>{part.label}</a>))}
+        </p>
+      ),
+    )}
   </article>
 </Layout>

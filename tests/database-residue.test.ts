@@ -176,16 +176,17 @@ test('a marker split across an overflow-page boundary fails the scan', () => {
  * A marker only inline markup joins is found, from stored Markdown.
  *
  * TK-29's surface, moved from the search index into the corpus. A body written
- * `ms**w/s**ecret` renders as `ms<strong>w/s</strong>ecret`, whose text is
- * `msw/secret`; today a Pagefind fragment stores that joined form and the scan
- * reads it there. A database stores the Markdown source, where the marker
- * appears in no form — and the joining then happens in the reader's browser,
- * downstream of every gate.
+ * A body writing `/home/` + strong emphasis + `/private` renders as
+ * `/home/<strong>someone</strong>/private`,
+ * whose text is `/home/someone/private`; today a Pagefind fragment stores that
+ * joined form and the scan reads it there. A database stores the Markdown
+ * source, where the marker appears in no form — and the joining then happens in
+ * the reader's browser, downstream of every gate.
  *
  * The three delimiters here are the ones the shipped renderer was **measured**
- * to consume: `ms**w/s**ecret`, `ms*w/s*ecret` and ``ms`w/s`ecret`` all reach
- * the page as the marker, while `ms__w/s__ecret` and `ms_w/s_ecret` do not,
- * because CommonMark does not open intra-word emphasis on underscores.
+ * to consume: `**`, `*` and a backtick all reach the page without their
+ * delimiters, while `__` and `_` do not, because CommonMark does not open
+ * intra-word emphasis on underscores.
  *
  * **Mutation watched fail:** dropping the `joinedForms` term from the database
  * branch's `forms` turns this red on all three, and leaves the overflow-boundary
@@ -198,20 +199,23 @@ test('a marker only inline markup joins fails the scan, from a database', () => 
     const database = new DatabaseSync(path);
     database.exec('CREATE TABLE notes(slug TEXT, markdown TEXT)');
     const insert = database.prepare('INSERT INTO notes VALUES(?,?)');
-    insert.run('a', 'A path ms**w/s**ecret here.');
-    insert.run('b', 'A path ms*w/s*ecret here.');
-    insert.run('c', 'A path ms`w/s`ecret here.');
+    insert.run('a', 'A path /home/**someone**/private here.');
+    insert.run('b', 'A path /home/*someone*/private here.');
+    insert.run('c', 'A path /home/`someone`/private here.');
     database.close();
 
     assert.ok(
-      !readFileSync(path).includes('msw/'),
+      !readFileSync(path).includes('/home/someone/private'),
       'the fixture spells the marker contiguously, so a raw byte scan would catch it and this ' +
         'gate proves nothing about the joined form',
     );
 
     const { findings } = scanResidue(directory);
     assert.ok(
-      findings.some((finding) => finding.startsWith('notes.sqlite3') && finding.includes('msw/')),
+      findings.some(
+        (finding) =>
+          finding.startsWith('notes.sqlite3') && finding.includes('absolute home-directory path'),
+      ),
       `a marker split by inline markup shipped in a database past the scan: ${findings.join('; ')}`,
     );
   });
@@ -222,10 +226,10 @@ test('a marker only inline markup joins fails the scan, from a database', () => 
  *
  * The inflate branch used to test `pagefind/*.pf_fragment`, which was safe only
  * while every compressed member in the artifact was third-party. Measured on a
- * database: `msw/`, `javascript:` and `C:/` are all present in its raw bytes,
- * all absent once it is gzipped, and all present again after inflating — so
- * shipping the corpus precompressed would have put it behind a layer the scan
- * structurally could not open.
+ * database: a home path, `javascript:` and `C:/` are all present in its raw
+ * bytes, all absent once it is gzipped, and all present again after inflating —
+ * so shipping the corpus precompressed would have put it behind a layer the
+ * scan structurally could not open.
  *
  * **The non-vacuity check routes through the scan, not around it.** It asserts
  * the compressed bytes do *not* spell the marker rather than calling
@@ -243,7 +247,9 @@ test('a gzipped database is inflated, not skipped', () => {
     const plain = join(directory, 'plain.sqlite3');
     const database = new DatabaseSync(plain);
     database.exec('CREATE TABLE notes(markdown TEXT)');
-    database.prepare('INSERT INTO notes VALUES(?)').run('a body carrying msw/secret');
+    database
+      .prepare('INSERT INTO notes VALUES(?)')
+      .run('a body carrying /home/someone/private');
     database.close();
 
     const raw = readFileSync(plain);
@@ -252,14 +258,16 @@ test('a gzipped database is inflated, not skipped', () => {
     writeFileSync(compressed, gzipSync(raw));
 
     assert.ok(
-      !readFileSync(compressed).includes('msw/'),
+      !readFileSync(compressed).includes('/home/someone/private'),
       'the compressed fixture still spells the marker, so the inflate is not what this gate reads',
     );
 
     const { findings } = scanResidue(directory);
     assert.ok(
       findings.some(
-        (finding) => finding.startsWith('notes.sqlite3.gz') && finding.includes('msw/'),
+        (finding) =>
+          finding.startsWith('notes.sqlite3.gz') &&
+          finding.includes('absolute home-directory path'),
       ),
       `a gzipped database shipped past the scan: ${findings.join('; ')}`,
     );
@@ -274,28 +282,18 @@ test('a gzipped database is inflated, not skipped', () => {
  * `fts5(body, content='')`: `SELECT body` returns `null` for every row and
  * `snippet()` returns `null`, so there is no text to read; and its stored terms
  * are not byte-findable either, because `unicode61` strips the separators every
- * rule keys on — `msw/` absent while `msw` present, `javascript:` absent while
- * `javascript` present, `C:/` absent — and prefix compression stores a term
- * sharing a prefix with its neighbour as a suffix only, so
- * `zzqalpha zzqalphabet zzqalphabetical` leaves only `zzqalpha` findable.
+ * rule keys on — `/home/someone/private` is stored as three bare words — and
+ * prefix compression stores a term sharing a prefix with its neighbour as a
+ * suffix only, so `zzqalpha zzqalphabet zzqalphabetical` leaves only
+ * `zzqalpha` findable.
  *
  * This is property 1 of `scripts/scan-residue.ts`'s header applied to a carrier
  * rather than to a file: an artifact the scan cannot see through is named, never
  * skipped. Both halves of "unreadable" are asserted, because a finding raised
  * for some other reason would satisfy the last assertion alone.
  *
- * **Mutation watched fail:** removing the `fts5vocab` read — so the index's
- * terms go unread — turns this red.
- *
- * **And a mutation that stays green, recorded because it is the informative
- * kind:** deleting the `textValues === 0` branch leaves this gate green, because
- * the orphan check downstream reaches the same conclusion by a different route.
- * A contentless index's terms belong to no readable table, so they are all
- * orphans. The edit was confirmed to execute; the two branches genuinely
- * overlap on this input and diverge elsewhere — the orphan check needs
- * enumerable terms, and the `textValues` branch catches a virtual table that
- * yields rows and no text at all, including one that is not FTS5 and has no
- * vocabulary to read. Neither is redundant; on this fixture either suffices.
+ * **Mutation watched fail:** deleting the `textValues === 0` branch turns this
+ * red, because the index yields rows and no text at all.
  */
 test('a search index the scan can neither read nor grep fails by name', () => {
   scratch('tk38-fts-', (directory) => {
@@ -305,11 +303,13 @@ test('a search index the scan can neither read nor grep fails by name', () => {
     database.exec('CREATE TABLE notes(markdown TEXT)');
     database.prepare('INSERT INTO notes VALUES(?)').run('ordinary prose with nothing in it');
     database.exec(`CREATE VIRTUAL TABLE search USING fts5(body, content='')`);
-    database.prepare('INSERT INTO search(rowid, body) VALUES(?,?)').run(1, 'a path msw/secret here');
+    database
+      .prepare('INSERT INTO search(rowid, body) VALUES(?,?)')
+      .run(1, 'a path /home/someone/private here');
     database.close();
 
     assert.ok(
-      !readFileSync(path).includes('msw/'),
+      !readFileSync(path).includes('/home/someone/private'),
       'the tokenizer left the marker contiguous in the file, so the byte pass would catch it and ' +
         'this index is not the unreadable case',
     );
@@ -594,7 +594,7 @@ test('a BLOB body is scanned, compressed or not', () => {
     const database = new DatabaseSync(path);
     database.exec('CREATE TABLE notes(slug TEXT, body BLOB)');
     const insert = database.prepare('INSERT INTO notes VALUES(?,?)');
-    insert.run('plain', Buffer.from('a path msw/secret here'));
+    insert.run('plain', Buffer.from('a scheme javascript:alert(1) here'));
     insert.run('gzipped', gzipSync(Buffer.from('another path /home/someone/private here')));
     database.close();
 
@@ -606,7 +606,7 @@ test('a BLOB body is scanned, compressed or not', () => {
 
     const { findings } = scanResidue(directory);
     assert.ok(
-      findings.some((finding) => finding.includes('msw/')),
+      findings.some((finding) => finding.includes('javascript: URL')),
       `a plain BLOB body shipped unscanned: ${findings.join('; ')}`,
     );
     assert.ok(
@@ -617,105 +617,13 @@ test('a BLOB body is scanned, compressed or not', () => {
 });
 
 /**
- * A full-text index's own terms are read, so a withdrawn body cannot ship in one.
- *
- * An index is a second copy of the corpus and it does not have to agree with the
- * first. Measured: index a note, rewrite the source row without reindexing, then
- * `VACUUM`. `SELECT` returns the *new* body, an `integrity-check` passes without
- * noticing, prefix compression keeps the old terms out of the file's bytes — and
- * a reader recovers `msw path secret someone` from the shipped artifact in one
- * statement through `fts5vocab`.
- *
- * That is the free-page case again in a different store: a payload no `SELECT`
- * reaches and no byte read spells. So the terms are read where they are stored,
- * through `fts5vocab`, and checked against the text the tables yielded.
- *
- * **The index is named rather than a rule firing on a term**, and that is the
- * tokenizer's doing: `unicode61` strips the `/`, so `msw/secret` is stored as
- * `msw` and `secret` and no marker rule can match either. What is detectable is
- * the *disagreement* — a term no readable text accounts for. A fresh index has
- * none, measured for external-content, owned-content and contentless alike, so
- * the check costs nothing on a database whose index matches its corpus. The
- * distinction matters for anyone changing this later: the fix is not to add a
- * rule for `msw`.
- *
- * **Mutation watched fail:** removing the `fts5vocab` read from `databaseText`
- * turns this red — the withdrawn terms ship and the scan reports clean. So does
- * letting the shadow tables into the orphan corpus, which is subtler and was a
- * real defect: an FTS5 `_data` blob stores the term list, so every term finds
- * itself there and no index can ever have an orphan.
- */
-test('terms left in a stale search index fail the scan', () => {
-  scratch('tk38-vocab-', (directory) => {
-    distWithIndex(directory);
-    const path = join(directory, 'notes.sqlite3');
-    const database = new DatabaseSync(path);
-    database.exec('CREATE TABLE notes(markdown TEXT)');
-    database.prepare('INSERT INTO notes VALUES(?)').run('a path msw/secret here');
-    database.exec(
-      `CREATE VIRTUAL TABLE search USING fts5(markdown, content='notes', content_rowid='rowid')`,
-    );
-    database.exec(`INSERT INTO search(search) VALUES('rebuild')`);
-    // The note is withdrawn from the corpus without the index being rebuilt.
-    database.exec(`UPDATE notes SET markdown='an innocuous replacement body'`);
-    database.exec('VACUUM');
-    database.close();
-
-    // Three halves of the fixture's own shape. The live row must be clean, or a
-    // plain row scan catches it; the bytes must not spell the term, or the byte
-    // pass does; and the withdrawn text must genuinely still be recoverable by a
-    // reader, or there is nothing here to fail on.
-    const reader = new DatabaseSync(path);
-    const live = reader.prepare('SELECT markdown FROM notes').all() as { markdown: string }[];
-    // `main` named explicitly: an `fts5vocab` table created in `temp` resolves
-    // its target in `temp` too, and the qualified form fails outright.
-    reader.exec(`CREATE VIRTUAL TABLE temp.terms USING fts5vocab(main, search, 'row')`);
-    const terms = (reader.prepare('SELECT term FROM temp.terms').all() as { term: string }[]).map(
-      ({ term }) => term,
-    );
-    // Dropped before closing: on Windows a live virtual table keeps a handle on
-    // the file, and `scratch`'s `rmSync` then fails with EPERM after every
-    // assertion has already passed — a red result that says nothing about the
-    // property.
-    reader.exec('DROP TABLE temp.terms');
-    reader.close();
-    assert.ok(
-      !live.some((row) => row.markdown.includes('msw')),
-      'the live row still carries the marker, so this fixture does not isolate the index',
-    );
-    assert.ok(
-      !readFileSync(path).includes('msw/'),
-      'the file spells the withdrawn marker, so the byte pass would catch it and the index is not ' +
-        'what this gate measures',
-    );
-    assert.ok(
-      terms.includes('msw') && terms.includes('secret'),
-      `the withdrawn note left no recoverable terms, so this fixture carries no case: ${terms.join(' ')}`,
-    );
-
-    const { findings } = scanResidue(directory);
-    assert.ok(
-      findings.some(
-        (finding) => finding.includes('notes.sqlite3') && finding.includes('"search"'),
-      ),
-      `terms left in a stale search index shipped past the scan: ${findings.join('; ')}`,
-    );
-  });
-});
-
-/**
  * A search index that agrees with its corpus is not reported.
  *
  * The other half of the gate above, and the reason it is a separate test: a
- * check that names *every* index would satisfy that one while making the scan
- * unusable, because a build's own search index would fail its own build. This
- * is the control that the orphan check discriminates rather than blankets —
- * three index shapes that all carry the marker legitimately, each of which the
- * scan must catch through the ordinary rules and none of which it may name as
- * unreadable.
- *
- * **Mutation watched fail:** reporting any index with terms — dropping the
- * orphan comparison and pushing every candidate — turns this red on all three.
+ * check that names *every* virtual table would satisfy that one while making
+ * the scan unusable, because an index whose rows are readable fails its own
+ * build. Both index shapes here carry the marker legitimately; the scan must
+ * catch it through the ordinary rules and must not name the table unreadable.
  */
 test('a search index matching its corpus is not reported as unreadable', () => {
   for (const [label, build] of [
@@ -732,7 +640,9 @@ test('a search index matching its corpus is not reported as unreadable', () => {
       'owned content',
       (database: DatabaseSync): void => {
         database.exec('CREATE VIRTUAL TABLE search USING fts5(body)');
-        database.prepare('INSERT INTO search(body) VALUES(?)').run('a path msw/secret here');
+        database
+          .prepare('INSERT INTO search(body) VALUES(?)')
+          .run('a path /home/someone/private here');
       },
     ],
   ] as const) {
@@ -740,7 +650,7 @@ test('a search index matching its corpus is not reported as unreadable', () => {
       distWithIndex(directory);
       const database = new DatabaseSync(join(directory, 'notes.sqlite3'));
       database.exec('CREATE TABLE notes(markdown TEXT)');
-      database.prepare('INSERT INTO notes VALUES(?)').run('a path msw/secret here');
+      database.prepare('INSERT INTO notes VALUES(?)').run('a path /home/someone/private here');
       build(database);
       database.exec('VACUUM');
       database.close();
@@ -753,7 +663,7 @@ test('a search index matching its corpus is not reported as unreadable', () => {
       // And the marker it legitimately carries is still caught, so this gate
       // cannot pass by the scan having gone quiet altogether.
       assert.ok(
-        findings.some((finding) => finding.includes('msw/')),
+        findings.some((finding) => finding.includes('absolute home-directory path')),
         `the ${label} fixture's own marker was not found, so this gate proves nothing: ${findings.join('; ')}`,
       );
     });
@@ -777,7 +687,7 @@ test('a WAL-mode database is refused without creating a sidecar', () => {
     const database = new DatabaseSync(path);
     database.exec('PRAGMA journal_mode=WAL');
     database.exec('CREATE TABLE notes(markdown TEXT)');
-    database.prepare('INSERT INTO notes VALUES(?)').run('a path msw/secret here');
+    database.prepare('INSERT INTO notes VALUES(?)').run('a path /home/someone/private here');
     database.exec('PRAGMA wal_checkpoint(TRUNCATE)');
     database.close();
 

@@ -52,7 +52,7 @@ Do not serialize those batches into a new public JSON file or corpus-sized JS ob
 | Capability | Owner | Reason |
 | --- | --- | --- |
 | Publication selection and link resolution | Producer | Requires source and exclusion context unavailable to the browser |
-| Referenced local media (target after Goal 0009) | Producer and static host | The producer authorizes and emits only referenced publishable bytes; the existing host serves them without a storage adapter or client runtime |
+| Referenced local media (shipped in Goals 0009–0014) | Producer and static host | The producer authorizes and emits only referenced publishable bytes, strips camera/location metadata before publication, and the existing host serves them without a storage adapter or client runtime |
 | Article body, headings, footnotes, page language | IR and Astro | One content rendering path; effective language is also projected for browser labels |
 | Preview title, excerpt, author-ordered aliases and effective note language | SQLite | Shared lookup model including mixed-language accessibility |
 | Outgoing, backlinks, local/global graph | SQLite queries | One edge set and one relationship meaning |
@@ -82,11 +82,11 @@ It does forbid a second corpus index with the same lookup or adjacency facts.
   obligation to preserve a historical Node minimum or add a fallback SQLite driver.
 - Use the [media design](media-pipeline.md) for the local-image contract: no image host
   required, one pinned sharp-based build-time encoder for JPEG/PNG WebP candidates, and SVG
-  converted to WebP only after SVG safety controls pass 0012. Goals 0009–0011 have shipped
-  the referenced-only, same-origin, content-addressed raster path, its caption/layout
-  reading rules and the WebP-preferred policy. 0012–0013 have not, so nothing here
-  authorizes a resize matrix, an SVG rasterizer, an image index, a browser runtime, or a
-  CDN requirement.
+  converted to WebP only after SVG safety controls pass 0012. Goals 0009–0014 shipped the
+  referenced-only, same-origin, content-addressed raster path; its caption/layout reading
+  rules; the WebP-preferred policy; the SVG rasterizer; opt-in R2 publishing; and
+  container-level EXIF/GPS/XMP/IPTC removal on every published raster. Nothing here
+  authorizes a resize matrix, an image index, a browser runtime, or a CDN requirement.
 - Ship required JS/WASM within the package and generated site. A built site needs
   same-origin HTTP asset requests, not a CDN library import or runtime data service.
 

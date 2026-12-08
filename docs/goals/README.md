@@ -148,7 +148,19 @@ On 2026-11-10, [0012](archive/0012-safe-svg-rasterization.md) and
 2026-11-11, [0008](archive/0008-acceptable-browser-cost.md) completed on the maintainer's
 dated acceptance, after this record's pre-SQLite comparison was corrected: the recorded
 warm-preview difference was two instruments' clocks, not a product regression. Eleven goals
-are archived and none is active.
+are archived as of that date.
+
+On 2026-12-08 the `v0.0.5` architecture review proposed the four outcomes that stand
+between `v0.0.5` and a stranger-ready `0.1.0`, and the owner approved all four
+for consecutive PRs: [0014](archive/0014-stranger-clean-publication-surface.md)
+(completed 2026-12-08), [0015](0015-linear-large-corpus-build-and-atomic-output.md),
+[0016](0016-build-time-mathml-unification.md), and
+[0017](0017-selectable-built-in-themes.md). 0016 and 0017 were refined from the
+review's `provisional` drafts to `ready` with the owner's decisions recorded in
+each file: math is unified onto build-time MathML with the client runtime and
+provenance exemption deleted, and the theme roster is the curated seven presets
+(`garden` default plus `songban`, `cyanotype`, `zettel`, `marginalia`,
+`instrument`, `interchange`) behind orthogonal `data-theme` / `data-scheme`.
 
 This goal set covers the accepted query-model initiative and its first-release
 acceptance. It is not a rewrite of every historical requirement or a promise that
@@ -161,9 +173,15 @@ unrelated product requirements are complete. SQLite/WASM remains required for
 already delivered. The prerequisite column states material outcome dependencies,
 not a mandatory execution schedule. Numbers are stable identifiers.
 
-No goal is active as of 2026-11-11. 0008 completed on that date and is recorded under
-[Completed goals](#completed-goals); no successor has been opened, and 0.1.0 has no scope
-document yet.
+| Goal | Status | Single completion judgment | Material prerequisites |
+| --- | --- | --- | --- |
+| [0015 — Linear large-corpus build and atomic output](0015-linear-large-corpus-build-and-atomic-output.md) | Ready | 10,000-note build work is linear, no generated HTML document is unbounded, and promotion preserves the last valid site under interruption | None; independent of 0014 |
+| [0016 — Build-time MathML unification](0016-build-time-mathml-unification.md) | Ready | Math renders to build-time MathML with no client runtime, no vendor-provenance exemption, and readable no-JS output | None; independent of 0014 |
+| [0017 — Selectable built-in themes](0017-selectable-built-in-themes.md) | Ready | Seven curated presets behind orthogonal `data-theme` / `data-scheme`, publisher default from `publish.config.yaml`, reader control, and WCAG 2.2 AA parity for every preset × polarity | 0014 recommended for the localization baseline; technically independent |
+
+0015–0017 are the remaining accepted `0.1.0` outcomes. Completing them is a
+prerequisite for claiming `0.1.0`; it is not a release authorization, which
+remains a separate owner action along with hosting and registry publication.
 
 ## Image publishing goals — Issue #31 (2026-11-08)
 
@@ -217,15 +235,14 @@ adoption docs now describe the 0009–0011 implemented contracts rather than a t
 | [0009 — Zero-config static images](archive/0009-zero-config-static-images.md) | 2026-11-09 | Branch `feat/0009-zero-config-static-images`, production commit `be6b6cf`, implementation uncommitted for landing; the packaged producer publishes only referenced, authorized raster bytes under `/_assets/<sha256>-<name>`, the exact inventory owns the namespace, and each "Done when" row carries its executed evidence in the file — including a JavaScript-disabled Chromium display gate and a packaged foreign-repository smoke with images. |
 | [0010 — Readable image figures](archive/0010-readable-image-figures.md) | 2026-11-09 | Branch `feat/0010-readable-image-figures`, created off `origin/main` at `69f0f85`; implementation uncommitted for landing. The completion record maps each “Done when” row to its executed evidence, including packaged-build Chromium measurements for figures, dimensions, lazy/eager loading, no-script decoding, narrow-width overflow and reserved layout space. |
 | [0011 — WebP-first image delivery](archive/0011-webp-first-image-delivery.md) | 2026-11-09 | Branch `feat/0011-webp-first-image-delivery`, base `f167750`, implementation commit `7d2540d` with the review round uncommitted for landing; the file records the packaged foreign-repository smoke, the emitter's final-byte identity and dedupe, the pre-decode completeness gate for every supported container, bounded hostile-input preservation, and a twice-run baseline-vs-optimized corpus measurement on Linux x64 — including the rows where WebP wins and where bytes are retained. |
-| [0012 — Safe SVG rasterization](archive/0012-safe-svg-rasterization.md) | 2026-11-10 | A self-contained static local SVG becomes safe WebP through the pinned sharp renderer behind a fail-closed XML/CSS/resource boundary, with the hostile-fixture refusals, font-coverage refusal, quality limits and cost figures recorded in the file; merged as PR #36. |
+| [0012 — Safe SVG rasterization](archive/0012-safe-svg-rasterization.md) | 2026-11-10 | Branch `feat/0012-safe-svg-rasterization`, base `7d27414`, implementation commit `e32c75b` plus seven review-fix commits (`36d3b34`…`587c7a0`), PR #36 merged as `8b49d38`. A self-contained static local SVG becomes safe WebP through the pinned sharp renderer behind a fail-closed XML/CSS/resource boundary; the file records 39 hostile fixtures with distinct refusal reasons and byte-identical previous output, 17 benign fixtures rendered in real Chromium at 1×/2×, the `file://` canary and listening-socket probes, the `<use>`-expansion and filter-region budgets, fontconfig-faithful font discovery, the quality limits and cost figures, and Linux x64 as the only claimed platform. |
 | [0013 — Optional managed image hosting](archive/0013-optional-managed-image-hosting.md) | 2026-11-10 | A deliberate R2 release mode uploads only approved image bytes and verifies CDN availability without changing same-origin defaults; the live R2/custom-domain round trip stays a disclosed, unverified gap in the file. Shipped in `0.0.3`. |
-| [0012 — Safe SVG rasterization](archive/0012-safe-svg-rasterization.md) | 2026-11-10 | Branch `feat/0012-safe-svg-rasterization`, base `7d27414`, implementation commit `e32c75b` plus seven review-fix commits (`36d3b34`…`587c7a0`), PR #36 merged as `8b49d38`; the file records 39 hostile fixtures with distinct refusal reasons and byte-identical previous output, 17 benign fixtures rendered in real Chromium at 1×/2×, the `file://` canary and listening-socket probes, the `<use>`-expansion and filter-region budgets, fontconfig-faithful font discovery, and the measured cost — with Linux x64 as the only claimed platform. |
+| [0014 — Stranger-clean publication and privacy surface](archive/0014-stranger-clean-publication-surface.md) | 2026-12-08 | A foreign release build publishes Mock Service Worker prose and fences, every published raster (including passthrough JPEG/PNG/WebP/AVIF) loses EXIF/GPS/XMP/IPTC while keeping orientation, ICC colour and animation frames, wide tables scroll in a focusable container at 320 px, `/about/` and `/privacy/` follow `language: zh-CN`, and the owning docs, scanner deadweight and cache headers match live code — all recorded in the file. |
 
-One SQLite goal remains `in progress`, and one media goal remains `Ready`.
-Schema creation, query-module code,
-Worker setup and individual test files are means within these outcomes, not
-separate goals. Functional completion and measured mobile acceptance remain
-separate judgments, with no circular dependency on final performance budgets.
+Schema creation, query-module code, Worker setup, and individual test files are
+means within these outcomes, not separate goals. Functional completion and
+measured acceptance remain separate judgments, with no circular dependency on
+final performance budgets.
 
 ## Coverage and evidence ownership
 

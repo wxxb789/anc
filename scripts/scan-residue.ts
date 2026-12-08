@@ -69,7 +69,7 @@ type Rule = readonly [RegExp, string];
 /**
  * What must never reach the built site.
  *
- * The first three mirror `STRUCTURAL_MARKERS` in `src/lib/schema.ts` and the
+ * The first two mirror `STRUCTURAL_MARKERS` in `src/lib/schema.ts` and the
  * next three mirror its `UNSAFE_SCHEMES`, restated rather than imported: those
  * constants are module-private there, and the two scans judge different
  * corpora. The schema scans the *content artifact's* parsed string values
@@ -81,18 +81,23 @@ type Rule = readonly [RegExp, string];
  * the schema had already rejected the encoded forms — which is false for
  * exactly the files this gate was written to cover. The schema only ever reads
  * `src/data/content.json`; a file copied verbatim out of `public/`, a
- * stylesheet, or anything a future build step emits passes it untouched. So
- * `msw&#x2F;secret` in a `public/` file reached `dist/` and this scan reported
- * nothing. See `normalizedForms`.
+ * stylesheet, or anything a future build step emits passes it untouched. So an
+ * entity-encoded home path in a `public/` file reached `dist/` and this scan
+ * reported nothing. See `normalizedForms`.
  *
  * The last two are this scan's own, because only a built artifact can carry
  * them: a source map reference (requirements section 19.1, "source maps
  * containing private data") would embed absolute paths from the build machine,
  * and a home-directory path is the POSIX shape of the drive-letter marker the
  * schema already catches.
+ *
+ * **No author-specific folder prefix belongs here.** The scanner used to carry
+ * one corpus owner's `msw/` directory as a rule, which made any stranger's
+ * Mock Service Worker prose or fenced code fail a build with no override. The
+ * schema dropped it for the same reason; this list keeps only rules that are
+ * true of every stranger's site.
  */
 const RESIDUE_RULES: readonly Rule[] = [
-  [/msw\//i, 'private "msw/" path marker'],
   [/\[\[/, 'unresolved [[wikilink]]'],
   [/(?<![A-Za-z])[A-Za-z]:[\\/]/, 'absolute local path'],
   [/(?<![A-Za-z])\/(?:Users|home)\/[A-Za-z0-9._-]+\//, 'absolute home-directory path'],
@@ -293,10 +298,10 @@ function withoutCodeRegions(text: string): string {
  *
  * Three, mirroring `checkPrivacy` in `src/lib/schema.ts` and for the same
  * reasons. The raw bytes, because that is what ships. The entity-decoded text,
- * because `&#x2F;` is a `/` to every HTML parser and `msw&#x2F;secret` is the
- * `msw/` marker wearing a hat. And the decoded text with format characters
- * removed, because a zero-width joiner between `msw` and `/` is invisible in
- * the rendered page and defeats a literal match.
+ * because `&#x2F;` is a `/` to every HTML parser and `&#x2F;home&#x2F;alice`
+ * is a home path wearing a hat. And the decoded text with format characters
+ * removed, because a zero-width joiner inside a path is invisible in the
+ * rendered page and defeats a literal match.
  *
  * A whitespace-stripped form is deliberately absent: joining lines turns
  * ordinary prose such as "Option A:" above "/usr/bin" into an apparent drive
@@ -319,7 +324,7 @@ function normalizedForms(text: string): string[] {
  * `src/lib/schema.ts`, which is the reference implementation for what counts as
  * a marker. HTML5 decodes a numeric reference without it — the missing
  * semicolon is a parse error that still yields the character — so
- * `msw&#x2F secret` renders as the private path marker. An earlier version of
+ * `&#x2F;home&#x2F;alice` renders as the home-directory marker. An earlier version of
  * this file required the semicolon and let that through, on a comment claiming
  * the schema had the same gap. It does not, and never did: the two decoders
  * differed by exactly this character, and the scan was the weaker one.
@@ -421,9 +426,11 @@ const BINARY_EXTENSIONS: ReadonlySet<string> = new Set([
  *
  * Measured on a real packaged build, from an ordinary note body:
  *
- * - `A path ms**w/s**ecret here.` renders as `ms<strong>w/s</strong>ecret`. No
- *   byte sequence anywhere in `dist/` contains `msw/`; the fragment contains it.
- *   The build reported `residue scan ok: 25 files, 0 findings`.
+ * - A body writing the home path with strong emphasis inside a segment
+ *   renders as
+ *   `/home/<strong>someone</strong>/private`. No byte sequence anywhere in
+ *   `dist/` contains the joined path; the fragment contains it. The build
+ *   reported `residue scan ok: 25 files, 0 findings`.
  * - The same split carried `/home/someone/`, `javascript:`, and
  *   `sourceMappingURL` into the fragment, each invisible to every raw read.
  * - HTML escaping does it too, without any markup: a body containing
@@ -572,16 +579,16 @@ const RAW_BYTES_EXEMPT: ReadonlySet<string> = new Set(['unresolved [[wikilink]]'
  * A database stores Markdown source, and the reader receives what a renderer
  * makes of it. That gap is precisely the surface TK-29 closed for the search
  * index and which storing source would otherwise reopen: a body written
- * `ms**w/s**ecret` renders as `ms<strong>w/s</strong>ecret`, whose text is
- * `msw/secret`, while the stored bytes contain no `msw/` anywhere. Measured
- * both ways — through the real renderer, `ms**w/s**ecret`, `ms*w/s*ecret` and
- * ``ms`w/s`ecret`` all reach the page as the marker.
+ * A body writing the home path with strong emphasis inside a segment renders as
+ * `/home/<strong>someone</strong>/private`, while the stored bytes contain no
+ * joined path anywhere. Measured both ways — through the real renderer, the
+ * three delimiter forms below all reach the page as the marker.
  *
  * So the delimiters stripped here are the ones the shipped renderer actually
  * consumes *between two word characters*: `*`, `_` and a backtick. That the set
- * is measured rather than assumed matters in both directions — `ms__w/s__ecret`
- * and `ms_w/s_ecret` were measured **not** to join, because CommonMark does not
- * open intra-word emphasis on underscores, so including `_` is this form being
+ * is measured rather than assumed matters in both directions: underscore forms
+ * inside words were measured **not** to join, because CommonMark does not open
+ * intra-word emphasis on underscores, so including `_` is this form being
  * deliberately wider than the renderer rather than narrower.
  *
  * The tag form is the same defect wearing HTML, for the day a body carries raw
@@ -605,9 +612,9 @@ const RAW_BYTES_EXEMPT: ReadonlySet<string> = new Set(['unresolved [[wikilink]]'
  *
  * **Anchored inside a word**, which is what keeps the joining honest: a tag
  * joins only where both sides are word characters, because that is the only
- * shape a renderer joins into a single word. `ms<strong>w/s</strong>ecret`
- * becomes `msw/secret`; `A:<br>/usr` does not become `A:/usr`, because `:` is
- * not a word character and no reader sees those two run together.
+ * shape a renderer joins into a single word. `<strong>/home/</strong>someone`
+ * becomes `/home/someone`; `A:<br>/usr` does not become `A:/usr`, because `:`
+ * is not a word character and no reader sees those two run together.
  */
 function joinedForms(text: string): string[] {
   return [
@@ -859,7 +866,7 @@ export function scanResidue(root: string = DIST, options: ResidueScanOptions = {
     // **The inflate is no longer anchored to Pagefind.** It was, and that was
     // safe only for as long as every gzip member in the artifact belonged to a
     // third-party bundle. A build step compressing this site's own content —
-    // measured, a gzipped database hides `msw/`, `javascript:` and `C:/` from
+    // measured, a gzipped database hides a home path, `javascript:` and `C:/` from
     // every raw read, all three visible again after inflating — would otherwise
     // ship behind a layer this scan structurally could not open. Keying on the
     // gzip magic covers the member that exists today and the one a future step

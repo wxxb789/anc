@@ -47,9 +47,11 @@ neither values nor private source names may enter public diagnostics.
 
 The accepted output has one exact rollback-journal SQLite format. Reject WAL,
 unexpected schemas, virtual/FTS tables, extra DBs, and unreadable binaries. Scanning
-must not reopen a failed DB as writable or create sidecars. Historical generic
-database/FTS recovery code has no current public-format consumer; remove it when
-replacing the scanner contract, while retaining meaningful negative controls.
+must not reopen a failed DB as writable or create sidecars. The historical generic
+database/FTS recovery machinery was removed on 2026-12-08 (Goal 0014): the
+scanner reads rows through one plain `SELECT *` per table and names a virtual
+table that yields rows but no text, which is the fail-closed direction; the
+FTS5 vocabulary/orphan pass had no consumer in the accepted public format.
 Prefer one narrow read-only row enumerator shared by the two policy scanners,
 not a general database inspection framework. Positive controls must reach each
 scanner's row path; a prior schema or digest failure alone proves neither scan.

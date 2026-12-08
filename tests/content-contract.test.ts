@@ -207,7 +207,6 @@ const REJECTED: ReadonlyArray<readonly [string, RegExp]> = [
   ['outgoing-duplicate', /\.outgoing: must not contain duplicates/],
   ['backlinks-unsorted', /\.backlinks: must be sorted in ascending order/],
   ['backlinks-duplicate', /\.backlinks: must not contain duplicates/],
-  ['privacy-msw-marker', /forbidden private "msw\/" path marker/],
   ['privacy-absolute-local-path', /forbidden absolute local path/],
   ['privacy-file-url', /forbidden file:\/\/ URL/],
   ['privacy-javascript-url', /forbidden javascript: URL/],
@@ -473,8 +472,8 @@ test('prose containing "data:" is not mistaken for a data URL', () => {
 });
 
 test('invisible characters cannot hide a structural marker', () => {
-  // These render as `msw/secret` and `C:\Users` in a browser, so the markers
-  // must be found with the invisible characters removed.
+  // These render as `javascript:alert(1)` and `C:\Users` in a browser, so the
+  // markers must be found with the invisible characters removed.
   //
   // A soft-hyphen case for `[[` used to sit here and went with the rule: `[[`
   // is no longer a contract marker, because a note documenting the syntax is
@@ -485,8 +484,8 @@ test('invisible characters cannot hide a structural marker', () => {
   const bom = String.fromCharCode(0xfeff);
 
   for (const [markdown, expected] of [
-    [`See msw${zwj}/secret for details.\n`, 'msw/'],
-    [`See msw${zwsp}/secret for details.\n`, 'msw/'],
+    [`See java${zwj}script:alert(1) for details.\n`, 'javascript: URL'],
+    [`See java${zwsp}script:alert(1) for details.\n`, 'javascript: URL'],
     [`Exported from C${bom}:\\Users\\me\\note.md\n`, 'absolute local path'],
   ] as const) {
     const error = expectRejection(() => validateArtifact(withMarkdown(markdown)));
@@ -570,12 +569,12 @@ test('markers are found in every field, not only markdown', () => {
         markdown: '# Probe\n',
         outgoing: [],
         backlinks: [],
-        tags: ['msw/internal'],
+        tags: ['javascript:alert(1)'],
       },
     ],
   };
   const error = expectRejection(() => validateArtifact(artifact));
-  assert.ok(error.issues.some((issue) => issue.includes('msw/')));
+  assert.ok(error.issues.some((issue) => issue.includes('javascript: URL')));
 });
 
 test('tags and aliases reject invisible format characters', () => {

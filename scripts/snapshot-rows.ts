@@ -110,16 +110,10 @@ export function databaseText(bytes: Uint8Array): DatabaseRead {
 /** The reading half of {@link databaseText}, over a handle already open. */
 function readOpenDatabase(database: {
   prepare: (sql: string) => { all: () => unknown[] };
-  exec: (sql: string) => void;
 }): DatabaseRead {
   const values: string[] = [];
   const unreadable: string[] = [];
   let corpusRows = 0;
-  let vocabSequence = 0;
-  const orphanCandidates: { name: string; terms: string[] }[] = [];
-  // Row text only, kept apart from `values` so an index's terms are not checked
-  // for orphanhood against themselves.
-  const rowText: string[] = [];
 
   const tables = database
     .prepare(`SELECT name, sql FROM sqlite_schema WHERE type = 'table' ORDER BY name`)
@@ -127,9 +121,6 @@ function readOpenDatabase(database: {
   const virtualNames = tables
     .filter(({ sql }) => /^\s*CREATE\s+VIRTUAL\s+TABLE/i.test(sql ?? ''))
     .map(({ name }) => name);
-  // The orphan pass needs the corpus text only when there is an index to orphan
-  // against; without FTS5 the collection and its join are dead weight.
-  const hasFts5 = tables.some(({ sql }) => /\bfts5\b/i.test(sql ?? ''));
 
   for (const { name, sql } of tables) {
     const isVirtual = /^\s*CREATE\s+VIRTUAL\s+TABLE/i.test(sql ?? '');
@@ -153,7 +144,6 @@ function readOpenDatabase(database: {
         if (typeof value === 'string' && value.length > 0) {
           textValues += 1;
           values.push(value);
-          if (!isShadow && hasFts5) rowText.push(value);
         } else if (value instanceof Uint8Array && value.length > 0) {
           // A BLOB is read as text: the byte pass cannot see across an
           // overflow-page boundary, and a BLOB body overflows identically to a
@@ -170,7 +160,6 @@ function readOpenDatabase(database: {
             }
           }
           values.push(blob.toString('utf8'));
-          if (!isShadow && hasFts5) rowText.push(blob.toString('utf8'));
         }
       }
     }
@@ -178,52 +167,14 @@ function readOpenDatabase(database: {
     // must not be able to satisfy the vacuity guard.
     if (textValues > 0 && !isShadow) corpusRows += rows.length;
 
-    // An index's own terms, read through `fts5vocab`, are a second copy of the
-    // corpus that need not agree with the first. A tokenizer is lossy, so
-    // reading terms proves the index is enumerable, not that it is scannable.
-    const vocabTerms: string[] = [];
-    let vocabReadable = false;
-    if (isVirtual && /\bfts5\b/i.test(sql ?? '')) {
-      const view = `scan_vocab_${vocabSequence++}`;
-      try {
-        database.exec(
-          `CREATE VIRTUAL TABLE temp."${view}" USING fts5vocab(main, "${name.replaceAll('"', '""')}", 'row')`,
-        );
-        for (const { term } of database.prepare(`SELECT term FROM temp."${view}"`).all() as {
-          term: string | null;
-        }[]) {
-          if (typeof term === 'string' && term.length > 0) {
-            vocabTerms.push(term);
-            values.push(term);
-          }
-        }
-        vocabReadable = true;
-      } catch {
-        vocabReadable = false;
-      } finally {
-        try {
-          database.exec(`DROP TABLE IF EXISTS temp."${view}"`);
-        } catch {
-          // Already absent because the create failed.
-        }
-      }
-    }
-
-    if (isVirtual && (rows.length > 0 || vocabTerms.length > 0) && textValues === 0) {
+    // A virtual table that yields rows and no text is a carrier this scan
+    // cannot see through — a contentless FTS index is the measured case. It is
+    // named rather than skipped. The generic per-table `SELECT *` above is the
+    // whole read path: no FTS-specific vocabulary pass exists, because the
+    // accepted public format has no virtual table and a recovery path with no
+    // consumer is dead weight (`docs/core-design/verification-and-evolution.md`).
+    if (isVirtual && rows.length > 0 && textValues === 0) {
       unreadable.push(name);
-    } else if (isVirtual && !vocabReadable) {
-      unreadable.push(name);
-    } else {
-      orphanCandidates.push({ name, terms: vocabTerms });
-    }
-  }
-
-  // A term is only an orphan if *no* table accounts for it, checked against the
-  // row text rather than against `values` (which carries the terms themselves).
-  if (hasFts5) {
-    const corpus = rowText.join('\n').toLowerCase();
-    for (const { name, terms } of orphanCandidates) {
-      if (terms.some((term) => !corpus.includes(term.toLowerCase()))) unreadable.push(name);
     }
   }
 

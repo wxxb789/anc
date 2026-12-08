@@ -126,16 +126,17 @@ function corpusWithEveryDropReason(notes: string): boolean {
  * stores **extracted text, not markup**: decoded, with inline elements joined.
  *
  * Measured before the fix, on a real packaged build of the corpus below:
- * `residue scan ok: 25 files, 0 findings`, with the fragment carrying `msw/`,
- * `/home/someone/`, `javascript:` and `sourceMappingURL` — every marker class,
+ * `residue scan ok: 25 files, 0 findings`, with the fragment carrying a home
+ * path, `file://`, `javascript:` and `sourceMappingURL` — every marker class,
  * none of them present as a byte sequence anywhere in `dist/`. A reader typing
  * the marker into the site's own search box got the page back.
  *
  * The fixture writes each marker split by `**strong**` rather than plainly, and
- * that is the whole mechanism: `ms**w/s**ecret` renders as
- * `ms<strong>w/s</strong>ecret`, which no raw scan can match and which Pagefind
- * stores rejoined. A fixture planting `msw/secret` plainly would be caught by
- * the *page* rule and would prove nothing about the index.
+ * that is the whole mechanism: a home path with strong emphasis inside a
+ * segment renders as
+ * `/home/<strong>someone</strong>/private`, which no raw scan can match and
+ * which Pagefind stores rejoined. A fixture planting the path plainly would be
+ * caught by the *page* rule and would prove nothing about the index.
  *
  * **Mutation watched fail:** restoring the blanket skip — `if
  * (where.split(sep)[0] === THIRD_PARTY) continue;` — turns this red on all four
@@ -159,7 +160,7 @@ test('a marker that only the search index carries fails the build', () => {
         '',
         padding,
         '',
-        'A marker ms**w/s**ecret here.',
+        'A marker fi**le:**//tmp/private here.',
         '',
         'A home /**h**ome/someone/vault/note.md here.',
         '',
@@ -176,7 +177,7 @@ test('a marker that only the search index carries fails the build', () => {
 
     assert.equal(run.status, 1, `a build carrying four markers in its search index succeeded:\n${run.output}`);
     for (const rule of [
-      'private "msw/" path marker',
+      'file:// URL',
       'absolute home-directory path',
       'javascript: URL',
       'source map reference',
@@ -209,7 +210,7 @@ test('a marker that only the search index carries fails the build', () => {
  * "the scan found it" is satisfied by a scan that found it in the HTML; this one
  * establishes there is nothing in the HTML to find.
  *
- * **The token is `msw/` split by emphasis**, which means this build *fails* — so
+ * **The token is a home path split by emphasis**, which means this build *fails* — so
  * the measurement is taken over the scan's own report rather than over `--out`,
  * which a failing build deliberately never writes. That ordering is the
  * pipeline's, not this gate's: the scan runs before the copy so a rejected build
@@ -223,7 +224,7 @@ test('a marker that only the search index carries fails the build', () => {
  * A marker containing `/` is dropped by the stemmer and survives only in the
  * fragment, which is exactly the surface at issue.
  *
- * **Mutation watched fail:** writing the marker plainly (`msw/secret`) rather
+ * **Mutation watched fail:** writing the marker plainly (`/home/someone/private`) rather
  * than split makes the page carry it, so the finding names `notes/planted/…`
  * instead of a fragment and the first assertion goes red — which is the correct
  * behaviour on that input and the reason the fixture splits.
@@ -238,7 +239,7 @@ test('the marker the scan caught is one no page carries', () => {
     ).join(' ');
     writeFileSync(
       join(notes, 'planted.md'),
-      `# Planted\n\n${padding}\n\nA marker ms**w/s**ecret here.\n`,
+      `# Planted\n\n${padding}\n\nA marker /home/**someone**/private here.\n`,
       'utf8',
     );
     writeFileSync(join(notes, 'beta.md'), '# Beta\n\nThe second note.\n', 'utf8');
@@ -260,7 +261,7 @@ test('the marker the scan caught is one no page carries', () => {
     );
     assert.match(
       findings[0]!,
-      /the search index \(pagefind\/\): contains private "msw\/" path marker/,
+      /the search index \(pagefind\/\): contains absolute home-directory path/,
       'the single finding does not name the search index, so the marker was caught in a page and ' +
         'this gate says nothing about the index',
     );

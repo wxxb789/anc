@@ -8,9 +8,10 @@
    Validate the schema, all rows, and semantic equality to the published projection.
 3. Finalize and close the DB. Compute full SHA-256 over its uncompressed bytes.
    Its published path is `/data/site.<64-lowercase-hex-digits>.sqlite`.
-4. Generate a private TypeScript module exporting `SITE_DB_URL` as that exact
-   same-origin path. Feed it to the existing Astro/Vite build. Build-time queries
-   read the same finalized DB; there is no separate relation reconstruction.
+4. Write the private `binding.json` naming that exact same-origin path, and let
+   `astro.config.mjs` inject it (plus the WASM binding) into the client bundles
+   through `vite.define`. Build-time queries read the same finalized DB; there is
+   no separate relation reconstruction and no generated TypeScript module.
 5. Render HTML using the IR for page content and SQLite queries for relationship
    surfaces. Generate Pagefind from that HTML, plus existing feeds/routes/headers.
 6. Copy the exact hashed DB into the output after Astro's output cleanup, and
@@ -21,10 +22,11 @@
    path. Failed builds must not replace a previously successful output with a
    partial one or leave a new partial directory that preview accepts as complete.
 
-The generated module is a build seam, not a public manifest. It contains no local
+The private binding is a build seam, not a public manifest. It contains no local
 path, content body, corpus index, count, or second copy of the DB schema. Its URL
-flows into the hashed client artifact. There is no cycle: DB bytes depend on public
-data, not on the hash of the JS that subsequently imports its URL.
+flows into the hashed client artifact through `vite.define`. There is no cycle:
+DB bytes depend on public data, not on the hash of the JS that subsequently
+imports its URL.
 
 Keep private `content.json` serialization while the real CLI/Astro process boundary
 needs it. Pass the selected IR and finalized DB through the same build workspace;
@@ -35,7 +37,7 @@ packaged CLI, fixture build, and Action must use equivalent gates.
 
 | Information | Owner |
 | --- | --- |
-| Exact database URL | Generated client module |
+| Exact database URL | Private `binding.json`, injected by `vite.define` |
 | Expected SHA-256 | Full digest within that bound URL |
 | File kind and schema version | SQLite `application_id` and `user_version` |
 | Node/edge counts | Queries when requested |
@@ -182,8 +184,13 @@ policy. The strict `style-src 'self'` does not authorize new script allowances.
 ## Deployment snapshots and withdrawal
 
 Deploy HTML, JS, WASM, Pagefind, and the DB as one consistent release. Each HTML/JS
-build binds its exact DB URL; never resolve “latest DB” at runtime. Hash-addressed
-DB/JS/WASM can use immutable caching; HTML and stable-named assets revalidate.
+build binds its exact DB URL; never resolve “latest DB” at runtime. Immutable
+caching belongs to content-addressed URLs only: Astro's `/_astro/*` output,
+`/_assets/<sha256>-<name>` images, and the hashed `sqlite3.<sha256>.wasm`
+runtime. The digest-named snapshot at `/data/` deliberately revalidates, because
+a page that predates a redeploy must be told the snapshot is gone rather than
+served a cached copy of a withdrawn one (`tests/host-snapshot-policy.test.ts`).
+HTML, the stable-named WASM members, and Pagefind's stable-named files revalidate.
 Do not apply an immutable rule indiscriminately to the Pagefind directory.
 
 If a cached page requests a DB no longer available, fail to the static baseline.
