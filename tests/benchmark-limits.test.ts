@@ -7,22 +7,26 @@ import { DatabaseSync } from 'node:sqlite';
 
 import { describe, expect, it } from 'vitest';
 
+import { parseLimitsOptions } from '../scripts/benchmark-limits.ts';
 import {
   REQUIRED_CONTROL_IDS,
-  assertPacedBodyBound,
-  benchmarkExitCode,
   assertSaturatedPage,
-  createLimitsReportSkeleton,
+  readTagMemberCounts,
+} from '../scripts/benchmark-limits-controls.ts';
+import {
+  assertPacedBodyBound,
   elapsedFromIntent,
   loadSiteHeaders,
-  parseLimitsOptions,
+  startSite,
+} from '../scripts/benchmark-limits-harness.ts';
+import {
+  benchmarkExitCode,
+  createLimitsReportSkeleton,
   parseVitestJsonReportFile,
   parseVitestJsonResult,
-  readTagMemberCounts,
   recordLimitsFailure,
   scrubBenchmarkFailure,
-  startSite,
-} from '../scripts/benchmark-limits.ts';
+} from '../scripts/benchmark-limits-report.ts';
 import { listenServer } from '../scripts/benchmark-server.ts';
 
 describe('benchmark-limits exit status', () => {

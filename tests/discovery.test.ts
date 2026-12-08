@@ -1200,7 +1200,11 @@ test('the producer imports no package absent from the manifest', () => {
   // style rule: a module importing a package that is only a transitive
   // dependency resolves here and fails in a consumer's install. `yaml` is a new
   // direct dependency of this ticket, and this is what pins it as one.
-  const source = readFileSync(join(ROOT, 'scripts', 'markdown-to-artifact.ts'), 'utf8');
+  const source = [
+    readFileSync(join(ROOT, 'scripts', 'markdown-to-artifact.ts'), 'utf8'),
+    readFileSync(join(ROOT, 'scripts', 'markdown-frontmatter.ts'), 'utf8'),
+    readFileSync(join(ROOT, 'scripts', 'artifact-media.ts'), 'utf8'),
+  ].join('\n');
   const manifest = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as {
     dependencies: Record<string, string>;
   };

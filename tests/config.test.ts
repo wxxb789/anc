@@ -115,7 +115,11 @@ const YAML_CODES = [
  */
 const VOCABULARY: ReadonlySet<string> = new Set([
   ...[
-    ...readFileSync(join(ROOT, 'scripts/load-config.ts'), 'utf8')
+    ...[
+      readFileSync(join(ROOT, 'scripts/load-config.ts'), 'utf8'),
+      readFileSync(join(ROOT, 'scripts/config-validators.ts'), 'utf8'),
+    ]
+      .join('\n')
       .toLowerCase()
       .matchAll(/[a-z][a-z0-9_]*/g),
   ].map(([word]) => word),

@@ -23,9 +23,11 @@
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
+import ts from 'typescript';
 
 import { indexCorpus, type CorpusFile } from '../src/lib/link-resolution.ts';
 import { resolveImageTarget, type ImagePublisher } from '../src/lib/media.ts';
@@ -1581,11 +1583,61 @@ test('the walk itself loads without a parser, which the cross-platform gate need
   // Asserted on the producer's source rather than by loading it, because the
   // failure is a *static* import and a successful load here proves nothing
   // about a platform whose binding is absent.
-  const source = readFileSync(new URL('../scripts/markdown-to-artifact.ts', import.meta.url), 'utf8');
+  const entry = fileURLToPath(new URL('../scripts/markdown-to-artifact.ts', import.meta.url));
+  const forbiddenFiles: Record<string, true> = {
+    [fileURLToPath(new URL('../scripts/resolve-links.ts', import.meta.url))]: true,
+    [fileURLToPath(new URL('../src/lib/media-codec.ts', import.meta.url))]: true,
+    [fileURLToPath(new URL('../src/lib/svg-render.ts', import.meta.url))]: true,
+  };
+  const forbiddenPackages: Record<string, true> = { satteri: true, sharp: true };
+  const visited = new Set<string>();
+  const pending = [entry];
+
+  while (pending.length > 0) {
+    const file = pending.pop()!;
+    if (visited.has(file)) continue;
+    visited.add(file);
+    const text = readFileSync(file, 'utf8');
+    const parsed = ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TS);
+    const visit = (node: ts.Node): void => {
+      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+        const specifier = node.moduleSpecifier;
+        const isTypeOnly = ts.isImportDeclaration(node)
+          ? node.importClause?.phaseModifier === ts.SyntaxKind.TypeKeyword
+          : node.isTypeOnly;
+        if (specifier !== undefined && ts.isStringLiteral(specifier) && !isTypeOnly) {
+          const target = specifier.text;
+          if (target.startsWith('.')) {
+            const resolved = resolve(dirname(file), target);
+            assert.ok(
+              !Object.hasOwn(forbiddenFiles, resolved),
+              `${file} statically imports ${target}, so loading discovery needs a native binding`,
+            );
+            if (existsSync(resolved)) pending.push(resolved);
+          } else if (!target.startsWith('node:')) {
+            const pkg = target.startsWith('@') ? target.split('/').slice(0, 2).join('/') : target.split('/')[0]!;
+            assert.ok(
+              !Object.hasOwn(forbiddenPackages, pkg),
+              `${file} statically imports native package ${target}, so loading discovery fails cross-platform`,
+            );
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(parsed);
+  }
+
+  // Non-vacuity: confirm the closure actually walked the split helper modules.
   assert.ok(
-    !/^import\s[^;]*from '\.\/resolve-links\.ts'/m.test(source.replace(/^import type\b.*$/gm, '')),
-    'the producer statically imports the traversal, so loading it needs a native parser binding',
+    visited.has(fileURLToPath(new URL('../scripts/artifact-media.ts', import.meta.url))),
+    'the static import closure did not reach scripts/artifact-media.ts',
   );
+  assert.ok(
+    visited.has(fileURLToPath(new URL('../scripts/markdown-frontmatter.ts', import.meta.url))),
+    'the static import closure did not reach scripts/markdown-frontmatter.ts',
+  );
+  const source = readFileSync(entry, 'utf8');
   assert.match(
     source,
     /await import\('\.\/resolve-links\.ts'\)/,
