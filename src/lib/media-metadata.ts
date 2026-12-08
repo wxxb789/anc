@@ -724,7 +724,7 @@ function stripAvif(bytes: Buffer): StrippedContainer | undefined {
         entry.method === 0
           ? entry.base + extent.offset
           : entry.method === 1 && idatStart !== undefined
-            ? idatStart + extent.offset
+            ? idatStart + entry.base + extent.offset
             : undefined;
       if (absolute === undefined) return undefined;
       keptRanges.push({ method: entry.method, start: absolute, end: absolute + extent.length });
@@ -743,7 +743,7 @@ function stripAvif(bytes: Buffer): StrippedContainer | undefined {
         entry.method === 0
           ? entry.base + extent.offset
           : entry.method === 1 && idatStart !== undefined
-            ? idatStart + extent.offset
+            ? idatStart + entry.base + extent.offset
             : undefined;
       const inside =
         absolute !== undefined &&
