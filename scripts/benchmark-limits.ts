@@ -41,23 +41,15 @@ import {
   type RepositoryIdentity,
 } from './benchmark-identity.ts';
 import {
-  assertPacedBodyBound,
   collectLink,
-  elapsedFromIntent,
   findClientChunk,
   installProbe,
-  loadSiteHeaders,
   startSite,
-  type BodyDeliveryObservation,
   type Harness,
-  type ProbeIntent,
-  type ProbeSnapshot,
   type Site,
-  type SiteHeaders,
 } from './benchmark-limits-harness.ts';
 import {
   REQUIRED_CONTROL_IDS,
-  assertSaturatedPage,
   controlDecodedByteCap,
   controlPageSizeClamp,
   controlPendingBound,
@@ -73,8 +65,6 @@ import {
 import {
   benchmarkExitCode,
   createLimitsReportSkeleton,
-  parseVitestJsonReportFile,
-  parseVitestJsonResult,
   recordLimitsFailure,
   runClientBoundTest,
   scrubBenchmarkFailure,
@@ -83,30 +73,7 @@ import {
   type LimitAssetIdentity,
   type LimitAssets,
   type LimitsReport,
-  type VitestJsonRun,
 } from './benchmark-limits-report.ts';
-
-export {
-  REQUIRED_CONTROL_IDS,
-  assertPacedBodyBound,
-  assertSaturatedPage,
-  benchmarkExitCode,
-  createLimitsReportSkeleton,
-  elapsedFromIntent,
-  loadSiteHeaders,
-  parseVitestJsonReportFile,
-  parseVitestJsonResult,
-  readTagMemberCounts,
-  recordLimitsFailure,
-  scrubBenchmarkFailure,
-  startSite,
-  type BodyDeliveryObservation,
-  type LimitsReport,
-  type ProbeIntent,
-  type ProbeSnapshot,
-  type SiteHeaders,
-  type VitestJsonRun,
-};
 
 const BINARY = join(ROOT, 'bin', 'anc.mjs');
 const CORPUS_NOTES = 600;

@@ -40,10 +40,7 @@ import {
   stageAssets,
   type AssetEmission,
   type MediaEntry,
-  type MediaVerdict,
 } from './artifact-media.ts';
-
-export type { AssetEmission, MediaEntry, MediaVerdict };
 
 const REPOSITORY_README = 'README.md';
 const CONFIG_LOCATION = /^[A-Za-z0-9._-]+\.(?:ts|js|mjs|cjs|json|ya?ml|toml)$/;
