@@ -1,0 +1,46 @@
+---
+/**
+ * `/page/<n>/` — the home page's bounded continuations.
+ *
+ * The same listing, one page further on: static anchors only, so a reader with
+ * JavaScript disabled walks the corpus one page at a time. The hero belongs to
+ * page one alone; repeating it on 100 continuations would be 100 copies of an
+ * introduction nobody navigated to.
+ */
+import Layout from '../../layouts/Layout.astro';
+import NoteList from '../../components/NoteList.astro';
+import Pager from '../../components/Pager.astro';
+import { entries } from '../../lib/content.ts';
+import { listPage, pageCount, pageLinks } from '../../lib/routes.ts';
+import { TITLE_SUFFIX } from '../../lib/site.ts';
+import { NAV_LANGUAGE, translate } from '../../lib/translations.ts';
+
+export function getStaticPaths() {
+  const pages = pageCount(entries.length);
+  return Array.from({ length: pages - 1 }, (_, index) => ({
+    params: { page: String(index + 2) },
+    props: { page: index + 2, pages },
+  }));
+}
+
+const { page, pages } = Astro.props;
+const t = translate(NAV_LANGUAGE);
+const pagination = pageLinks('/', page, pages)!;
+const notes = listPage(entries, page);
+---
+
+<Layout
+  title={`${t.homeNotesHeading} · ${t.paginationStatus(page, pages)}${TITLE_SUFFIX}`}
+  description={t.homeDescription}
+  pagination={pagination}
+>
+  <section aria-labelledby="notes-title">
+    <div class="section-heading">
+      <h1 id="notes-title">{t.homeNotesHeading}</h1>
+      <span>{t.publishedCount(entries.length)}</span>
+    </div>
+    <p class="facet-note">{t.paginationStatus(page, pages)}</p>
+    <NoteList entries={notes} level={2} lang={NAV_LANGUAGE} />
+    <Pager links={pagination} lang={NAV_LANGUAGE} />
+  </section>
+</Layout>

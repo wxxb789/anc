@@ -77,7 +77,6 @@
  * builds it. See {@link resolveCorpusLinks}.
  */
 
-import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile, readdir, mkdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, matchesGlob, relative } from 'node:path';
@@ -114,6 +113,7 @@ import {
   type LinkFindingRow,
 } from './write-report.ts';
 import type { MediaFailureRow } from './resolve-links.ts';
+import { gitDatesFor } from './git-dates.ts';
 
 /**
  * Names the walk never descends into or enumerates, tested against one path
@@ -387,79 +387,11 @@ function titleFrom(
   return { title, declared };
 }
 
-interface GitDates {
-  created?: string;
-  updated: string;
-}
-
-/**
- * First and last commit dates for current paths, from one history scan.
- *
- * Git emits newest commits first. The first date seen for a path is `updated`;
- * each older one replaces `created`. A shallow clone cannot establish creation,
- * so it emits only the latest visible update rather than asserting a false first
- * date. Dates use the committer timestamp, so a rebase may change them, and the
- * scan follows current path names rather than identities across renames. Merge
- * commits use Git's default no-diff view; their ordinary side commits still
- * count, while a resolution-only edit does not move `updated`. `-z` both keeps
- * non-ASCII names unquoted and uses NUL boundaries; names remain `/`-separated
- * on every platform, matching the walk. Outside git, for untracked files, or
- * after the 30-second/64 MiB bounds, the map is empty and the existing undated
- * behavior remains.
+/*
+ * `gitDatesFor` lives in `scripts/git-dates.ts`: it streams history rather than
+ * collecting it through a fixed buffer, and its parser is exercisable without a
+ * repository.
  */
-function gitDatesFor(contentDirectory: string, paths: readonly string[]): ReadonlyMap<string, GitDates> {
-  const options = {
-    cwd: contentDirectory,
-    encoding: 'utf8' as const,
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
-    maxBuffer: 64 * 1024 * 1024,
-    timeout: 30_000,
-    windowsHide: true,
-  };
-  const shallowProbe = spawnSync('git', ['rev-parse', '--is-shallow-repository'], options);
-  if (shallowProbe.status !== 0) return new Map();
-  const shallow = shallowProbe.stdout.trim() === 'true';
-  const history = spawnSync(
-    'git',
-    [
-      '--no-pager',
-      'log',
-      '-z',
-      '--format=%x1e%cI',
-      '--name-only',
-      '--relative',
-      '--',
-      '.',
-    ],
-    options,
-  );
-  if (history.status !== 0) return new Map();
-
-  const wanted = new Set(paths);
-  const dates = new Map<string, GitDates>();
-  let commitDate: string | undefined;
-  for (const raw of history.stdout.split('\0')) {
-    if (raw.startsWith('\x1e')) {
-      // `%cI` is strict ISO 8601 in the committer's own offset, and that offset
-      // is a fact about where the author was, published on every page, in the
-      // feed, and in the sitemap. Normalise to UTC `Z`: the same instant, no
-      // location, and byte-stable across git versions. Second precision stays,
-      // because `recentFirst` orders by it.
-      const parsed = Date.parse(raw.slice(1).trim());
-      commitDate = Number.isNaN(parsed) ? undefined : new Date(parsed).toISOString().replace(/\.000Z$/, 'Z');
-      continue;
-    }
-    if (commitDate === undefined) continue;
-    const path = raw.startsWith('\r\n') ? raw.slice(2) : raw.startsWith('\n') ? raw.slice(1) : raw;
-    if (path === '' || !wanted.has(path)) continue;
-    const previous = dates.get(path);
-    dates.set(path, {
-      updated: previous?.updated ?? commitDate,
-      ...(shallow ? {} : { created: commitDate }),
-    });
-  }
-  return dates;
-}
 
 /**
  * Frontmatter, the body without it, and whether the note asked not to be
@@ -1111,7 +1043,7 @@ export async function discover(
   /** File links whose target resolves outside the content root: dropped unread. */
   const escaped = new Set<string>();
   const paths = await walk(contentDirectory, escaped);
-  const gitDates = gitDatesFor(contentDirectory, paths);
+  const gitDates = await gitDatesFor(contentDirectory, paths);
 
   /** Published source paths whose derived slug belongs to the site itself. */
   const reserved: { path: string; slug: string }[] = [];

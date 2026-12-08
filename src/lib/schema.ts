@@ -70,6 +70,7 @@ export const RESERVED_SLUGS: ReadonlySet<string> = new Set([
   'tags',
   'collections',
   'recent',
+  'page',
   'graph',
   'search',
   'about',

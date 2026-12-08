@@ -7,9 +7,9 @@
  * wrote, so no locale table ships to the browser and no tag is normalized here —
  * the key is sent exactly as the static route spells it.
  *
- * The static `NoteList`/`FacetIndex` above it remains the complete no-JS route;
- * this region is hidden until the script runs and unhides the static list on any
- * failure.
+ * The static `NoteList`/`FacetIndex` above it remains the complete no-JS route
+ * across its bounded pages; this region is hidden until the script runs and
+ * unhides the paginated static list on any failure.
  *
  * The enhanced list keeps the **logical** collection in `entries` and renders
  * only a bounded window of it. Every rendered row carries `aria-setsize` (the

@@ -63,6 +63,8 @@ import {
   noteRoute,
   noteSlugFromPath,
   noteTimestamp,
+  pageCount,
+  pageRoute,
   recentFirst,
   renderRedirects,
   tagFacets,
@@ -102,6 +104,11 @@ function builtRoutes(): string[] {
   return found.sort();
 }
 
+/** Every continuation page a bounded listing of `total` notes emits. */
+function continuations(base: string, total: number): string[] {
+  return Array.from({ length: pageCount(total) - 1 }, (_, index) => pageRoute(base, index + 2));
+}
+
 /** The exact set of routes this artifact should produce. */
 function expectedRoutes(): string[] {
   return [
@@ -123,6 +130,12 @@ function expectedRoutes(): string[] {
     // normalization/collision checks as the independent writer oracle.
     ...authoritativeTagFacets().map((facet) => tagRoute(facet.key)),
     ...collectionFacets(entries).map((facet) => collectionRoute(facet.key)),
+    // Bounded listings: page one is the base route above, and each continuation
+    // is a real static document the sitemap and output inventory also name.
+    ...continuations('/', entries.length),
+    ...continuations('/recent/', entries.length),
+    ...authoritativeTagFacets().flatMap((facet) => continuations(tagRoute(facet.key), facet.entries.length)),
+    ...collectionFacets(entries).flatMap((facet) => continuations(collectionRoute(facet.key), facet.entries.length)),
   ].sort();
 }
 
@@ -1037,17 +1050,32 @@ function requireMultiEntry(context: TestContext): void {
 
 test('the note grid renders one card per entry, with more than one', (context) => {
   requireMultiEntry(context);
-  const html = readFileSync(new URL('index.html', DIST), 'utf8');
-  const cards = html.match(/<article class="note-card">/g) ?? [];
-  assert.equal(cards.length, entries.length, 'the home grid does not carry one card per published note');
-  assert.ok(cards.length > 1, 'a grid of one card proves nothing about a grid');
+  // The home listing is bounded, so a corpus past the bound spreads its grid
+  // over continuation pages. Following the rendered pager anchors is what makes
+  // this the reachability claim the rail's window depends on: a note listed
+  // nowhere in the sequence is a note the home page cannot reach.
+  const visited = new Set<string>();
+  let html = '';
+  let cards = 0;
+  for (let route = '/'; ; ) {
+    assert.ok(!visited.has(route), `the home listing revisits ${route}`);
+    visited.add(route);
+    const page = readFileSync(new URL(pageFor(route), DIST), 'utf8');
+    html += page;
+    cards += (page.match(/<article class="note-card">/g) ?? []).length;
+    const next = /<a class="pager-next" href="([^"]+)"/.exec(page)?.[1];
+    if (next === undefined) break;
+    route = next;
+  }
+  assert.equal(cards, entries.length, 'the home listing does not carry one card per published note');
+  assert.ok(cards > 1, 'a grid of one card proves nothing about a grid');
   assert.match(html, /class="note-grid"/, 'the grid container is missing');
   assert.doesNotMatch(html, /class="empty-state"/, 'a populated corpus rendered the empty state');
 
   for (const entry of entries) {
     assert.ok(
       html.includes(`href="${noteRoute(entry.slug)}"`),
-      `the home grid omits "${entry.slug}"`,
+      `the home listing omits "${entry.slug}"`,
     );
   }
 });
@@ -1278,10 +1306,16 @@ test('every tag and collection page lists exactly its own notes', (context) => {
 
 test('/recent/ renders in the model s order, most recently updated first', (context) => {
   requireMultiEntry(context);
-  const html = readFileSync(new URL('recent/index.html', DIST), 'utf8');
-  const rendered = [...html.matchAll(/<article class="note-card">[\s\S]*?href="\/notes\/([^/"]+)\//g)].map(
-    ([, slug]) => slug!,
-  );
+  // The route is paginated, so the sequence is the concatenation of its pages;
+  // reading page one alone would assert a prefix and call it the order.
+  const listing = ['/recent/', ...continuations('/recent/', entries.length)];
+  const rendered = listing.flatMap((route) => {
+    const html = readFileSync(new URL(`${route.slice(1)}index.html`, DIST), 'utf8');
+    return [...html.matchAll(/<article class="note-card">[\s\S]*?href="\/notes\/([^/"]+)\//g)].map(
+      ([, slug]) => slug!,
+    );
+  });
+  assert.ok(listing.length > 1, 'the fixture is too small to exercise /recent/ pagination');
   const expected = recentFirst(entries).map((entry) => entry.slug);
 
   assert.deepEqual(rendered, expected, '/recent/ is not in the order the route model computes');

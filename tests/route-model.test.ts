@@ -13,7 +13,9 @@ import { RESERVED_SLUGS, validateArtifact, type ContentEntry } from '../src/lib/
 import {
   COLLECTIONS_SEGMENT,
   FIXED_ROUTES,
+  LIST_PAGE_SIZE,
   NOTES_SEGMENT,
+  PAGE_SEGMENT,
   PRIMARY_NAV,
   REDIRECT_RULES,
   SITE_MAP,
@@ -22,9 +24,13 @@ import {
   collectionFacets,
   collectionRoute,
   isRouteKey,
+  listPage,
   noteRoute,
   noteSlugFromPath,
   noteTimestamp,
+  pageCount,
+  pageLinks,
+  pageRoute,
   recentFirst,
   renderRedirects,
   routeKey,
@@ -57,7 +63,7 @@ test('a note route is a pure function of its slug', () => {
 test('the route segments are all reserved by the content contract', () => {
   // A note slugged `notes` would shadow every note route; TK-01 rejects it, and
   // this proves the two modules still agree on which segments matter.
-  for (const segment of [NOTES_SEGMENT, TAGS_SEGMENT, COLLECTIONS_SEGMENT]) {
+  for (const segment of [NOTES_SEGMENT, TAGS_SEGMENT, COLLECTIONS_SEGMENT, PAGE_SEGMENT]) {
     assert.ok(RESERVED_SLUGS.has(segment), `route segment "${segment}" is not a reserved slug`);
   }
 });
@@ -468,6 +474,52 @@ test('facet grouping does not mutate the entries it is given', () => {
   tagFacets(entries);
   recentFirst(entries);
   assert.deepEqual(entries.map((item) => item.slug), before);
+});
+
+// --- Bounded listings ---------------------------------------------------------
+
+test('a listing is partitioned into contiguous numbered pages', () => {
+  const items = Array.from({ length: LIST_PAGE_SIZE * 2 + 1 }, (_, index) => index);
+  const pages = pageCount(items.length);
+  assert.equal(pages, 3, 'the page count did not follow the bound');
+  // Every item appears exactly once, in order: the bound is a layout decision,
+  // not a filter.
+  assert.deepEqual(
+    Array.from({ length: pages }, (_, index) => listPage(items, index + 1)).flat(),
+    items,
+  );
+  assert.deepEqual(listPage(items, 3), [LIST_PAGE_SIZE * 2]);
+  assert.deepEqual(listPage([], 1), []);
+  assert.equal(pageCount(0), 1, 'an empty listing still has one page');
+  assert.equal(pageCount(LIST_PAGE_SIZE), 1, 'a full page is one page');
+});
+
+test('page one keeps the base route and continuations live under /page/<n>/', () => {
+  assert.equal(pageRoute('/tags/gardening/', 1), '/tags/gardening/');
+  assert.equal(pageRoute('/tags/gardening/', 2), '/tags/gardening/page/2/');
+  assert.equal(pageRoute('/', 3), '/page/3/');
+  assert.equal(pageRoute('/recent/', 2), '/recent/page/2/');
+  assert.equal(pageRoute('/collections/engineering/', 2), '/collections/engineering/page/2/');
+});
+
+test('adjacent pages are linked from the first, the middle, and the last', () => {
+  assert.equal(pageLinks('/recent/', 1, 1), undefined, 'a single page claims a neighbour');
+  assert.deepEqual(pageLinks('/recent/', 1, 3), {
+    page: 1,
+    pages: 3,
+    next: '/recent/page/2/',
+  });
+  assert.deepEqual(pageLinks('/recent/', 2, 3), {
+    page: 2,
+    pages: 3,
+    previous: '/recent/',
+    next: '/recent/page/3/',
+  });
+  assert.deepEqual(pageLinks('/recent/', 3, 3), {
+    page: 3,
+    pages: 3,
+    previous: '/recent/page/2/',
+  });
 });
 
 // --- Recent ordering ----------------------------------------------------------

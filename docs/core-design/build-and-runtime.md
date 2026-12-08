@@ -18,9 +18,21 @@
    include the bundled Worker and WASM in the output inventory.
 7. Run complete inventory, DB, rendered-output, residue, and applicable release
    secret gates over the finished staging output. Only then report success and
-   promote it to the requested output directory through the existing locked build
-   path. Failed builds must not replace a previously successful output with a
-   partial one or leave a new partial directory that preview accepts as complete.
+   promote it to the requested output directory atomically: copy beside the
+   destination on one device, move the previous directory aside, rename the new
+   one into place, and remove what it replaced only after the rename succeeded.
+   Failed builds must not replace a previously successful output with a partial
+   one or leave a new partial directory that preview accepts as complete; a copy
+   or swap failure restores the previous site.
+
+The private workspace lives inside the package when that directory is writable.
+A package installed read-only (a read-only `node_modules`, a store mount) must
+still build: the workspace then lives in the OS temporary directory, holding a
+copy of the project surface as Astro's root plus the package's ancestor
+`node_modules` chain linked one level per ancestor. Astro therefore writes its
+own `.astro/` state inside the scratch copy, not inside the package; nothing is
+ever created in a non-writable package root, and both roots keep Astro's
+prerender rename on one device.
 
 The private binding is a build seam, not a public manifest. It contains no local
 path, content body, corpus index, count, or second copy of the DB schema. Its URL

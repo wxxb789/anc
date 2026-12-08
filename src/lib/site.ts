@@ -28,8 +28,10 @@ import { WITHHELD_ROUTE, compareSlugs, noteRoute } from './route-path.ts';
 import { NAV_LANGUAGE, translate } from './translations.ts';
 import {
   FIXED_ROUTES,
-  collectionFacets,
+  collectionFacetsFor,
   collectionRoute,
+  pageCount,
+  pageRoute,
   recentFirst,
   tagFacets,
   tagRoute,
@@ -521,11 +523,25 @@ export function publicRoutes(
     .sort((a, b) => compareSlugs(a.slug, b.slug))
     .map((entry) => ({ path: noteRoute(entry.slug), lastmod: entry.updated ?? entry.created }));
 
+  // Every corpus-listing route is paginated, so each page after the first is a
+  // real static document a reader can reach with JavaScript disabled — and one
+  // a crawler should know about. Derived here from the same `pageRoute` the
+  // pages and the output inventory use, so the three cannot disagree.
+  const continuation = (base: string, total: number): PublicRoute[] =>
+    Array.from({ length: pageCount(total) - 1 }, (_, index) => ({
+      path: pageRoute(base, index + 2),
+    }));
+  const collections = collectionFacetsFor(entries);
+
   return [
     ...FIXED_ROUTES.map((path) => ({ path })),
+    ...continuation('/', entries.length),
+    ...continuation('/recent/', entries.length),
     ...notes,
     ...facets.map((facet) => ({ path: tagRoute(facet.key) })),
-    ...collectionFacets(entries).map((facet) => ({ path: collectionRoute(facet.key) })),
+    ...facets.flatMap((facet) => continuation(tagRoute(facet.key), facet.entries.length)),
+    ...collections.map((facet) => ({ path: collectionRoute(facet.key) })),
+    ...collections.flatMap((facet) => continuation(collectionRoute(facet.key), facet.entries.length)),
   ];
 }
 

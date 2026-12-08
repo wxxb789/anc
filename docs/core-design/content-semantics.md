@@ -152,6 +152,29 @@ publication and must not be used to authorize one.
   *Ablation:* remove the fallback and such a note renders `<html lang="en">` and
   lands in the `en` index (`tests/unicode-slugs.test.ts`).
 
+## Corpus listings and bounded pagination
+
+`/`, `/recent/`, `/tags/<key>/`, and `/collections/<key>/` are views of the whole
+corpus, and each is bounded: at most `LIST_PAGE_SIZE` note cards per document
+(`src/lib/routes.ts`). The count is sized against the artifact's content limits —
+a 300-character title and a 1000-character excerpt, worst-case six HTML bytes per
+character — so twenty cards cannot exceed the 250 KB page target however the
+author writes them. Page one keeps the base route; continuations are real static
+documents at `<base>page/<n>/`, each listing its adjacent pages with plain
+anchors and declaring them in the document head as `rel="prev"`/`rel="next"`
+beside a self-pointing canonical URL. No JavaScript is involved, so every
+published note, tag member, and collection member stays reachable from `/` with
+scripting disabled.
+
+One derivation owns the page count and the route shape: `pageCount`, `pageRoute`,
+and `pageLinks` feed the page modules, the sitemap, and the exact output
+inventory, so a page the build emits and a page the sitemap advertises cannot
+diverge. Pagination bounds a document's bytes; it never bounds a membership — a
+tag's total shown on every page is the full count, and the snapshot-backed tag
+browser still enumerates full membership. A single authored note body near its
+content limit can still exceed the 250 KB page target on its own page; that is
+one document the author wrote, not a corpus listing.
+
 ## Edges
 
 One row `(source_id, target_id)` means at least one supported authored link in the

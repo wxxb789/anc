@@ -1,0 +1,51 @@
+---
+/**
+ * `/recent/page/<n>/` — `/recent/`'s bounded continuations.
+ *
+ * The ordering note from page one is not repeated: the list keeps the artifact's
+ * own order across every page, so a reader moving through the sequence is
+ * reading a statement that was already made once.
+ */
+import Layout from '../../../layouts/Layout.astro';
+import NoteList from '../../../components/NoteList.astro';
+import Pager from '../../../components/Pager.astro';
+import { entries } from '../../../lib/content.ts';
+import { listPage, pageCount, pageLinks, recentFirst } from '../../../lib/routes.ts';
+import { TITLE_SUFFIX } from '../../../lib/site.ts';
+import { NAV_LANGUAGE, translate } from '../../../lib/translations.ts';
+
+export function getStaticPaths() {
+  // One sort for the whole sequence: `recentFirst` copies and orders the
+  // corpus, and doing that once per continuation page would be a per-page
+  // full-corpus sort.
+  const ordered = recentFirst(entries);
+  const pages = pageCount(ordered.length);
+  return Array.from({ length: pages - 1 }, (_, index) => {
+    const page = index + 2;
+    return {
+      params: { page: String(page) },
+      props: { page, pages, total: ordered.length, notes: listPage(ordered, page) },
+    };
+  });
+}
+
+const { page, pages, total, notes } = Astro.props;
+const t = translate(NAV_LANGUAGE);
+const pagination = pageLinks('/recent/', page, pages)!;
+---
+
+<Layout
+  title={`${t.recentTitle} · ${t.paginationStatus(page, pages)}${TITLE_SUFFIX}`}
+  description={t.recentDescription}
+  pagination={pagination}
+>
+  <section aria-labelledby="recent-title">
+    <div class="section-heading">
+      <h1 id="recent-title">{t.recentTitle}</h1>
+      <span>{t.publishedCount(total)}</span>
+    </div>
+    <p class="facet-note">{t.paginationStatus(page, pages)}</p>
+    <NoteList entries={notes} level={2} lang={NAV_LANGUAGE} />
+    <Pager links={pagination} lang={NAV_LANGUAGE} />
+  </section>
+</Layout>

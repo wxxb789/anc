@@ -34,6 +34,7 @@ import {
   rfc3339,
   socialTitle,
 } from '../lib/site.ts';
+import type { PageLinks } from '../lib/routes.ts';
 import { translate } from '../lib/translations.ts';
 
 interface Props {
@@ -41,9 +42,11 @@ interface Props {
   description: string;
   /** The document's own BCP 47 tag, as `<html lang>` declares it. */
   lang: string;
+  /** The adjacent pages of a bounded listing, when this document is one. */
+  pagination?: PageLinks;
 }
 
-const { title, description, lang } = Astro.props;
+const { title, description, lang, pagination } = Astro.props;
 
 /**
  * This page's canonical URL.
@@ -81,6 +84,18 @@ const t = translate(lang);
   <link rel="canonical" href={canonical} />
 ) : (
   <meta name="robots" content="noindex, follow" />
+)}
+
+{/* The bounded listing's neighbours, from the one `pageLinks` a page passes.
+    Canonical URL helpers rather than raw paths, so the values and the canonical
+    link cannot disagree about the origin. Each stays self-pointing on its own
+    page: page two declares itself canonical and links back to page one as
+    `prev`; it is not a duplicate of page one. */}
+{pagination?.previous !== undefined && (
+  <link rel="prev" href={canonicalUrl(Astro.site, pagination.previous)} />
+)}
+{pagination?.next !== undefined && (
+  <link rel="next" href={canonicalUrl(Astro.site, pagination.next)} />
 )}
 
 {/* Open Graph. `og:type` is `article` only on a note page — the index, facet,

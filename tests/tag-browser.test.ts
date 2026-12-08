@@ -56,6 +56,25 @@ async function slugsInStaticList(page: Page): Promise<string[]> {
   ]);
 }
 
+/**
+ * Every slug on the static tag route, following its pager anchors.
+ *
+ * The route is paginated, so one document is deliberately not the whole tag;
+ * completeness is reachable without scripting, not contained in page one.
+ */
+async function staticRouteSlugs(page: Page): Promise<string[]> {
+  const found = new Set<string>();
+  for (;;) {
+    for (const slug of await slugsInStaticList(page)) found.add(slug);
+    const next = await page.evaluate(
+      () => document.querySelector<HTMLAnchorElement>('#tag-static-list a.pager-next')?.getAttribute('href') ?? null,
+    );
+    if (next === null) break;
+    await page.goto(`${site.origin}${next}`, { waitUntil: 'load' });
+  }
+  return [...found];
+}
+
 /** Click Load more and wait until the reply has appended at least one result. */
 async function loadMore(page: Page): Promise<string[]> {
   const before = (await seenSlugs(page)).length;
@@ -253,7 +272,7 @@ test('the static tag route is complete and usable with scripting disabled', asyn
   const page = await context.newPage();
   await page.goto(`${site.origin}/tags/${TAG_KEY}/`, { waitUntil: 'load' });
   assert.equal(await page.locator('#tag-browser').isVisible(), false, 'the enhanced region is visible without scripting');
-  const staticSlugs = await slugsInStaticList(page);
+  const staticSlugs = await staticRouteSlugs(page);
   assert.deepEqual(staticSlugs.sort(), [...EXPECTED].sort(), 'the static tag route is incomplete');
   const pageText = (await page.locator('body').textContent()) ?? '';
   assert.ok(!pageText.includes('withheld-only'), 'a withheld-only tag surfaced on the static page');
@@ -268,7 +287,7 @@ test('a preview and a tag query share one Worker, one snapshot, and one WASM bod
   const panel = page.locator('#link-preview');
   // A static card link on this very page is previewable, so the preview starts
   // the shared runtime before the tag query asks for its first page.
-  await page.locator('#tag-static-list a[href="/notes/tag-01/"]').first().hover();
+  await page.locator('#tag-static-list a[href^="/notes/"]').first().hover();
   await panel.waitFor({ state: 'visible', timeout: 10_000 });
   await page.mouse.move(0, 0);
   await panel.waitFor({ state: 'hidden', timeout: 5_000 });
@@ -349,9 +368,9 @@ test('a failed snapshot leaves the complete static route on screen', async () =>
 
   const staticList = page.locator('#tag-static-list');
   assert.equal(await staticList.isVisible(), true, 'the static list stayed hidden after the runtime failed');
-  const staticSlugs = await slugsInStaticList(page);
-  assert.deepEqual(staticSlugs.sort(), [...EXPECTED].sort(), 'the fallback list is incomplete');
   assert.equal((await seenSlugs(page)).length, 0, 'a failed runtime rendered results');
+  const staticSlugs = await staticRouteSlugs(page);
+  assert.deepEqual(staticSlugs.sort(), [...EXPECTED].sort(), 'the fallback list is incomplete');
   assert.deepEqual(errors, [], 'the failure path raised a page error');
   await page.close();
 }, 120_000);

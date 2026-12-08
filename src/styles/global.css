@@ -479,6 +479,28 @@ main:focus:not(:focus-visible) {
   font-size: var(--text-sm);
 }
 
+/*
+ * The bounded listing's page controls. Static anchors, so this is the whole
+ * route between pages when scripting is off; the status keeps its position on
+ * the row even at the first and last page, so the control does not move under
+ * the reader's pointer between pages.
+ */
+.pager {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  justify-content: space-between;
+  align-items: baseline;
+  margin-top: var(--space-8);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-line);
+}
+
+.pager-status {
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+}
+
 /* ------------------------------------------------- facets and empty states -- */
 
 /*

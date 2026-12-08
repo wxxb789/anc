@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
 import { collectionNavigation, GROUP_WINDOW, type ExplorerGroup } from '../src/lib/collection-navigation.ts';
-import { collectionFacets, collectionRoute } from '../src/lib/routes.ts';
+import { PAGE_SEGMENT, collectionFacets, collectionRoute } from '../src/lib/routes.ts';
 import type { ContentEntry } from '../src/lib/schema.ts';
 
 /** A minimal valid entry; only the fields this module reads are interesting. */
@@ -348,6 +348,35 @@ test('a note route marks the note and opens its own group', () => {
 test('a note with no collection opens the uncollected group', () => {
   const groups = navigationFor(CORPUS, '/notes/loose/');
   assert.deepEqual(labels(groups.filter((group) => group.isCurrent)), [UNCOLLECTED]);
+});
+
+test('a collection continuation page still opens its own group', () => {
+  // The reader moves from `/collections/<key>/` to `/collections/<key>/page/2/`;
+  // the rail must follow them rather than collapsing the collection they are
+  // reading through.
+  for (const page of [2, 7]) {
+    const groups = navigationFor(CORPUS, `${collectionRoute('garden-log')}page/${page}/`);
+    assert.deepEqual(
+      labels(groups.filter((group) => group.isCurrent)),
+      ['garden-log'],
+      `page ${page} did not keep the collection open`,
+    );
+  }
+});
+
+test('a percent-encoded collection continuation opens its group', () => {
+  // Astro hands `Astro.url.pathname` percent-encoded; the collection route is
+  // built from the raw key. A Unicode key must still match its own pages.
+  const unicode = [note('diary', 'Diary', '日记')];
+  const encoded = encodeURIComponent('日记');
+  for (const page of ['', `${PAGE_SEGMENT}/2/`]) {
+    const groups = navigationFor(unicode, `/collections/${encoded}/${page}`);
+    assert.deepEqual(
+      labels(groups.filter((group) => group.isCurrent)),
+      ['日记'],
+      `the encoded path /collections/${encoded}/${page} did not open the group`,
+    );
+  }
 });
 
 test('a collection index marks its own group and no note', () => {

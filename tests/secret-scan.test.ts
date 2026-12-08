@@ -56,7 +56,10 @@ test('verify and release scan while ordinary preview builds do not require Gitle
   assert.match(BUILD_SITE, /STEPS\.slice\(0, -1\), SECRET_STEP, STEPS\.at\(-1\)!/);
   assert.match(BUILD_SITE, /const release = await lockDist\([^;]+\);\s*try \{\s*return runSteps\(includeSecrets\);\s*\} finally \{\s*release\(\)/);
   assert.match(BINARY, /if \(release\) \{[\s\S]*?scanSecrets\(staging\)/);
-  assert.ok(BINARY.indexOf('scanSecrets(staging)') < BINARY.indexOf('cp(staging, outDirectory'));
+  assert.ok(
+    BINARY.indexOf('scanSecrets(staging)') < BINARY.indexOf('promote(staging, outDirectory)'),
+    'the secret scan does not run before the output is promoted',
+  );
 });
 
 test('the pinned scanner accepts a complete clean projection', () => {

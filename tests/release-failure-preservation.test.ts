@@ -9,10 +9,13 @@
  * ## The shape the property rests on
  *
  * `bin/anc.mjs`'s `buildInto` stages everything inside a per-run workspace
- * under the package root, and reaches the `rm`/`mkdir`/`cp` copy-out only after
- * the last scan has passed. The user's `--out` is not touched until then, which
- * is why every failure below leaves it alone — and why the `finally` that
- * removes the workspace cannot destroy the previous output either.
+ * under the package root (or an isolated temporary root for a read-only
+ * package), and reaches `promote` only after the last scan has passed. `promote`
+ * copies beside `--out` and swaps by rename, so even a failure inside the copy
+ * leaves the previous site where it was. The user's `--out` is not touched
+ * until then, which is why every failure below leaves it alone — and why the
+ * `finally` that removes the workspace cannot destroy the previous output
+ * either.
  * `tests/publish-set-cli.test.ts` already asserts one route page survives one
  * late failure; this file asserts the whole tree, including the snapshot, for a
  * failure at each reachable stage.
@@ -45,11 +48,11 @@
  * branches, and `the copy step refuses staged bytes that do not hash to the
  * bound digest` for the copy step. What this file adds for those stages is the
  * end-to-end boundary: every one of them runs in the workspace under the
- * package root before the copy-out, so a failure in any of them cannot have
+ * package root before promotion, so a failure in any of them cannot have
  * touched the prior output. The three injections above are the end-to-end
  * proof for every stage a user can reach; the two module-level stages are shown
  * injectable by `tests/output-inventory.test.ts` and share the same position
- * ahead of the copy-out.
+ * ahead of promotion.
  *
  * ## The instrument
  *

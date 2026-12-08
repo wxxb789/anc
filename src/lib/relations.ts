@@ -14,7 +14,12 @@
  */
 
 import type { ContentEntry } from './schema.ts';
-import { byTitleThenSlug, collectionFacets, tagFacets, type Facet } from './routes.ts';
+import {
+  byTitleThenSlug,
+  collectionFacetsFor,
+  tagFacetsFor,
+  type Facet,
+} from './routes.ts';
 
 /**
  * The shared title-then-slug comparator, owned by `routes.ts` and re-exported so
@@ -62,37 +67,36 @@ export const RELATED_LIMIT = 5;
 
 
 /**
- * `tagFacets` for one corpus, computed once.
+ * Which tag groups each note belongs to, computed once per facet index.
  *
- * Both functions below group the whole corpus by tag, and a static build calls
- * them once per note — so without this the grouping runs twice per page, which
- * measured **8.9 s** across a 900-entry corpus. With it, 224 ms.
+ * Both functions below ask "what does this note share a tag with", and the
+ * answer is derivable from the same index the tag routes render. Without this
+ * index each call scanned every facet with `.some(...)` for the note's slug —
+ * notes × tags per page, which Goal 0015 measured as the second half of the
+ * 10,000-note build's quadratic work.
  *
- * That 900 was `MAX_ENTRIES`, a ceiling this project no longer has: it refused
- * an ordinary vault at 957 notes and `src/lib/schema.ts` records why it went.
- * The measurement stands as a measurement *at 900 entries* and is no longer a
- * measurement at the largest corpus this tool accepts — which is now unbounded,
- * so the quadratic this cache removes matters more than it did, not less.
- *
- * That is a build-time cost only and nothing ships to a reader, but
- * seconds of build for a value that cannot change between two calls in the same
- * build is not a trade worth taking.
- *
- * A `WeakMap` keyed on the array a caller passed, rather than a module-level
- * variable: the fixture build, the published build, and the tests all evaluate
- * this module and pass *different* corpora, and a single cached value would
- * serve one build's grouping to another. Keying on the array means a distinct
- * corpus is a distinct entry, and a corpus nobody holds any more is collected.
- * This module stays pure — the same input still gives the same answer.
+ * Keyed on the facet array a caller passed, because the build path may pass the
+ * snapshot's own rows (`content.ts`) while fixtures pass `tagFacetsFor`'s — two
+ * indices, two answers, and a note must be judged against the index it was
+ * given. Membership is the inverse of `Facet.entries`, so it cannot disagree
+ * with the pages a reader sees. The array is the cache key; a caller must not
+ * mutate a facet index after passing it here.
  */
-const facetsByCorpus = new WeakMap<readonly ContentEntry[], Facet[]>();
+const facetsByNote = new WeakMap<readonly Facet[], Map<string, Facet[]>>();
 
-function facetsFor(entries: readonly ContentEntry[]): Facet[] {
-  const cached = facetsByCorpus.get(entries);
+function membershipOf(facets: readonly Facet[]): Map<string, Facet[]> {
+  const cached = facetsByNote.get(facets);
   if (cached !== undefined) return cached;
-  const computed = tagFacets(entries);
-  facetsByCorpus.set(entries, computed);
-  return computed;
+  const membership = new Map<string, Facet[]>();
+  for (const facet of facets) {
+    for (const entry of facet.entries) {
+      const groups = membership.get(entry.slug);
+      if (groups === undefined) membership.set(entry.slug, [facet]);
+      else groups.push(facet);
+    }
+  }
+  facetsByNote.set(facets, membership);
+  return membership;
 }
 
 /**
@@ -104,7 +108,7 @@ function facetsFor(entries: readonly ContentEntry[]): Facet[] {
  * never independently renormalizes what those pages show.
  */
 function sharedFacets(entry: ContentEntry, facets: readonly Facet[]): Facet[] {
-  return facets.filter((facet) => facet.entries.some((member) => member.slug === entry.slug));
+  return membershipOf(facets).get(entry.slug) ?? [];
 }
 
 /**
@@ -171,47 +175,119 @@ function sharedFacets(entry: ContentEntry, facets: readonly Facet[]): Facet[] {
  * asserts the page renders exactly the resolved sentence — but it was the
  * reminder, and this paragraph is what replaces it.
  *
- * ponytail: `sharedFacets` still scans the whole index per call, so a build
- * that asks for every note's related list is notes × tags. The `WeakMap` above
- * removed the quadratic grouping, and the build path now also shares one index
- * instead of rebuilding it. A per-note membership lookup would be the next
- * step only if a corpus makes the remaining scan measurable.
+ * The membership index above turns "which tag groups is this note in" into one
+ * lookup; what remains per call is the candidate set itself, which is the tags
+ * the note actually carries rather than the whole corpus. The scorer's arrays
+ * are keyed on the entries array, which a caller must not mutate afterwards.
  */
 export function relatedNotes(
   entry: ContentEntry,
   entries: readonly ContentEntry[],
-  facets: readonly Facet[] = facetsFor(entries),
+  facets: readonly Facet[] = tagFacetsFor(entries),
 ): ContentEntry[] {
   const excluded = new Set([entry.slug, ...entry.outgoing, ...entry.backlinks]);
-  const scored = new Map<string, { entry: ContentEntry; rarest: number; shared: number }>();
+  const scorer = scorerFor(entries);
+  const generation = (scorer.generation += 1);
+  scorer.seenCount = 0;
 
   for (const facet of sharedFacets(entry, facets)) {
+    const size = facet.entries.length;
     for (const candidate of facet.entries) {
       if (excluded.has(candidate.slug)) continue;
-      const current = scored.get(candidate.slug);
-      if (current === undefined) {
-        scored.set(candidate.slug, { entry: candidate, rarest: facet.entries.length, shared: 1 });
-      } else {
-        current.rarest = Math.min(current.rarest, facet.entries.length);
-        current.shared += 1;
+      // Facets are derived from this same corpus — one entry object per slug —
+      // so the object lookup hits. The slug fallback covers a facet whose
+      // entries were rebuilt from equal data; the corpus position, and the
+      // entry returned for it, still name that corpus's note.
+      const at = scorer.index.get(candidate) ?? scorer.bySlug.get(candidate.slug);
+      if (at === undefined) continue;
+      if (scorer.token[at] !== generation) {
+        scorer.token[at] = generation;
+        scorer.rarest[at] = size;
+        scorer.shared[at] = 1;
+        scorer.seen[scorer.seenCount] = at;
+        scorer.seenCount += 1;
+        continue;
       }
+      if (size < scorer.rarest[at]!) scorer.rarest[at] = size;
+      scorer.shared[at]! += 1;
     }
   }
 
-  const sharesCollection = (other: ContentEntry): boolean =>
-    entry.collection !== undefined && other.collection === entry.collection;
+  /** Whether `other` shares the reading note's collection, as a sort key. */
+  const collectionRank = (other: ContentEntry): number =>
+    entry.collection !== undefined && other.collection === entry.collection ? 0 : 1;
 
-  return [...scored.values()]
-    .sort((a, b) => {
-      if (a.rarest !== b.rarest) return a.rarest - b.rarest;
-      if (a.shared !== b.shared) return b.shared - a.shared;
-      const left = sharesCollection(a.entry);
-      const right = sharesCollection(b.entry);
-      if (left !== right) return left ? -1 : 1;
-      return byTitleThenSlug(a.entry, b.entry);
-    })
-    .slice(0, RELATED_LIMIT)
-    .map((candidate) => candidate.entry);
+  const ranksBefore = (a: number, b: number): boolean => {
+    if (scorer.rarest[a] !== scorer.rarest[b]) return scorer.rarest[a]! < scorer.rarest[b]!;
+    if (scorer.shared[a] !== scorer.shared[b]) return scorer.shared[a]! > scorer.shared[b]!;
+    const left = entries[a]!;
+    const right = entries[b]!;
+    const collection = collectionRank(left) - collectionRank(right);
+    if (collection !== 0) return collection < 0;
+    return byTitleThenSlug(left, right) < 0;
+  };
+
+  // A bounded selection rather than a sort of every candidate: on a corpus
+  // whose commonest tag covers thousands of notes, sorting each page's
+  // candidate set is the remaining corpus-work a page should not do. Five
+  // slots hold the same list the sort's first five would, in the same order.
+  const chosen: number[] = [];
+  for (let index = 0; index < scorer.seenCount; index += 1) {
+    const at = scorer.seen[index]!;
+    let slot = chosen.length;
+    while (slot > 0 && ranksBefore(at, chosen[slot - 1]!)) slot -= 1;
+    if (slot >= RELATED_LIMIT) continue;
+    chosen.splice(slot, 0, at);
+    if (chosen.length > RELATED_LIMIT) chosen.pop();
+  }
+  return chosen.map((at) => entries[at]!);
+}
+
+/**
+ * Reusable scoring arrays for one corpus.
+ *
+ * A per-call `Map<string, {…}>` allocated one object per candidate, which on a
+ * 10,000-note corpus with a shared tag is ~10,000 objects on each of ~10,000
+ * pages. The arrays hold the same intermediate values by corpus position, and a
+ * generation counter marks the entries visited in the current call, so one
+ * allocation per corpus replaces the per-page one. Keyed on the entries array,
+ * like the facet memo above, so two corpora never share scores.
+ */
+interface RelatedScorer {
+  /** Candidate object to corpus position, for facets built from this corpus. */
+  index: WeakMap<ContentEntry, number>;
+  /** Slug to corpus position, for a facet rebuilt from equal entries. */
+  bySlug: Map<string, number>;
+  /** Which generation last visited this position. */
+  token: Int32Array;
+  /** The smallest shared facet seen for this candidate. */
+  rarest: Int32Array;
+  /** How many of the note's facets named this candidate. */
+  shared: Int32Array;
+  /** Corpus positions visited in this generation, in visit order. */
+  seen: Int32Array;
+  seenCount: number;
+  generation: number;
+}
+
+const scorersByCorpus = new WeakMap<readonly ContentEntry[], RelatedScorer>();
+
+function scorerFor(entries: readonly ContentEntry[]): RelatedScorer {
+  const cached = scorersByCorpus.get(entries);
+  if (cached !== undefined) return cached;
+  const count = entries.length;
+  const scorer: RelatedScorer = {
+    index: new WeakMap(entries.map((entry, at) => [entry, at] as const)),
+    bySlug: new Map(entries.map((entry, at) => [entry.slug, at] as const)),
+    token: new Int32Array(count),
+    rarest: new Int32Array(count),
+    shared: new Int32Array(count),
+    seen: new Int32Array(count),
+    seenCount: 0,
+    generation: 0,
+  };
+  scorersByCorpus.set(entries, scorer);
+  return scorer;
 }
 
 /**
@@ -227,10 +303,12 @@ export function relatedNotes(
 export function hasTagPeer(
   entry: ContentEntry,
   entries: readonly ContentEntry[],
-  facets: readonly Facet[] = facetsFor(entries),
+  facets: readonly Facet[] = tagFacetsFor(entries),
 ): boolean {
   return sharedFacets(entry, facets).some((facet) =>
-    facet.entries.some((member) => member.slug !== entry.slug),
+    // The note is in every facet `sharedFacets` returns, so a facet with more
+    // than one member has a peer by construction.
+    facet.entries.length > 1,
   );
 }
 
@@ -261,13 +339,47 @@ export function collectionNeighbours(
   entries: readonly ContentEntry[],
 ): CollectionNeighbours {
   if (entry.collection === undefined) return {};
-  const facet = collectionFacets(entries).find((candidate) => candidate.key === entry.collection);
-  if (facet === undefined) return {};
+  const indexed = collectionFacet(entries, entry.collection);
+  if (indexed === undefined) return {};
 
-  const at = facet.entries.findIndex((member) => member.slug === entry.slug);
-  if (at < 0) return {};
+  const at = indexed.positions.get(entry.slug);
+  if (at === undefined) return {};
+  const members = indexed.facet.entries;
   return {
-    previous: at > 0 ? facet.entries[at - 1] : undefined,
-    next: at + 1 < facet.entries.length ? facet.entries[at + 1] : undefined,
+    previous: at > 0 ? members[at - 1] : undefined,
+    next: at + 1 < members.length ? members[at + 1] : undefined,
   };
+}
+
+/**
+ * One collection facet by key, its members, and each member's position.
+ *
+ * A note's neighbours are asked for once per note page; a linear `.find` over
+ * every collection, or a `findIndex` inside a large one, makes that quadratic.
+ * The grouping itself is memoised in `routes.ts`; this adds the key lookup and
+ * the positions, both keyed on the same corpus array.
+ */
+interface IndexedCollection {
+  facet: Facet;
+  positions: Map<string, number>;
+}
+
+const collectionIndexes = new WeakMap<readonly ContentEntry[], Map<string, IndexedCollection>>();
+
+function collectionFacet(
+  entries: readonly ContentEntry[],
+  key: string,
+): IndexedCollection | undefined {
+  let index = collectionIndexes.get(entries);
+  if (index === undefined) {
+    index = new Map(
+      collectionFacetsFor(entries).map((facet) => {
+        const positions = new Map<string, number>();
+        facet.entries.forEach((member, at) => positions.set(member.slug, at));
+        return [facet.key, { facet, positions }] as const;
+      }),
+    );
+    collectionIndexes.set(entries, index);
+  }
+  return index.get(key);
 }

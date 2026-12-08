@@ -1,0 +1,39 @@
+---
+/**
+ * The previous/next controls for one bounded listing page.
+ *
+ * Plain anchors with no script: a reader with JavaScript disabled walks the
+ * whole corpus through these, which is what makes the bound a layout decision
+ * rather than a reachability one. `rel="prev"`/`rel="next"` mirror the links the
+ * document head declares, and the status text gives a reader who arrived from a
+ * search result their position without the pages they skipped.
+ *
+ * Rendered by every paginated route; a single-page listing passes no pagination
+ * and renders no control at all.
+ */
+import type { PageLinks } from '../lib/routes.ts';
+import { translate } from '../lib/translations.ts';
+
+interface Props {
+  links: PageLinks;
+  /** The page's own language, which decides the control labels. */
+  lang: string;
+}
+
+const { links, lang } = Astro.props;
+const t = translate(lang);
+---
+
+<nav class="pager" aria-label={t.paginationLabel}>
+  {links.previous === undefined ? (
+    <span class="pager-empty" aria-hidden="true"></span>
+  ) : (
+    <a class="pager-previous" href={links.previous} rel="prev">← {t.paginationPrevious}</a>
+  )}
+  <span class="pager-status">{t.paginationStatus(links.page, links.pages)}</span>
+  {links.next === undefined ? (
+    <span class="pager-empty" aria-hidden="true"></span>
+  ) : (
+    <a class="pager-next" href={links.next} rel="next">{t.paginationNext} →</a>
+  )}
+</nav>

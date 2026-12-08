@@ -1,0 +1,49 @@
+---
+/**
+ * `/collections/<key>/page/<n>/` — a collection page's bounded continuations.
+ *
+ * The collection index on page one links here, and every continuation links its
+ * neighbours, so no member of a large collection is reachable only through a
+ * script.
+ */
+import Layout from '../../../../layouts/Layout.astro';
+import NoteList from '../../../../components/NoteList.astro';
+import Pager from '../../../../components/Pager.astro';
+import { entries } from '../../../../lib/content.ts';
+import { collectionFacetsFor, collectionRoute, listPage, pageCount, pageLinks } from '../../../../lib/routes.ts';
+import { TITLE_SUFFIX } from '../../../../lib/site.ts';
+import { NAV_LANGUAGE, translate } from '../../../../lib/translations.ts';
+
+export function getStaticPaths() {
+  return collectionFacetsFor(entries).flatMap((facet) => {
+    const pages = pageCount(facet.entries.length);
+    return Array.from({ length: pages - 1 }, (_, index) => ({
+      params: { slug: facet.key, page: String(index + 2) },
+      props: { facet, page: index + 2, pages },
+    }));
+  });
+}
+
+const { facet, page, pages } = Astro.props;
+const t = translate(NAV_LANGUAGE);
+const pagination = pageLinks(collectionRoute(facet.key), page, pages)!;
+---
+
+<Layout
+  title={`${t.collectionPageTitle(facet.label)} · ${t.paginationStatus(page, pages)}${TITLE_SUFFIX}`}
+  description={t.collectionPageDescription(facet.label)}
+  pagination={pagination}
+>
+  <section aria-labelledby="collection-title">
+    <div class="section-heading">
+      <h1 id="collection-title">{t.collectionPageTitle(facet.label)}</h1>
+      <span>{t.noteCount(facet.entries.length)}</span>
+    </div>
+    <p class="facet-note">
+      <a href="/collections/">{t.allCollections}</a>
+      <span> · {t.paginationStatus(page, pages)}</span>
+    </p>
+    <NoteList entries={listPage(facet.entries, page)} level={2} lang={NAV_LANGUAGE} />
+    <Pager links={pagination} lang={NAV_LANGUAGE} />
+  </section>
+</Layout>

@@ -31,6 +31,17 @@ checks and unavailable full-suite prerequisites honestly.
 | Lifecycle | Concurrent consumers share one init; later intent retries after failure | Reject the first download, then succeed; late preview replies cannot open the wrong panel |
 | Read-only | Actual imported browser DB supports the named read queries | A write fails even with `query_only` disabled in an isolated test of the imported DB; no raw-SQL UI message exists |
 | Packaging | Tarball carries required JS/WASM and runs in a foreign notes repo | Test the chosen pinned runtime without borrowing undeclared dependencies |
+| Bounded listings | Every generated HTML document stays under the page target at 10,000 notes; a crawl of static pager anchors reaches every note with scripting disabled | The home, recent, and facet listings paginate; page two declares itself canonical and links `prev`/`next`; the sitemap and output inventory list exactly the emitted pages |
+| Output promotion | A failed copy or swap preserves the previous `--out` byte for byte and leaves no partial candidate | Inject a copy failure and a swap failure; read the directory back |
+| Read-only package | A packaged build succeeds with `PACKAGE_ROOT` refusing writes and creates no `.anc-build-*` inside it | Copy the package, chmod it read-only, build; a platform that ignores the mode skips with that reason instead of passing |
+
+Per-route build work must not re-sort or regroup the corpus: navigation,
+collection neighbours, and related-note selection read per-corpus indexes
+memoised on the entries array and never rebuild them once per rendered page.
+Any bounded concurrency in the producer must leave `content.json`, the
+fingerprinted snapshot, and every HTML document byte-identical across repeat
+runs; a corpus-index change is accepted on measured build time and on that
+determinism control, not on a smaller corpus alone.
 
 Do not scan SQLite as if a UTF-8 decode of the file were equivalent to reading its
 rows. Record/page boundaries can split text. Open read-only and scan the expected
