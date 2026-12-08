@@ -167,9 +167,9 @@ byte-identical: `style-src 'self'`, `script-src 'self' 'wasm-unsafe-eval'`.
 **Done-when 6 — gates.** Linux x64 (WSL Ubuntu 24.04), final tree:
 
 - `pnpm run verify` — exit 0; lint 0 warnings, `astro check` 0 errors, locked
-  build with inventory/secret/residue scans; 107 test files, **1,411 passed,
+  build with inventory/secret/residue scans; 107 test files, **1,412 passed,
   36 skipped**.
-- `pnpm run build:fixture` — exit 0; 32-note corpus; 107 test files, **1,443
+- `pnpm run build:fixture` — exit 0; 32-note corpus; 107 test files, **1,444
   passed, 4 skipped**, including the 320 px wide-table browser gate.
 - `pnpm run smoke:tarball` — exit 0; tarball `wxxb789-anc-0.0.5.tgz`, 2
   published notes, 2 withheld notes, 8 images.
