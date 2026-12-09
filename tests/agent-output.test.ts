@@ -460,7 +460,7 @@ test('HTML comments, quoted angle brackets, and loose comparisons stay accurate 
   const index = renderLlmsIndex(SITE, [angled]);
   assert.ok(!index.includes('b -->'), 'an HTML comment left its tail in the index');
   assert.ok(
-    index.includes('Loose a < b and c > d; Tom & Jerry & Co.'),
+    index.includes('Loose a &lt; b and c &gt; d; Tom &amp; Jerry &amp; Co.'),
     'a loose comparison or an escaped ampersand in an excerpt was misread',
   );
 
@@ -468,11 +468,92 @@ test('HTML comments, quoted angle brackets, and loose comparisons stay accurate 
   assert.ok(text.startsWith('# Before after\n'), 'the comment or its tail survived in the heading');
   assert.ok(text.includes('> quoted\n'), 'a quoted `>` mishandled the summary tag');
   assert.ok(
-    text.includes('body a < b and c > d & Tom & Jerry'),
+    text.includes('body a &lt; b and c &gt; d &amp; Tom &amp; Jerry'),
     'a loose comparison or an escaped ampersand in an HTML block was misread',
   );
   assert.ok(text.includes('A paragraph keeps a < b and c > d as written.'), 'a paragraph comparison was rewritten');
   assert.ok(!text.includes('b">'), 'a quoted `>` split a tag into text');
+});
+
+test('nested non-text elements drop only their own subtree while keeping surrounding prose', () => {
+  const markdown = [
+    '<div>Important explanation<script>ignored()</script>More explanation</div>',
+    '',
+    '<div>Keep before<style>.x{display:none}</style> and after</div>',
+    '',
+    '<div>Visible<iframe src="https://evil.example">frame-body</iframe> still visible</div>',
+    '',
+    '<div>Prefix<meta charset="utf-8"><link rel="stylesheet" href="x"><base href="https://evil.example">Suffix</div>',
+    '',
+    '<script>unclosed-secret',
+  ].join('\n');
+  const text = renderAgentNoteMarkdown(SITE, entry({ slug: 'alpha', title: 'Alpha', markdown }), new Set(['alpha']));
+
+  assert.ok(
+    text.includes('Important explanationMore explanation'),
+    'a nested <script> dropped surrounding prose inside a benign wrapper',
+  );
+  assert.ok(
+    text.includes('Keep before and after'),
+    'a nested <style> dropped surrounding prose inside a benign wrapper',
+  );
+  assert.ok(
+    text.includes('Visible still visible'),
+    'a nested <iframe> dropped surrounding prose inside a benign wrapper',
+  );
+  assert.ok(
+    text.includes('PrefixSuffix'),
+    'void document-context tags dropped surrounding prose inside a benign wrapper',
+  );
+  for (const leaked of ['ignored()', '.x{display:none}', 'frame-body', 'unclosed-secret', 'evil.example']) {
+    assert.ok(!text.includes(leaked), `a non-text element body leaked: ${leaked}`);
+  }
+  for (const tag of ['<script', '<style', '<iframe', '<meta', '<link', '<base', '<div']) {
+    assert.ok(!text.includes(tag), `a raw HTML tag survived: ${tag}`);
+  }
+});
+
+test('escaped HTML tags in raw blocks and metadata stay entity-encoded instead of becoming raw HTML', () => {
+  const tricky = entry({
+    slug: 'entities',
+    title: 'Use &lt;iframe src="https://example.org/"&gt;&lt;/iframe&gt;',
+    excerpt: 'Avoid <div>&lt;script&gt;x&lt;/script&gt;</div> here.',
+    description: 'Note &lt;iframe src="https://example.org/"&gt;&lt;/iframe&gt; carefully.',
+    markdown: [
+      '<div>&lt;iframe src="https://example.org/"&gt;&lt;/iframe&gt;</div>',
+      '',
+      '<div>&lt;script&gt;alert(1)&lt;/script&gt;</div>',
+    ].join('\n'),
+  });
+  const index = renderLlmsIndex(SITE, [tricky]);
+  const copy = renderAgentNoteMarkdown(SITE, tricky, new Set(['entities']));
+
+  for (const output of [index, copy]) {
+    assert.ok(!output.includes('<iframe'), 'an escaped <iframe> entity became a raw HTML tag');
+    assert.ok(!output.includes('</iframe>'), 'an escaped </iframe> entity became a raw HTML tag');
+    assert.ok(!output.includes('<script'), 'an escaped <script> entity became a raw HTML tag');
+    assert.ok(!output.includes('</script>'), 'an escaped </script> entity became a raw HTML tag');
+  }
+  assert.ok(
+    index.includes('&lt;iframe src="https://example.org/"&gt;&lt;/iframe&gt;'),
+    'the index dropped the literal iframe text instead of keeping it entity-encoded',
+  );
+  assert.ok(
+    index.includes('Avoid &lt;script&gt;x&lt;/script&gt; here.'),
+    'the index dropped or unescaped the excerpt entity text',
+  );
+  assert.ok(
+    copy.includes('> Note &lt;iframe src="https://example.org/"&gt;&lt;/iframe&gt; carefully.\n'),
+    'the note copy summary did not keep the entity-encoded tag inert',
+  );
+  assert.ok(
+    copy.includes('&lt;iframe src="https://example.org/"&gt;&lt;/iframe&gt;'),
+    'the note copy body did not keep the entity-encoded iframe inert',
+  );
+  assert.ok(
+    copy.includes('&lt;script&gt;alert(1)&lt;/script&gt;'),
+    'the note copy body did not keep the entity-encoded script inert',
+  );
 });
 
 test('the inventory refuses a stray agent file when the build did not opt in', () => {

@@ -664,16 +664,33 @@ The patch also passed an independent read-only cross-family SOTA review with
 result lives on the pull request, so this record carries no live run
 identifier.
 
+Stage 5b follow-up fixes on PR #85:
+
+1. **Preserve surrounding prose around nested non-text HTML (`neutralizedHtml`).**
+   Removed the unanchored `HTML_DOCUMENT_HOST` short-circuit in
+   `src/lib/agent-output.ts` so `sanitize-html` (`allowedTags: []`,
+   `nonTextTags: [...NON_TEXT_TAGS]`) strips only nested non-text subtrees
+   (`<script>`, `<style>`, `<iframe>`, etc.) while keeping surrounding prose in
+   benign wrapper elements (e.g. `<div>Important explanation<script>ignored()</script>More explanation</div>`),
+   matching `sanitizeRenderedHtml()`; top-level non-text and void document-context
+   elements still yield `''`.
+2. **Keep extracted HTML-significant characters entity-encoded (`htmlText`).**
+   Removed entity unescaping (`&amp;`/`&lt;`/`&gt;`) from `htmlText()` so
+   `sanitize-html`'s entity-encoded output stays inert in Markdown — preventing
+   `&lt;iframe ...&gt;&lt;/iframe&gt;` or `&lt;script&gt;...&lt;/script&gt;` in
+   raw HTML blocks or published metadata from becoming literal HTML tags in
+   `/llms.txt` or `/notes/<slug>.md`.
+
 Linux x64 (WSL Ubuntu 24.04 on ext4), Node v24.18.1, pnpm 11.18.0, on a
 committed snapshot of the archived tree:
 
 - `pnpm run check:schema`: `schema ok: schema/publish-config.schema.json`.
-- `pnpm run verify`: **115 files / 1,578 passed / 38 skipped**, exit 0, with
+- `pnpm run verify`: **115 files / 1,580 passed / 38 skipped**, exit 0, with
   `oxlint` 0 warnings and 0 errors, `astro check` 0 errors and 2 hints, and the
   published build unchanged at `output inventory ok: 60 files`,
   `secret scan ok: 60 files, 0 findings`, `residue scan ok: 40 files, 0
   findings`.
-- `pnpm run build:fixture`: **115 files / 1,611 passed / 5 skipped**, exit 0,
+- `pnpm run build:fixture`: **115 files / 1,613 passed / 5 skipped**, exit 0,
   with `content ok: version=1 entries=32`, `output inventory ok: 146 files`,
   `secret scan ok: 146 files, 0 findings` and `fixture build ok`.
 - `pnpm run smoke:tarball`: passed — `tarball adoption smoke ok: 2 published
