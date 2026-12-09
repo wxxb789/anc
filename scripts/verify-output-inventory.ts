@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from '../src/lib/sqlite.ts';
 
 import { loadArtifact } from '../src/lib/artifact-source.ts';
-import { LLMS_PATH, agentNotePath, agentOutputEnabled } from '../src/lib/agent-output.ts';
+import { LLMS_PATH, agentNoteFile, agentOutputEnabled } from '../src/lib/agent-output.ts';
 import { noteRoute, WITHHELD_ROUTE } from '../src/lib/route-path.ts';
 import {
   COLLECTIONS_SEGMENT,
@@ -114,17 +114,12 @@ function expectedHtml(artifact: ContentArtifact): Set<string> {
 }
 
 /**
- * The opt-in agent-facing files, which exist exactly when the build opted in.
- *
- * Both directions matter and both are the generic loop's job: a missing member
- * is a build that lost a file, and an unexpected one is a stray `llms.txt` or a
- * Markdown copy of a note this build did not publish. Only
- * `artifact.entries` are named, so a `.md` for a withheld or excluded note is
- * never an expected member — it is an unexpected one, and the inventory fails.
+ * The opt-in agent-facing files. Only `artifact.entries` are named, so a `.md`
+ * for a withheld or excluded note is unexpected rather than merely unowned.
  */
 function agentOutputFiles(artifact: ContentArtifact): Set<string> {
   const files = new Set<string>([LLMS_PATH.slice(1)]);
-  for (const entry of artifact.entries) files.add(agentNotePath(entry.slug).slice(1));
+  for (const entry of artifact.entries) files.add(agentNoteFile(entry.slug));
   return files;
 }
 

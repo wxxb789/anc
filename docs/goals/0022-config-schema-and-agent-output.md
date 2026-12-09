@@ -316,10 +316,10 @@ against the same tree.
   `tests/agent-output.test.ts` 11 tests, both green; the latter includes the
   real packaged-binary build, the residue and secret positive controls, and the
   second build over the first build's output.
-- Hand-written LOC: `bin/anc.mjs` 974, `scripts/scan-residue.ts` 884,
-  `scripts/markdown-to-artifact.ts` 421, `src/lib/agent-output.ts` 335,
-  `src/lib/markdown-span-edits.ts` 280, `scripts/config-schema.ts` 268,
-  `scripts/code-regions.ts` 139, `scripts/emit-agent-output.ts` 130; every
+- Hand-written LOC: `bin/anc.mjs` 966, `scripts/scan-residue.ts` 879,
+  `scripts/markdown-to-artifact.ts` 415, `src/lib/agent-output.ts` 290,
+  `src/lib/markdown-span-edits.ts` 280, `scripts/config-schema.ts` 256,
+  `scripts/code-regions.ts` 62, `scripts/emit-agent-output.ts` 109; every
   changed source file stays below 1,000.
 - Non-Pagefind CSS: **13,492 B gzip** across 11 built sheets, unchanged and
   below the 40 KB budget (the goal adds no stylesheet).

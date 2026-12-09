@@ -1,19 +1,9 @@
 /**
- * The opt-in agent-facing output: `/llms.txt` and `/notes/<slug>.md`.
- *
- * Three properties decide whether this feature is safe to ship, and each is
- * asserted over the artifact rather than over source text:
- *
- * 1. **Off is the default, and off means absent.** A build that did not opt in
- *    writes neither name, and the output inventory refuses either name if it
- *    appears anyway.
- * 2. **The copies are projections, not transcriptions.** The body carries no
- *    frontmatter, no withheld content, no unresolved wikilink outside code, no
- *    raw HTML element, and no relative route the reader cannot follow — because
- *    it is rendered from `ContentEntry`, which the producer already resolved.
- * 3. **Every gate sees them.** The inventory owns their exact set, the residue
- *    scan reads `.md` and `.txt` with Markdown's code regions exempted, and the
- *    secret scan reads them like any other file.
+ * The opt-in agent-facing output: `/llms.txt` and `/notes/<slug>.md`. Asserts
+ * over the artifact, not source text: off means absent and the inventory
+ * refuses a stray file; copies are projections with no frontmatter, withheld
+ * content, raw HTML, or unfollowable route; and the inventory, residue, and
+ * secret gates all see them.
  */
 
 import { spawnSync } from 'node:child_process';
@@ -39,7 +29,7 @@ import type { ContentEntry } from '../src/lib/schema.ts';
 import { loadArtifact } from '../src/lib/artifact-source.ts';
 import {
   AGENT_OUTPUT_VARIABLE,
-  agentNotePath,
+  agentNoteFile,
   agentOutputEnabled,
   renderAgentNoteMarkdown,
   renderLlmsIndex,
@@ -258,10 +248,10 @@ test('the inventory refuses a stray agent file when the build did not opt in', (
     rmSync(join(root, 'llms.txt'));
 
     const slug = ARTIFACT.entries[0]!.slug;
-    writeFileSync(join(root, ...agentNotePath(slug).slice(1).split('/')), '# stray\n', 'utf8');
+    writeFileSync(join(root, agentNoteFile(slug)), '# stray\n', 'utf8');
     const noteFailure = inventoryFailure(root, false);
-    assert.match(noteFailure.detail, new RegExp(agentNotePath(slug).slice(1).replaceAll('/', '\\/')), 'the stray copy was not named');
-    rmSync(join(root, ...agentNotePath(slug).slice(1).split('/')));
+    assert.match(noteFailure.detail, new RegExp(agentNoteFile(slug).replaceAll('/', '\\/')), 'the stray copy was not named');
+    rmSync(join(root, agentNoteFile(slug)));
     assert.ok(assertOutputInventory(root, ARTIFACT, undefined, { agentOutput: false }) > 0);
   } finally {
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
@@ -277,11 +267,11 @@ test('the inventory owns the exact published set when the build opted in', () =>
     assert.ok(assertOutputInventory(root, ARTIFACT, undefined, { agentOutput: true }) > 0);
 
     const slug = ARTIFACT.entries[0]!.slug;
-    const path = join(root, ...agentNotePath(slug).slice(1).split('/'));
+    const path = join(root, agentNoteFile(slug));
     const bytes = readFileSync(path);
     rmSync(path);
     const missing = inventoryFailure(root, true);
-    assert.match(missing.detail, new RegExp(agentNotePath(slug).slice(1).replaceAll('/', '\\/')), 'the missing copy was not named');
+    assert.match(missing.detail, new RegExp(agentNoteFile(slug).replaceAll('/', '\\/')), 'the missing copy was not named');
     writeFileSync(path, bytes);
 
     writeFileSync(join(root, 'notes', 'withheld.md'), '# withheld\n', 'utf8');
@@ -426,7 +416,6 @@ test('a real build emits the projection for published notes only, and preview se
     assert.ok(alpha.includes('kept text'), 'a raw HTML block lost its text');
     assert.ok(!alpha.includes('WITHHELD'), 'withheld content reached a published note');
     assert.ok(!existsSync(join(dist, 'notes', 'withheld.md')), 'a withheld note got a copy');
-    assert.ok(!readdirSync(join(dist, 'notes')).includes('withheld.md'));
 
     assert.ok(assertNoResidue(dist) > 0, 'the built site carried residue');
 

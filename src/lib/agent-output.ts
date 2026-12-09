@@ -1,33 +1,13 @@
 /**
- * The opt-in agent-facing projection of the published corpus.
+ * The opt-in agent-facing projection of the published corpus: `/llms.txt` and
+ * one `/notes/<slug>.md` per published note.
  *
- * Two artifacts, from one authority: `/llms.txt` (an index in the
- * [llms.txt](https://llmstxt.org/) shape) and `/notes/<slug>.md` (one plain
- * Markdown copy per published note). Both are projected from the validated
- * compiler IR — `entry.slug`, `entry.title`, and the rest of `ContentEntry` —
- * and never from a file on disk.
- *
- * **Why IR and not the repository's Markdown.** The producer has already
- * stripped frontmatter, resolved every wikilink, rewritten withheld links to
- * `/private/`, and replaced local image references with their published
- * `/_assets/` URLs. Copying the source file would publish the private
- * frontmatter, every wikilink that resolution degraded, and every local path
- * that resolution replaced. The artifact is the same data the HTML reader gets,
- * which is what makes this a projection rather than a second publication path.
- *
- * **What the body still needs.** `entry.markdown` speaks the renderer's route
- * shape, not the public one: an internal link is `/<slug>/` because the HTML
- * sanitizer rewrites it to `noteRoute(slug)` on its way into an `href`. A
- * standalone `.md` file is never rendered, so the same rewrite has to happen
- * here — plus the absolute forms a downloaded file needs: the site origin for
- * routes, the delivered media origin for images, and the canonical note URL as
- * the base for anything still relative.
- *
- * **Raw HTML is reduced to its text.** The HTML pipeline's security exit is the
- * sanitizer; a `.md` file has no renderer to sanitize it later, so a raw
- * `<script>` or `<style>` block is dropped whole and every other tag's bytes are
- * removed. A `<div>` the author wrote leaves its text behind rather than a tag a
- * consumer might execute.
+ * Both are projected from the validated compiler IR, never from a file on disk:
+ * the producer already stripped frontmatter, resolved wikilinks, rewrote
+ * withheld links, and published local images, so copying the source would
+ * publish all of that raw. A `.md` file is never rendered either, so the
+ * renderer's `/<slug>/` route shape is rewritten to `/notes/<slug>/` here, and
+ * raw HTML is reduced to text because no sanitizer runs afterwards.
  */
 
 import { markdownToMdast, type MdastNode } from 'satteri';
@@ -76,6 +56,11 @@ export function agentNotePath(slug: string): string {
   return `${noteRoute(slug).slice(0, -1)}.md`;
 }
 
+/** The same note path without its leading slash, for joining to a build root. */
+export function agentNoteFile(slug: string): string {
+  return agentNotePath(slug).slice(1);
+}
+
 /** One line of plain text: whitespace collapsed, no leading or trailing space. */
 function oneLine(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
@@ -87,16 +72,10 @@ const SCRIPT_OR_STYLE_BLOCK = /<(?:script|style)\b[^>]*>[\s\S]*?<\/(?:script|sty
 const HTML_TAG = /<[^>]*>/g;
 
 /**
- * A published text field as plain text.
- *
- * `title`, `excerpt`, `description`, tags, and aliases are published metadata,
- * and the contract admits raw HTML in them: the HTML pipeline escapes each one
- * into an attribute or a text node, where markup is inert. A `.md` or `.txt`
- * reader has no such exit, and the producer's summary path can carry a body's
- * raw HTML into the excerpt verbatim — measured, a `<script>` block in a note
- * body reached `llms.txt` through its excerpt. So a paired script or style
- * element is dropped with its content, and every remaining tag's bytes are
- * removed before the text is emitted.
+ * Published metadata as plain text. Titles, excerpts, tags, and aliases admit
+ * raw HTML, and an excerpt can carry a body's `<script>` block verbatim; a
+ * script or style element is dropped with its content, every other tag's bytes
+ * removed.
  */
 function plainText(value: string): string {
   return oneLine(value.replace(SCRIPT_OR_STYLE_BLOCK, ' ').replace(HTML_TAG, ' '));
@@ -118,13 +97,9 @@ interface NoteGroup {
 }
 
 /**
- * The index's sections: an ungrouped `Notes` section, then one per collection.
- *
- * Collection membership and order come from `collectionFacets`, the same
- * grouping the `/collections/` routes render, so the index and the site agree
- * on which note belongs where. A note in no collection is never dropped: it
- * keeps the flat section, which is the whole index for a corpus with no
- * collections at all.
+ * The index sections: the ungrouped `Notes` section first, then one per
+ * collection, using the same `collectionFacets` grouping as the route model.
+ * A note in no collection keeps the flat section rather than being dropped.
  */
 function noteGroups(entries: readonly ContentEntry[], language: string | undefined): NoteGroup[] {
   const collections = collectionFacets(entries);
@@ -140,13 +115,9 @@ function noteGroups(entries: readonly ContentEntry[], language: string | undefin
 }
 
 /**
- * `/llms.txt`: the site's name, a neutral description, and one link per
- * published note to its Markdown copy.
- *
- * Sorted and grouped deterministically — collection sections in the route
- * model's own order, members by title then slug — so two builds of one corpus
- * are byte-identical. Only `entries` appear; the caller passes the published
- * artifact's entries, so a withheld note has no line here to omit.
+ * `/llms.txt`: site name, neutral description, and one link per published note
+ * to its Markdown copy. Sorted and grouped deterministically, so two builds of
+ * one corpus are byte-identical; only the caller's published entries appear.
  */
 export function renderLlmsIndex(site: AgentSite, entries: readonly ContentEntry[]): string {
   const origin = new URL(site.origin);
@@ -188,16 +159,12 @@ function neutralizedHtml(value: string): string {
 }
 
 /**
- * The absolute destination a reader of the `.md` file should follow.
- *
- * Every published destination becomes an absolute URL, because the reader may
- * be an agent that saved this file with no site around it. The one rewrite that
- * is not merely absolute: a single-segment `/<slug>/` href is the renderer's
- * route shape for a published note, and its public address is
- * `/notes/<slug>/` — the same substitution `markdown-sanitize` performs on the
- * way into HTML. A `/private/` href is left as a route (and then made
- * absolute): it names the withheld-note page, which is the only thing a link to
- * a withheld note may disclose.
+ * The absolute destination a reader of the `.md` file should follow. A
+ * single-segment `/<slug>/` for a published note becomes `/notes/<slug>/` — the
+ * substitution `markdown-sanitize` performs into HTML — while a `/private/` link
+ * stays a route, disclosing no more than the withheld-note page. Every
+ * destination is absolute because the reader may have saved the file with no
+ * site around it; a relative one resolves against the canonical note URL.
  */
 function projectDestination(url: string, projection: Projection): string {
   if (url === '' || url.startsWith('#') || url.startsWith('//') || SCHEME.test(url)) return url;
@@ -216,13 +183,9 @@ function projectDestination(url: string, projection: Projection): string {
 }
 
 /**
- * Rewrite one inline link or image destination in place.
- *
- * The replacement is found by the delimiter that follows the label, never by a
- * blind search: `[x](/a/ "/a/")` carries the destination once as the
- * destination and once as a title, and only the first may be rewritten. A
- * destination the parser decoded differently from its source bytes (an escaped
- * or entity-bearing form) is left exactly as authored rather than guessed at.
+ * Rewrite one inline link or image destination in place, found by the delimiter
+ * that follows the label: `[x](/a/ "/a/")` carries it twice and only the first
+ * may change. A source spelling the parser decoded differently is left alone.
  */
 function addDestinationEdit(
   node: MdastNode,
@@ -249,12 +212,9 @@ function addDestinationEdit(
 }
 
 /**
- * The note body as a standalone Markdown document.
- *
- * Parsed for its link, image, definition, and raw-HTML nodes only; every other
- * byte is preserved exactly as the producer wrote it, including fenced code and
- * the author's own emphasis. Spans are applied last-to-first by the shared
- * editor, which refuses overlap.
+ * The note body as standalone Markdown: only link, image, definition, and raw
+ * HTML nodes are edited; every other byte keeps the producer's spelling. Spans
+ * apply last-to-first through the shared editor, which refuses overlap.
  */
 function projectBody(markdown: string, projection: Projection): string {
   const source = markdown.replace(/\r\n?/g, '\n');
@@ -290,15 +250,10 @@ function projectBody(markdown: string, projection: Projection): string {
 /**
  * `/notes/<slug>.md`: one published note as a neutral Markdown document.
  *
- * The header carries only fields the artifact already publishes — never the
- * author's frontmatter keys, which the producer stripped and which may hold
- * anything. The body is the producer's resolved Markdown with public routes and
- * absolute origins applied.
- *
- * `publishedSlugs` is the artifact's own slug set: it is what makes an internal
- * `/<slug>/` href resolvable. A slug this artifact does not publish cannot have
- * a `noteRoute` (the producer rewrote it to `/private/`), so passing a narrower
- * set would only leave hrefs unrewritten.
+ * The header carries only published artifact fields, never the author's
+ * frontmatter keys. `publishedSlugs` is the artifact's own set: it is what makes
+ * an internal `/<slug>/` href resolvable, since the producer rewrote every
+ * unpublished target to `/private/`.
  */
 export function renderAgentNoteMarkdown(
   site: AgentSite,

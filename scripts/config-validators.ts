@@ -71,13 +71,10 @@ export interface MediaConfig {
   readonly secretAccessKeyEnv: string;
 }
 
-/** Bucket-name shape, shared by this validator and the published JSON Schema. */
+/** Shapes and the one bound the published JSON Schema reads from this validator. */
 export const BUCKET_NAME = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
-/** Environment-variable name shape, shared by this validator and the published JSON Schema. */
 export const ENVIRONMENT_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-/** Longest accepted environment-variable name. */
 export const ENVIRONMENT_NAME_MAX = 128;
-/** Region-slug shape, shared by this validator and the published JSON Schema. */
 export const REGION_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 /** True for plain objects (rejects arrays, null, Set, Map, etc.). */

@@ -1,24 +1,12 @@
 /**
- * Emits the opt-in agent-facing output: `/llms.txt` and `/notes/<slug>.md`.
+ * Post-build step emitting `/llms.txt` and `/notes/<slug>.md` when the config
+ * opted in, beside `scripts/emit-redirects.ts` and for the same reason: an
+ * Astro route always writes a file, while "off" must leave `dist/`
+ * byte-identical.
  *
- * A post-build step beside `scripts/emit-redirects.ts`, run before the output
- * inventory and both scanners, and for the same shape of reason: an Astro route
- * cannot be omitted conditionally. A static endpoint is a route, and a route
- * always produces a file (or a broken one); the whole contract here is that a
- * build which did not opt in produces **no such file at all**. A step that
- * writes nothing is the only spelling of "off" that leaves `dist/` byte-identical
- * to a build from before this existed.
- *
- * What is written comes from the validated artifact (`loadArtifact`) and the
- * site's own build outputs, never from the content directory: the body is
- * `src/lib/agent-output.ts`'s projection of `entry.markdown`, which the producer
- * already stripped, resolved, and sanitized for publication.
- *
- * The one input read from `dist/` is the origin, taken from the `Sitemap:` line
- * `robots.txt` already carries. That is deliberate: the origin's single home is
- * `astro.config.mjs`, and this step runs in a different process. Reading the
- * built site's own declaration keeps the count at one rather than importing a
- * second copy of a default this module must not know.
+ * The body is `src/lib/agent-output.ts`'s projection of the validated artifact.
+ * The only read from `dist/` is the origin, taken from the `Sitemap:` line in
+ * `robots.txt` so `astro.config.mjs` remains its single home.
  */
 
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -26,7 +14,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   LLMS_PATH,
-  agentNotePath,
+  agentNoteFile,
   agentOutputEnabled,
   renderAgentNoteMarkdown,
   renderLlmsIndex,
@@ -40,14 +28,7 @@ import { CONFIG_DIRECTORY_VARIABLE, loadConfig } from './load-config.ts';
 
 const DIST = fileURLToPath(new URL('../dist', import.meta.url));
 
-/**
- * The absolute origin the built site declares for itself.
- *
- * `robots.txt` names it in a `Sitemap:` directive, which is a required absolute
- * URL — the same value `canonicalUrl` resolves every other published URL
- * against. A build without one is not a site this step can project, so it fails
- * closed rather than emitting relative links.
- */
+/** The absolute origin `robots.txt` declares in its `Sitemap:` line; fails closed without one. */
 function builtSiteOrigin(root: string): string {
   let robots: string;
   try {
@@ -83,11 +64,9 @@ function builtSiteOrigin(root: string): string {
 /**
  * Write the agent-facing files, or nothing.
  *
- * @param outDirectory Where the build actually wrote. Defaults to this
- *   repository's own `dist/`; the packaged CLI and the fixture build pass their
- *   staging directory.
- * @param options `enabled` overrides the build environment, for a caller that
- *   already knows the configuration (a test, or a future non-CLI driver).
+ * @param outDirectory Where the build wrote; defaults to this repository's `dist/`.
+ * @param options `enabled` overrides the build environment for a caller that
+ *   already knows the configuration.
  * @returns Whether output was written and how many notes it covers.
  */
 export function emitAgentOutput(
@@ -111,7 +90,7 @@ export function emitAgentOutput(
 
   writeFileSync(join(outDirectory, LLMS_PATH.slice(1)), renderLlmsIndex(site, artifact.entries), 'utf8');
   for (const entry of artifact.entries) {
-    const path = join(outDirectory, ...agentNotePath(entry.slug).slice(1).split('/'));
+    const path = join(outDirectory, agentNoteFile(entry.slug));
     writeFileSync(path, renderAgentNoteMarkdown(site, entry, publishedSlugs), 'utf8');
   }
   return { enabled: true, notes: artifact.entries.length };

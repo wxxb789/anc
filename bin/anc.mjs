@@ -506,11 +506,6 @@ async function buildInto(contentDirectory, outDirectory, report, release, media)
       process.env[MEDIA_BASE_URL_VARIABLE] = config.media.publicBaseUrl;
     }
 
-    // The same configuration becomes the environment the later steps read:
-    // site language and theme for the renderer, the tile table for map pages,
-    // and the agent-output switch that `emit-agent-output.ts` and the output
-    // inventory both consult. One call, so a value cannot reach one consumer
-    // and not another.
     applyBuildEnvironment(config);
 
     // Tell `astro.config.mjs` where to read the same file from, and this line is
@@ -642,9 +637,6 @@ async function buildInto(contentDirectory, outDirectory, report, release, media)
     const { emitRedirects } = await import('../scripts/emit-redirects.ts');
     emitRedirects(staging);
 
-    // Opt-in and post-build for the reason `emit-redirects.ts` is: a route
-    // cannot be omitted conditionally, and a build that did not opt in must
-    // leave no file behind. Writes nothing when the configuration did not ask.
     const { emitAgentOutput } = await import('../scripts/emit-agent-output.ts');
     emitAgentOutput(staging);
 

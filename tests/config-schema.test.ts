@@ -1,19 +1,10 @@
 /**
- * The published configuration schema: derived from the validator, and never
- * drifting from it.
+ * The published configuration schema: byte-identical to the generator, and
+ * accepting exactly the configurations `scripts/load-config.ts` accepts.
  *
- * Two properties, and the second is why this file exists rather than a comment
- * in the generator. The committed `schema/publish-config.schema.json` must be
- * byte-identical to what `scripts/config-schema.ts` renders (the generator reads
- * every key, enum, pattern, and bound from the module that enforces it), and the
- * schema and `scripts/load-config.ts` must agree about which files are valid.
- *
- * The evaluator below is a deliberate subset: it implements exactly the JSON
- * Schema keywords this schema emits (`type`, `properties`, `required`,
- * `additionalProperties`, `enum`, `const`, `pattern`, `minLength`, `maxLength`,
- * `items`, `uniqueItems`, `if`/`then`). It is a comparison harness, not a
- * validator product — it exists so the parity claim is executed rather than
- * argued, and a keyword the schema grows without a case here is a red test.
+ * The evaluator below is a deliberate subset of JSON Schema implementing only
+ * the keywords the schema emits. It is a comparison harness, not a validator
+ * product, so a keyword the schema grows without a case here is a red test.
  */
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -323,12 +314,8 @@ test('invalid configurations are refused by the schema and the loader', () => {
 });
 
 /**
- * The loader rules JSON Schema cannot express, kept as loader assertions.
- *
- * Naming them here is the point: a reader of the schema would otherwise infer
- * that anything the pattern admits is accepted, and these five are refused
- * after parsing. Every one is a URL-parse or cross-field predicate, which is
- * exactly the class the generator's header says stays in the loader.
+ * The loader rules JSON Schema cannot express, kept as loader assertions so the
+ * schema is not read as accepting everything its patterns admit.
  */
 test('the loader refuses the rules the schema cannot express', () => {
   const loaderOnly: Readonly<Record<string, string>> = {

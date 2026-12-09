@@ -373,13 +373,9 @@ export function exclusionOptions(config: LoadedConfig): ExclusionOptions {
 export const CONFIG_DIRECTORY_VARIABLE = 'PUBLISH_CONFIG_DIR';
 
 /**
- * Publish one loaded configuration as the environment every later step reads.
- *
- * The page modules, the agent-output emitter, the output inventory, and the
- * residue phase are separate processes (or separate module graphs), and this is
- * the channel between them. Every value written here comes from the `config`
- * argument; an omitted byte is a `delete` rather than a leftover, because an
- * empty shell variable is how a caller unsets one for a single command.
+ * Publish one loaded configuration as the environment every later step reads:
+ * the renderer, the agent-output emitter, and the output inventory are separate
+ * processes or module graphs. An omitted value is a `delete`, not a leftover.
  */
 export function applyBuildEnvironment(config: LoadedConfig): void {
   if (config.language === undefined) delete process.env[SITE_LANGUAGE_VARIABLE];

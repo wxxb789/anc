@@ -1,29 +1,18 @@
 /**
  * `schema/publish-config.schema.json`, generated from the validator.
  *
- * **Derived, never hand-maintained.** Every key list, enum, pattern, bound, and
- * conditional below is read from the module that enforces it —
- * `scripts/config-validators.ts` for the file's own rules, `src/lib/themes.ts`
- * for the preset roster, `src/lib/schema.ts` for the field bounds a config value
- * shares with a note field, and `src/lib/map-tiles.ts` for the tile limits. A
- * key added to `KNOWN_KEYS` with no schema entry fails generation rather than
- * shipping a schema that silently accepts less than the loader.
+ * Every key list, enum, pattern, and bound is read from the module that
+ * enforces it, so a key in `KNOWN_KEYS` with no entry fails generation.
  *
- * **What the schema cannot say, and who is still the authority.** JSON Schema
- * has no URL parser and no cross-field predicates, so a few loader rules stay
- * outside it: `origin` must be a bare http(s) origin, `media.endpoint` and
- * `media.public_base_url` must be bare HTTPS origins without `r2.dev` or
- * credentials, `addressing: virtual` needs a DNS-name endpoint, the two media
- * environment-variable names must differ, `exclude` patterns must not repeat,
- * and a tile template must carry each placeholder exactly once. The schema is an
- * editor aid over the same constants; `scripts/load-config.ts` refuses what the
- * schema cannot express, and `tests/config-schema.test.ts` drives both over a
- * matrix so a rule that drifts apart is a red gate rather than a quiet
- * difference between two validators.
+ * JSON Schema has no URL parser or cross-field predicates, so a few loader
+ * rules stay outside it: bare origins, `r2.dev` and credentials in media
+ * origins, `addressing: virtual` DNS names, distinct media variable names,
+ * duplicate excludes, and tile placeholder uniqueness.
+ * `tests/config-schema.test.ts` drives both over a matrix so drift is a red
+ * gate.
  *
- * **Deterministic bytes.** Two-level JSON with an explicit property order taken
- * from the source constants, LF endings, one trailing newline, and no clock or
- * path in the output, so `--check` can compare bytes.
+ * Bytes are deterministic: fixed property order, LF, one trailing newline, no
+ * clock or path, so `--check` can compare bytes.
  */
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -222,7 +211,6 @@ export function renderConfigSchema(): string {
   return `${JSON.stringify(configSchema(), null, 2)}\n`;
 }
 
-/** Write the schema to `path` (default: the committed location). */
 export function writeConfigSchema(path: string = SCHEMA_FILE): void {
   writeFileSync(path, renderConfigSchema(), 'utf8');
 }

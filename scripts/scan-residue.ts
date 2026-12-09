@@ -193,10 +193,8 @@ function decodeHtmlEntities(text: string): string {
  * does not exist yet costs nothing and errs toward coverage, whereas omitting
  * it would put the first one in the unclassified bucket.
  *
- * `.md` is the opt-in agent-facing projection (`/notes/<slug>.md`). It is text
- * on the same terms as `.html`: the same rules apply, and the one rule that
- * reads a code region reads Markdown's fences instead of elements — see the
- * `markdown` branch below and `scripts/code-regions.ts`.
+ * `.md` is the opt-in agent-facing projection (`/notes/<slug>.md`): text on the
+ * same terms as `.html`, with Markdown code regions in place of elements.
  */
 const TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
   '.css',
@@ -646,9 +644,8 @@ export function scanResidue(root: string = DIST): {
     // with no extension at all are one case — and so a gzipped one is the same
     // case, since the test runs on the inflated payload.
     const isDatabase = !isFragment && isSqlite(payload);
-    // A published agent note is Markdown source rather than rendered HTML, so
-    // its code regions are fences and backticks — the same carrier distinction
-    // a database row has, and the reason `scripts/code-regions.ts` exists.
+    // A published `.md` is Markdown source, so its code regions are fences and
+    // backticks rather than elements.
     const isMarkdown = !isFragment && !isDatabase && extension === '.md';
 
     if (!isFragment && !isDatabase) {
@@ -739,10 +736,8 @@ export function scanResidue(root: string = DIST): {
       for (const { text, raw } of subjects) {
         if (raw && RAW_BYTES_EXEMPT.has(what)) continue;
         // A database and a published `.md` file carry Markdown, whose code
-        // regions are delimited by fences and backticks rather than by
-        // elements — the reasoning at {@link CODE_EXEMPT} carried across a
-        // carrier that has no elements in it yet, per
-        // {@link withoutMarkdownCode}.
+        // regions are fences and backticks rather than elements — the reasoning
+        // at {@link CODE_EXEMPT} carried across, per {@link withoutMarkdownCode}.
         const codeExempted = !CODE_EXEMPT.has(what)
           ? text
           : isDatabase || isMarkdown

@@ -55,9 +55,8 @@ const STEPS: readonly Step[] = [
   // the artifact for its published URL list — see `scripts/copy-assets.ts`.
   ['node', 'scripts/copy-assets.ts'],
   ['node', 'scripts/emit-redirects.ts'],
-  // Before Pagefind, which indexes HTML and must not classify the new `.md`
-  // members; before the inventory, which owns their exact set; before both
-  // scanners, which read them as text. Silent when the build did not opt in.
+  // Before Pagefind, which must not index the new `.md` members; before the
+  // inventory and both scanners, which own them. Silent when not opted in.
   ['node', 'scripts/emit-agent-output.ts'],
   ['node', 'scripts/run-pagefind.ts'],
   ['node', 'scripts/verify-output-inventory.ts'],
@@ -94,11 +93,9 @@ async function main(): Promise<number> {
     return 1;
   }
   const includeSecrets = arguments_.includes('--scan-secrets');
-  // Loaded in the parent so the configuration's build environment — language,
-  // theme, tile table, and the agent-output switch — is inherited by every step
-  // below. Each step is a separate process, and `astro.config.mjs` only speaks
-  // for its own. The message is printed without a cause, matching
-  // `astro.config.mjs`: this output reaches a public CI log.
+  // Loaded in the parent so every step process inherits the same build
+  // environment, including the agent-output switch `astro.config.mjs` cannot
+  // set for them. The message omits its cause: this output is public.
   try {
     configForBuild();
   } catch (error) {

@@ -94,17 +94,11 @@ const defaultRouteForSlug: RouteForSlug = (slug) => `/${slug}/`;
 const resolved = new WeakSet<Discovery>();
 
 /**
- * Whether a directory is this tool's own build output.
- *
- * The marker is the digest-named SQLite snapshot under `data/`, which is the
- * one file this package writes and nothing else produces — the same exclusivity
- * `scripts/preview-site.ts` relies on to recognise a build. A build output
- * inside the content directory is not input: since Goal 0022 an opted-in build
- * writes Markdown copies (`notes/<slug>.md`), and without this prune a second
- * build would discover its own output as notes — a duplicate slug at best and a
- * changed publish set at worst. Only a directory carrying the marker is
- * skipped, so an ordinary `dist/` or `data/` of a stranger's owns its own
- * meaning.
+ * Whether a directory is this tool's own build output, marked by its
+ * digest-named SQLite snapshot under `data/`. Such output is not input: an
+ * opted-in build writes `notes/<slug>.md`, and without this prune a second
+ * build would discover its own copies as notes. Only the marker is skipped, so
+ * a stranger's ordinary `dist/` or `data/` keeps its own meaning.
  */
 async function isBuiltOutput(directory: string, entries: readonly Dirent[]): Promise<boolean> {
   if (!entries.some((entry) => entry.name === SNAPSHOT_DIRECTORY && entry.isDirectory())) return false;
