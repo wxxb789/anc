@@ -4,14 +4,16 @@
  * keeps working without the media host.
  */
 
-import { createHash } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { parseAssetUrl } from '../src/lib/media.ts';
 import type { MediaConfig } from './load-config.ts';
 import {
   MEDIA_PUBLISH_LIMITS,
   discard,
+  isRetryableStatus,
   readBoundedBytes,
   type MediaPublishLimits,
 } from './media-client.ts';
@@ -117,14 +119,28 @@ function scanLine(
   if (cursor < line.length) scan(cursor, line.length);
 }
 
-/** Every canonical hosted asset URL in Markdown outside fenced blocks and code spans. */
+const QUOTE_PREFIX = /^(?: {0,3}> ?)+/;
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
+const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})\s*$/;
+
+/**
+ * Every canonical hosted asset URL in Markdown outside fenced blocks and code spans.
+ *
+ * CommonMark §4.5: a backtick fence's info string cannot contain a backtick, so
+ * a paragraph line that starts with three backticks but carries another one
+ * later is inline code, not the start of a block that would hide the rest of
+ * the file. CommonMark §5.1: a blockquote ending also closes any fence inside
+ * it, so a fence opened under a `>` stops at the first line with fewer `>`.
+ */
 export function scanMediaReferences(text: string, origin: string): MediaReference[] {
   const found: MediaReference[] = [];
   const pattern = new RegExp(
     `${escapeRegExp(origin)}/_assets/([0-9a-f]{64})-([A-Za-z0-9._~%-]+)`,
     'g',
   );
-  let fence: { readonly marker: string; readonly length: number } | undefined;
+  let fence:
+    | { readonly marker: string; readonly length: number; readonly quoteDepth: number }
+    | undefined;
   let offset = 0;
   while (offset <= text.length) {
     const newline = text.indexOf('\n', offset);
@@ -133,16 +149,39 @@ export function scanMediaReferences(text: string, origin: string): MediaReferenc
     if (contentEnd > offset && text[contentEnd - 1] === '\r') contentEnd -= 1;
     const line = text.slice(offset, contentEnd);
 
-    const fenceLine = line.replace(/^(?: {0,3}> ?)+/, '');
+    const prefix = QUOTE_PREFIX.exec(line)?.[0] ?? '';
+    let quoteDepth = 0;
+    for (const character of prefix) if (character === '>') quoteDepth += 1;
+    const content = line.slice(prefix.length);
+
+    let insideFence = false;
     if (fence !== undefined) {
-      const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(fenceLine)?.[1];
-      if (close !== undefined && close[0] === fence.marker && close.length >= fence.length) {
+      if (quoteDepth < fence.quoteDepth) {
         fence = undefined;
+      } else {
+        insideFence = true;
+        const close = FENCE_CLOSE.exec(content)?.[1];
+        if (
+          quoteDepth === fence.quoteDepth &&
+          close !== undefined &&
+          close[0] === fence.marker &&
+          close.length >= fence.length
+        ) {
+          fence = undefined;
+        }
       }
-    } else {
-      const open = /^ {0,3}(`{3,}|~{3,})/.exec(fenceLine)?.[1];
-      if (open !== undefined) {
-        fence = { marker: open[0]!, length: open.length };
+    }
+    if (!insideFence) {
+      const opening = FENCE_OPEN.exec(content);
+      if (
+        opening !== null &&
+        (opening[1]![0] !== '`' || !content.slice(opening[0].length).includes('`'))
+      ) {
+        fence = {
+          marker: opening[1]![0]!,
+          length: opening[1]!.length,
+          quoteDepth,
+        };
       } else {
         scanLine(line, offset, pattern, found);
       }
@@ -181,7 +220,13 @@ async function markdownFiles(root: string): Promise<string[]> {
       if (entry.isSymbolicLink()) continue;
       const path = join(directory, entry.name);
       if (entry.isDirectory()) {
-        if (entry.name === '.git' || entry.name === 'node_modules') continue;
+        if (
+          entry.name.startsWith('.') ||
+          entry.name === 'node_modules' ||
+          entry.name === 'dist'
+        ) {
+          continue;
+        }
         await walk(path);
       } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
         files.push(path);
@@ -231,6 +276,48 @@ async function assertRealAssetsDirectory(content: string, inside: string): Promi
   }
 }
 
+/** Characters NTFS cannot store, plus the trailing dot or space Windows drops. */
+function isWindowsIllegalName(fileName: string): boolean {
+  if (/[<>:"|?*]/.test(fileName)) return true;
+  if (/[. ]$/.test(fileName)) return true;
+  for (const character of fileName) {
+    if (character.codePointAt(0)! < 0x20) return true;
+  }
+  return false;
+}
+
+/**
+ * Refuse an asset name this machine cannot store before any byte is written.
+ *
+ * The canonical name comes from the note author's source filename and may carry
+ * `:` or `*`, which Windows either refuses or turns into an alternate data
+ * stream; a raw `fs` error would surface only as the generic `build failed`.
+ */
+function assertPortableAssetName(fileName: string): void {
+  if (isWindowsIllegalName(fileName)) {
+    throw new BuildFailure(
+      'media-pull-target',
+      'a hosted asset name contains a character Windows cannot store in a file name',
+      'asset name contained a Windows-reserved character or a trailing dot or space',
+    );
+  }
+}
+
+async function writeAsset(assetsRoot: string, target: string, bytes: Buffer): Promise<void> {
+  const staging = join(assetsRoot, `.pull-${randomBytes(8).toString('hex')}.part`);
+  try {
+    await writeFile(staging, bytes, { flag: 'wx' });
+    await rename(staging, target);
+  } catch (error) {
+    await rm(staging, { force: true }).catch(() => {});
+    throw new BuildFailure(
+      'media-pull-target',
+      'a downloaded image could not be written into the assets directory',
+      String((error as Error).message ?? error),
+    );
+  }
+}
+
 async function verifyExisting(path: string, digest: string): Promise<boolean> {
   let info;
   try {
@@ -255,62 +342,78 @@ async function downloadAsset(
   limits: MediaPublishLimits,
 ): Promise<Buffer> {
   const url = `${config.publicBaseUrl}${reference.assetPath}`;
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      redirect: 'manual',
-      signal: AbortSignal.timeout(limits.requestTimeoutMs),
-    });
-  } catch (error) {
-    throw new BuildFailure(
-      'media-pull-unreachable',
-      'a hosted image could not be fetched for archiving',
-      `${url}: ${String((error as Error).message ?? error)}`,
-    );
-  }
-  if (response.status >= 300 && response.status < 400) {
-    await discard(response);
-    throw new BuildFailure(
-      'media-pull-redirect',
-      'a hosted image answered with a redirect, which is refused',
-      `${url}: status ${response.status}`,
-    );
-  }
-  if (response.status !== 200) {
-    await discard(response);
-    throw new BuildFailure(
-      'media-pull-unreachable',
-      'a hosted image did not return a successful response',
-      `${url}: status ${response.status}`,
-    );
-  }
-  const declared = response.headers.get('content-length');
-  if (declared !== null && Number(declared) > limits.maxObjectBytes) {
-    await discard(response);
-    throw new BuildFailure(
-      'media-pull-mismatch',
-      'a hosted image is larger than the validated image size budget',
-      `${url}: content-length ${declared}`,
-    );
-  }
-  const body = await readBoundedBytes(
-    response,
-    limits.maxObjectBytes,
-    (bytes) =>
-      new BuildFailure(
+  for (let attempt = 1; attempt <= limits.attempts; attempt += 1) {
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        redirect: 'manual',
+        signal: AbortSignal.timeout(limits.requestTimeoutMs),
+      });
+    } catch (error) {
+      if (attempt === limits.attempts) {
+        throw new BuildFailure(
+          'media-pull-unreachable',
+          'a hosted image could not be fetched for archiving',
+          `${url}: ${String((error as Error).message ?? error)}`,
+        );
+      }
+      await delay(limits.retryDelayMs * attempt);
+      continue;
+    }
+    if (response.status >= 300 && response.status < 400) {
+      await discard(response);
+      throw new BuildFailure(
+        'media-pull-redirect',
+        'a hosted image answered with a redirect, which is refused',
+        `${url}: status ${response.status}`,
+      );
+    }
+    if (isRetryableStatus(response.status) && attempt < limits.attempts) {
+      await discard(response);
+      await delay(limits.retryDelayMs * attempt);
+      continue;
+    }
+    if (response.status !== 200) {
+      await discard(response);
+      throw new BuildFailure(
+        'media-pull-unreachable',
+        'a hosted image did not return a successful response',
+        `${url}: status ${response.status}`,
+      );
+    }
+    const declared = response.headers.get('content-length');
+    if (declared !== null && Number(declared) > limits.maxObjectBytes) {
+      await discard(response);
+      throw new BuildFailure(
         'media-pull-mismatch',
         'a hosted image is larger than the validated image size budget',
-        `${url}: read ${bytes} bytes`,
-      ),
-  );
-  if (body.digest !== reference.digest) {
-    throw new BuildFailure(
-      'media-pull-mismatch',
-      'a hosted image does not hash to the digest its URL names',
-      `${url}: expected ${reference.digest}, found ${body.digest}`,
+        `${url}: content-length ${declared}`,
+      );
+    }
+    const body = await readBoundedBytes(
+      response,
+      limits.maxObjectBytes,
+      (bytes) =>
+        new BuildFailure(
+          'media-pull-mismatch',
+          'a hosted image is larger than the validated image size budget',
+          `${url}: read ${bytes} bytes`,
+        ),
     );
+    if (body.digest !== reference.digest) {
+      throw new BuildFailure(
+        'media-pull-mismatch',
+        'a hosted image does not hash to the digest its URL names',
+        `${url}: expected ${reference.digest}, found ${body.digest}`,
+      );
+    }
+    return body.body;
   }
-  return body.body;
+  throw new BuildFailure(
+    'media-pull-unreachable',
+    'a hosted image could not be fetched for archiving after bounded retries',
+    `${url}: retry budget exhausted`,
+  );
 }
 
 /** Download or reuse every referenced asset and rewrite the Markdown references. */
@@ -336,6 +439,18 @@ export async function pullMedia(
       'assets directory escaped the content root',
     );
   }
+  if (
+    inside === '' ||
+    inside
+      .split(sep)
+      .some((segment) => segment === 'node_modules' || segment.startsWith('.'))
+  ) {
+    throw new BuildFailure(
+      'media-pull-target',
+      'the assets directory must be a visible directory outside hidden and dependency directories',
+      'assets directory was empty, hidden, or inside node_modules',
+    );
+  }
   await assertRealAssetsDirectory(content, inside);
 
   const assets = new Map<string, Promise<'pulled' | 'reused'>>();
@@ -349,7 +464,7 @@ export async function pullMedia(
       if (options.dryRun) return 'pulled';
       const bytes = await downloadAsset(reference, config, limits);
       await mkdir(assetsRoot, { recursive: true });
-      await writeFile(target, bytes);
+      await writeAsset(assetsRoot, target, bytes);
       return 'pulled';
     })();
     assets.set(key, task);
@@ -359,12 +474,16 @@ export async function pullMedia(
   let filesScanned = 0;
   let filesRewritten = 0;
   let referencesRewritten = 0;
+  const pending: { readonly file: string; readonly text: string }[] = [];
   for (const file of await markdownFiles(content)) {
     filesScanned += 1;
     const source = await readFile(file, 'utf8');
     const references = scanMediaReferences(source, config.publicBaseUrl);
     if (references.length === 0) continue;
-    for (const reference of references) await ensure(reference);
+    for (const reference of references) {
+      assertPortableAssetName(reference.fileName);
+      await ensure(reference);
+    }
     const hrefs = new Map<string, string>();
     const hrefFor = (reference: MediaReference): string => {
       const cached = hrefs.get(reference.assetPath);
@@ -378,7 +497,7 @@ export async function pullMedia(
     const rewritten = rewriteMediaReferences(source, config.publicBaseUrl, hrefFor, references);
     referencesRewritten += rewritten.references;
     filesRewritten += 1;
-    if (!options.dryRun) await writeFile(file, rewritten.text);
+    pending.push({ file, text: rewritten.text });
   }
 
   let assetsPulled = 0;
@@ -386,6 +505,12 @@ export async function pullMedia(
   for (const state of await Promise.all(assets.values())) {
     if (state === 'pulled') assetsPulled += 1;
     else assetsReused += 1;
+  }
+
+  // Every byte is verified above; only now may a note stop naming its host, so
+  // a mid-corpus refusal leaves the whole repository on its hosted URLs.
+  if (!options.dryRun) {
+    for (const entry of pending) await writeFile(entry.file, entry.text);
   }
 
   return {

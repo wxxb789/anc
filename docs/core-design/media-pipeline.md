@@ -660,26 +660,36 @@ insecure endpoints and signing-key exposure through redirects.
 bucket existence, and SigV4 credentials, then verifies the public
 `public_base_url` readback of an already-listed asset when one exists,
 re-encoding the decoded key a listing returns into its one canonical public
-URL spelling. It never writes a probe object and never requests an absent
-asset path, so a CDN's cached negative response cannot be manufactured by a
-check. The structured result reports provider, region, addressing, bucket,
-endpoint reachability, credential validity, public base URL, and how many
-existing assets were checked; credentials and object names are never
+URL spelling. A `5xx` on `public_base_url/` is an unreachable custom domain
+even when the bucket is empty; `2xx`, `403`, and `404` roots stay acceptable
+for an empty bucket. It never writes a probe object and never requests an
+absent asset path, so a CDN's cached negative response cannot be manufactured
+by a check. The structured result reports provider, region, addressing,
+bucket, endpoint reachability, credential validity, public base URL, and how
+many existing assets were checked; credentials and object names are never
 printed.
 
-`anc media pull` is the Markdown-longevity guarantee. It scans Markdown
-outside fenced code blocks and inline code spans for canonical
-`<public_base_url>/_assets/<sha256>-<name>.<ext>` references, downloads each
-unique object with `redirect: 'manual'` and bounded reads, refuses bytes
-whose SHA-256 is not the digest in the URL, writes
-`<content>/<assets-dir>/<sha256>-<name>.<ext>` idempotently, and rewrites only
-the matching references to relative local paths. The assets directory must be
-a real directory inside the content root: discovery walks real directories
-only, so a pull through a symbolic link would publish nothing while every
-rewritten reference claimed to be local. `--dry-run` reports the planned work
-without writing. After a pull, an ordinary offline `anc build` serves those
-same content-addressed files locally. Reversible does not mean the remote
-objects are deleted; they remain available to pages already deployed.
+`anc media pull` is the Markdown-longevity guarantee. It scans Markdown under
+visible directories (never a dot-directory, `node_modules`, or `dist`) outside
+fenced code blocks and inline code spans for canonical
+`<public_base_url>/_assets/<sha256>-<name>.<ext>` references. Fences follow
+CommonMark: a backtick opening whose line carries another backtick is inline
+code (§4.5), and a blockquoted fence ends with its blockquote (§5.1). Each
+unique object is downloaded with `redirect: 'manual'`, bounded reads, and
+bounded retries of transient responses; bytes whose SHA-256 is not the digest
+in the URL are refused. Every unique object is verified before any note is
+rewritten, so a mid-corpus refusal leaves every note on its hosted URL. Bytes
+are staged in a sibling file and renamed to
+`<content>/<assets-dir>/<sha256>-<name>.<ext>` idempotently, and only the
+matching references are rewritten to relative local paths; a name the target
+filesystem cannot store is refused rather than half-written. The assets
+directory must be a real, visible directory inside the content root, not
+`node_modules`: discovery walks real, visible directories only, so a pull
+through a symbolic link or into a hidden path would publish nothing while
+every rewritten reference claimed to be local. `--dry-run` reports the planned
+work without writing. After a pull, an ordinary offline `anc build` serves
+those same content-addressed files locally. Reversible does not mean the
+remote objects are deleted; they remain available to pages already deployed.
 
 ### Media identity and idempotent uploads
 

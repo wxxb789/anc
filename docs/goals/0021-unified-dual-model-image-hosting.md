@@ -90,13 +90,18 @@ green, and the focused media gates green:
    host paths.
 4. `anc media check` performs a read-only signed bucket listing, rejects
    `401`/`403`, `404`, and redirects, verifies an existing public asset's
-   SHA-256 and content type, and prints the documented structured status.
+   SHA-256 and content type, refuses a public base URL that answers a `5xx`
+   even when the bucket is empty, and prints the documented structured status.
 5. `anc media pull` downloads only matching `public_base_url/_assets/`
    references, verifies SHA-256, writes
    `<content>/<assets-dir>/<sha256>-<name>.<ext>` idempotently, rewrites only
    those references to relative paths, leaves fenced/inline code and
-   third-party URLs untouched, and makes `--dry-run` write nothing. After a
-   pull, an ordinary `anc build` succeeds with zero network requests.
+   third-party URLs untouched, scans only visible directories (never a
+   dot-directory, `node_modules`, or `dist`), refuses a hidden, empty, or
+   dependency `--assets-dir`, verifies every asset in the corpus before
+   rewriting any note, refuses an asset name the target filesystem cannot
+   store, and makes `--dry-run` write nothing. After a pull, an ordinary
+   `anc build` succeeds with zero network requests.
 6. A note mixing a Model B relative image and a Model A absolute hosted image
    renders both as `<figure class="image-figure">` with captions, opens both
    in the native `<dialog>` zoom by click and keyboard, produces zero CSP
@@ -123,10 +128,16 @@ from the installed tarball.
   leaked credentials or host paths.
 - Check controls assert `ok/credentialsValid/existingAssetsChecked` for a
   valid bucket and an empty bucket, and non-zero exits for rejected
-  credentials, a missing bucket, and a redirect.
-- Pull controls assert dry-run writes nothing, tampered bytes and redirects
-  do not rewrite the note, a second pull reuses a local asset, and the
-  subsequent offline build makes no fetch and imports no signer.
+  credentials, a missing bucket, a redirect, a malformed numeric XML
+  character reference, and a `5xx` public root.
+- Pull controls assert dry-run writes nothing, tampered bytes, redirects, a
+  `404` mid-corpus, and a Windows-reserved asset name do not rewrite any
+  note, a transient `503` is retried, dot-directories/`node_modules`/`dist`
+  are never scanned or rewritten, hidden and empty `--assets-dir` values are
+  refused, an inline code span that starts with backticks does not open a
+  fence, a blockquoted fence ends with its blockquote, a second pull reuses a
+  local asset, and the subsequent offline build makes no fetch and imports no
+  signer.
 - Build controls assert provider mismatch fails before any request, only one
   published local asset is uploaded from a mixed note, the external Model A
   image is not uploaded, and a draft-only image never reaches the bucket.
@@ -148,8 +159,10 @@ from the installed tarball.
 1. `tests/media-dual-model.test.ts`: config defaults and refusals, URL
    construction, metadata-stripped WebP upload, `json`/`markdown`/plain
    output, `409`/`412` reuse, readback mismatch, input refusals, check
-   outcomes, pull rewriting/dry-run/tamper/redirect, and the offline
-   round-trip.
+   outcomes, pull rewriting/dry-run/tamper/redirect, the CommonMark fence
+   edge cases, corpus-atomic rewriting, retry and portable-name controls, the
+   refused `--` positional arguments, and the path-style and virtual-hosted
+   round-trips.
 2. `tests/media-r2-build.test.ts`: provider mismatch, `--media s3` publishing
    one mixed-note asset, draft-only exclusion, and the unchanged offline
    default.
@@ -389,3 +402,105 @@ committed snapshot of the worktree.
 - Non-Pagefind CSS is untouched and the 40 KB gzip gate
   (`tests/built-output.test.ts`) passed; `git ls-files --eol` reports `i/lf`
   for the changed files.
+
+## SOTA review fix record (Stage 4)
+
+An independent SOTA review of `1cc6343..66bcecf` returned `REQUEST_CHANGES`
+with 0 P0, 2 P1, 3 P2, and 3 P3 findings against the pull scanner, the media
+CLI, and the check request core. All eight are fixed in one follow-up commit;
+the module split and every documented command output shape are unchanged, and
+no dependency, schema, or configuration key was added.
+
+1. **P1 — pull walked hidden directories and `dist/`, and accepted an
+   `--assets-dir` the later build cannot publish.**
+   `markdownFiles` now skips every dot-directory, `node_modules`, and `dist`,
+   which matches `discover()` plus its default output directory; `pullMedia`
+   refuses an empty, `.`-relative, hidden, or `node_modules` destination
+   segment before reading a note. Regression test: notes under `.obsidian/`,
+   `.vscode/`, `dist/`, and `node_modules/` keep their hosted URLs while a
+   visible note is rewritten, and `--assets-dir .assets`, `.`, and
+   `node_modules` each exit 1 with `media-pull-target`.
+2. **P1 — the fence scanner misread CommonMark.** A line that begins with
+   three backticks and carries another backtick later is an inline code span,
+   not a fence (CommonMark §4.5), so it now falls through to the image
+   scanner; a fence opened under a blockquote also ends when a line drops
+   below the fence's quote depth (§5.1), and closing fences must match that
+   depth. Regression test: a paragraph opening with a backtick code span no
+   longer hides the hosted image after it, and a quoted fence hides only the
+   quoted image, not the unquoted one after the blockquote.
+3. **P2 — a multi-note corpus was rewritten incrementally.** `pullMedia` now
+   scans and downloads every unique asset and verifies each SHA-256 before it
+   writes any collected note rewrite. Regression test: `a.md` holds a valid
+   asset and `b.md` a `404`; the pull throws `media-pull-unreachable` and
+   `a.md` stays byte-identical.
+4. **P2 — `--` positional arguments were ignored, and a malformed numeric XML
+   entity threw an uncaught `RangeError`.** `media check` and `media pull`
+   refuse arguments after `--` with `unknown-option`; `decodeXmlText` rejects
+   a numeric character reference outside `0..0x10FFFF` and leaves the text
+   for the canonical-key check to refuse as `media-storage-listing`.
+   Regression tests: both commands exit 1 on `-- extra`, and a listing key
+   carrying an out-of-range entity exits 1 at `media-storage-listing` with no
+   `RangeError`.
+5. **P2 — pull did not retry transient failures, wrote assets in place, and
+   could create an NTFS alternate data stream.** Downloads now retry
+   `408/425/429/500/502/503/504` under the shared attempt budget, staged bytes
+   land in a sibling `.pull-*.part` file renamed into place and removed on
+   failure, and a name carrying `<>:"|?*`, a control character, or a trailing
+   dot or space is refused as `media-pull-target` before any download.
+   Regression tests: a `503` followed by `200` pulls once with two attempts,
+   and `notes%3A1.webp` is refused with zero requests and no assets
+   directory.
+6. **P3 — `preflightMedia` accepted a `5xx` public root.** A `5xx` on
+   `public_base_url/` is now `media-public-unreachable`, while `2xx`, `403`,
+   and `404` bucket roots stay accepted for an empty bucket. Regression test:
+   an empty bucket with a `502` root exits 1 naming the server error.
+7. **P3 — `storageObjectUrl` omitted `/` before a virtual-hosted query.** The
+   root is now `${objectPath || '/'}`, and the unit assertion pins
+   `https://<bucket>.<host>/?list-type=2…`.
+8. **P3 — virtual-hosted addressing had no end-to-end gate.** `R2Fake` now
+   routes and records by the `Host` header, and `PublicAction` can answer a
+   status. A new round-trip publishes, reads back, and lists over
+   `http://my-images.localhost:<port>` through signed requests; a test-only
+   resolver seam maps that name to loopback so the socket stays real. The test
+   asserts the `PUT`, the signed object `GET`, and the `ListObjectsV2` request
+   all carry the virtual host and a `Credential=` authorization.
+
+The earlier known limits stand: the scanner does not model 4-space indented
+code blocks, and a hosted URL inside raw-HTML `<img src>` or `<a href>` is
+rewritten like any other text match.
+
+### Verification
+
+Linux x64 (WSL Ubuntu 24.04 on ext4), Node v24.18.1, pnpm 11.18.0, on a
+committed snapshot of the worktree.
+
+- `pnpm run verify`: **113 files / 1,548 passed / 38 skipped**, exit 0.
+  `oxlint` reported 0 warnings and 0 errors over 302 files; `astro check`
+  reported 0 errors, 0 warnings and 2 hints over 303 files; the published
+  build wrote `search index ok: 10 pages indexed`, `output inventory ok: 60
+  files`, `secret scan ok: 60 files, 0 findings` and
+  `residue scan ok: 40 files, 0 findings`.
+- `pnpm run build:fixture`: **113 files / 1,581 passed / 5 skipped**, exit 0.
+  The fixture build reported `search index ok: 56 pages indexed`,
+  `output inventory ok: 146 files`, `secret scan ok: 146 files, 0 findings`
+  and `fixture build ok`, then restored the published build (10 pages, 60
+  files, residue 40 files / 0 findings).
+- `pnpm run smoke:tarball`: passed — `tarball adoption smoke ok: 2 published
+  notes, 2 withheld notes, 8 images`, tarball `wxxb789-anc-0.0.5.tgz`. The
+  packaged `anc media upload`, `check`, `pull`, dry run, and the offline build
+  after the pull all ran from the installed tarball.
+- Focused gate: `tests/media-dual-model.test.ts` **20 tests** passed, up from
+  10 before this stage.
+- Negative controls: the nine new or changed focused tests failed against the
+  pre-fix modules on the same snapshot (hidden-directory scan, both fence
+  cases, corpus atomicity, transient retry, portable name, `--` arguments,
+  malformed entity, `5xx` public root, and the virtual-root URL assertion),
+  then passed with the fix restored.
+- Hand-written LOC: `bin/anc.mjs` 961, `scripts/media-client.ts` 746,
+  `scripts/media-pull.ts` 524, `scripts/media-cli.ts` 317,
+  `scripts/media-preparation.ts` 93, `scripts/publish-media.ts` 151,
+  `scripts/config-validators.ts` 582; every changed source file stays below
+  1,000.
+- Non-Pagefind CSS is untouched and the 40 KB gzip gate
+  (`tests/built-output.test.ts`) passed; `git ls-files --eol` reports `i/lf`
+  and `w/lf` for the changed files.

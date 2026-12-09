@@ -68,6 +68,11 @@ const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
 const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
 const LISTING_MAX_BYTES = 1024 * 1024;
 
+/** Whether a bounded retry may recover from this HTTP status. */
+export function isRetryableStatus(status: number): boolean {
+  return RETRYABLE_STATUS.has(status);
+}
+
 export function resolveMediaCredentials(
   config: MediaConfig,
   environment: NodeJS.ProcessEnv = process.env,
@@ -96,7 +101,7 @@ export function storageObjectUrl(config: MediaConfig, objectPath: string, query 
   }
   const endpoint = new URL(config.endpoint);
   if (config.addressing === 'virtual') {
-    return `${endpoint.protocol}//${config.bucket}.${endpoint.host}${objectPath}${query}`;
+    return `${endpoint.protocol}//${config.bucket}.${endpoint.host}${objectPath || '/'}${query}`;
   }
   return `${endpoint.protocol}//${endpoint.host}/${config.bucket}${objectPath}${query}`;
 }
@@ -553,8 +558,8 @@ export async function publishObjects(
 
 function decodeXmlText(text: string): string {
   return text.replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|(amp|lt|gt|quot|apos));/g, (whole, decimal, hex, named) => {
-    if (typeof decimal === 'string') return String.fromCodePoint(Number(decimal));
-    if (typeof hex === 'string') return String.fromCodePoint(Number.parseInt(hex, 16));
+    if (typeof decimal === 'string') return xmlCodePoint(decimal, 10) ?? whole;
+    if (typeof hex === 'string') return xmlCodePoint(hex, 16) ?? whole;
     switch (named) {
       case 'amp':
         return '&';
@@ -570,6 +575,13 @@ function decodeXmlText(text: string): string {
         return whole;
     }
   });
+}
+
+/** One numeric XML character reference, or `undefined` outside Unicode. */
+function xmlCodePoint(digits: string, radix: 10 | 16): string | undefined {
+  const code = radix === 10 ? Number(digits) : Number.parseInt(digits, 16);
+  if (!Number.isInteger(code) || code < 0 || code > 0x10ffff) return undefined;
+  return String.fromCodePoint(code);
 }
 
 function firstListedKey(xml: string): string | undefined {
@@ -685,6 +697,14 @@ export async function preflightMedia(
     throw new BuildFailure(
       'media-public-unreachable',
       'the public media base URL answered with a redirect, which is refused',
+      `${config.publicBaseUrl}: status ${publicRoot.status}`,
+    );
+  }
+  if (publicRoot.status >= 500) {
+    await discard(publicRoot);
+    throw new BuildFailure(
+      'media-public-unreachable',
+      'the public media base URL answered with a server error, so the custom domain is not serving the bucket',
       `${config.publicBaseUrl}: status ${publicRoot.status}`,
     );
   }

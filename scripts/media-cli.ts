@@ -74,6 +74,12 @@ function parseSubcommand(
     const argument = argv[index]!;
     if (argument === '--help' || argument === '-h') return 'help';
     if (argument === '--') {
+      if (command !== 'upload' && index + 1 < argv.length) {
+        throw new BuildFailure(
+          'unknown-option',
+          `media ${command} does not accept positional arguments\n\n${MEDIA_USAGE}`,
+        );
+      }
       for (const rest of argv.slice(index + 1)) files.push(rest);
       break;
     }

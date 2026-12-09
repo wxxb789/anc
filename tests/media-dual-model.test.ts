@@ -5,6 +5,7 @@
 
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import dns from 'node:dns';
 import { once } from 'node:events';
 import {
   existsSync,
@@ -22,9 +23,16 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
-import { parseConfig } from '../scripts/load-config.ts';
-import { storageObjectUrl, type MediaCheckResult } from '../scripts/media-client.ts';
-import { rewriteMediaReferences, scanMediaReferences } from '../scripts/media-pull.ts';
+import { parseConfig, type MediaConfig } from '../scripts/load-config.ts';
+import {
+  preflightMedia,
+  publishObjects,
+  storageObjectUrl,
+  type MediaCheckResult,
+  type MediaPublishLimits,
+  type StorageObject,
+} from '../scripts/media-client.ts';
+import { pullMedia, rewriteMediaReferences, scanMediaReferences } from '../scripts/media-pull.ts';
 import { BuildFailure } from '../scripts/write-report.ts';
 import { PNG_SCREENSHOT, SVG } from './support/media.ts';
 import { EXIF_MARKER, XMP_MARKER, taggedFixture } from './support/metadata.ts';
@@ -49,6 +57,26 @@ media:
 `;
 const R2_CONFIG = CONFIG.replace('provider: s3\n  region: us-east-1\n', 'provider: r2\n');
 const HASH = 'ab'.repeat(32);
+
+const FAKE_CONFIG = (origin: string): MediaConfig => ({
+  provider: 's3',
+  region: 'us-east-1',
+  addressing: 'path',
+  bucket: BUCKET,
+  endpoint: origin,
+  publicBaseUrl: origin,
+  accessKeyIdEnv: 'MEDIA_ACCESS_KEY_ID',
+  secretAccessKeyEnv: 'MEDIA_SECRET_ACCESS_KEY',
+});
+
+/** A publisher budget small enough for the in-process fault injection to finish quickly. */
+const FAST: MediaPublishLimits = {
+  concurrency: 2,
+  attempts: 3,
+  requestTimeoutMs: 1_000,
+  retryDelayMs: 1,
+  maxObjectBytes: 4 * 1024 * 1024,
+};
 
 async function scratch<T>(prefix: string, body: (root: string) => Promise<T>): Promise<T> {
   const root = mkdtempSync(join(tmpdir(), prefix));
@@ -105,6 +133,61 @@ async function withFake(body: (fake: R2Fake) => Promise<void>): Promise<void> {
   }
 }
 
+/** Store one content-addressed asset in the fake and return its public URL. */
+function hostedAsset(fake: R2Fake, origin: string, bytes: Uint8Array, fileName: string): string {
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  const assetPath = `/_assets/${digest}-${fileName}`;
+  fake.objects.set(assetPath, {
+    bytes: Buffer.from(bytes),
+    contentType: 'image/webp',
+    cacheControl: '',
+  });
+  return `${origin}${assetPath}`;
+}
+
+/** The refusal a promise produced, or a failed assertion. */
+async function refusalOf(promise: Promise<unknown>): Promise<BuildFailure> {
+  try {
+    await promise;
+  } catch (error) {
+    assert.ok(error instanceof BuildFailure, `expected a BuildFailure, got ${String(error)}`);
+    return error;
+  }
+  assert.fail('the call was accepted');
+}
+
+/**
+ * Resolve one virtual-hosted bucket name to loopback for this test process.
+ *
+ * A virtual-hosted request carries the bucket in its `Host`, which no test can
+ * reach without a DNS name; this seam keeps the socket real and restores the
+ * resolver when the caller is done.
+ */
+function patchVirtualHost(hostname: string): () => void {
+  const mutable = dns as unknown as {
+    lookup: (host: string, options: unknown, callback?: unknown) => void;
+  };
+  const original = mutable.lookup;
+  mutable.lookup = (host, options, callback) => {
+    if (host !== hostname) {
+      original(host, options, callback);
+      return;
+    }
+    const done = (typeof options === 'function' ? options : callback) as
+      | ((error: null, address: string | { address: string; family: number }[], family?: number) => void)
+      | undefined;
+    if (done === undefined) return;
+    if (typeof options === 'object' && options !== null && 'all' in options && options.all === true) {
+      process.nextTick(done, null, [{ address: '127.0.0.1', family: 4 }]);
+    } else {
+      process.nextTick(done, null, '127.0.0.1', 4);
+    }
+  };
+  return () => {
+    mutable.lookup = original;
+  };
+}
+
 function maliciousSvg(): Buffer {
   return readFileSync(join(ROOT, 'tests', 'fixtures', 'svg', 'hostile', 'script.svg'));
 }
@@ -131,7 +214,7 @@ test('media config defaults r2 to auto, requires an s3 region, and builds both U
   );
   assert.equal(
     storageObjectUrl({ ...s3, addressing: 'virtual' }, '', '?list-type=2&max-keys=1'),
-    'https://my-images.r2.invalid?list-type=2&max-keys=1',
+    'https://my-images.r2.invalid/?list-type=2&max-keys=1',
   );
 
   const tagged = `${R2_CONFIG}  region: ! us-east-1\n`;
@@ -588,5 +671,229 @@ test('anc media pull refuses tampered bytes and redirects without rewriting Mark
         rmSync(outside, { recursive: true, force: true });
       }
     });
+  });
+});
+
+test('anc media pull scans only visible directories and refuses hidden asset destinations', async () => {
+  await scratch('media-pull-visible-', async (root) => {
+    put(root, 'publish.config.yaml', CONFIG);
+    await withFake(async (fake) => {
+      const asset = hostedAsset(fake, fake.base, PNG_SCREENSHOT, 'photo.webp');
+      const note = `# Note\n\n![Hosted](${asset})\n`;
+      put(root, 'real.md', note);
+      for (const hidden of ['.obsidian/note.md', '.vscode/template.md', 'dist/leaked.md', 'node_modules/pkg/readme.md']) {
+        put(root, hidden, note);
+      }
+
+      const summary = await pullMedia(
+        { contentDirectory: root, assetsDirectory: '_assets', dryRun: false },
+        FAKE_CONFIG(fake.base),
+        FAST,
+      );
+      assert.equal(summary.filesScanned, 1);
+      assert.equal(summary.filesRewritten, 1);
+      assert.ok(!readFileSync(join(root, 'real.md'), 'utf8').includes(asset), 'the visible note kept its hosted URL');
+      for (const hidden of ['.obsidian/note.md', '.vscode/template.md', 'dist/leaked.md', 'node_modules/pkg/readme.md']) {
+        assert.equal(readFileSync(join(root, hidden), 'utf8'), note, `${hidden} was rewritten`);
+      }
+      assert.equal(readdirSync(join(root, '_assets')).length, 1);
+
+      for (const assetsDir of ['.assets', '.', 'node_modules']) {
+        const run = await cli(root, ['media', 'pull', '--assets-dir', assetsDir]);
+        assert.equal(run.status, 1, `${assetsDir} was accepted:\n${run.output}`);
+        assert.ok(run.output.includes('visible directory outside hidden and dependency directories'), run.output);
+        assert.ok(!run.output.includes(root), 'the refusal leaked a host path');
+      }
+    });
+  });
+});
+
+test('anc media pull treats a backtick line with later backticks as inline code and ends a blockquoted fence with its blockquote', () => {
+  const origin = 'https://media.example.org';
+  const inline = [
+    '```foo``` is an inline code span.',
+    '',
+    `![Photo](${origin}/_assets/${HASH}-photo.webp)`,
+    '',
+  ].join('\n');
+  const inlineReferences = scanMediaReferences(inline, origin);
+  assert.equal(inlineReferences.length, 1);
+  assert.equal(inlineReferences[0]!.fileName, 'photo.webp');
+  const inlineRewritten = rewriteMediaReferences(inline, origin, () => '_assets/local.webp');
+  assert.ok(inlineRewritten.text.includes('_assets/local.webp'), inlineRewritten.text);
+  assert.ok(inlineRewritten.text.includes('```foo``` is an inline code span.'), inlineRewritten.text);
+
+  const quoted = [
+    '> ```',
+    `> ![Quoted](${origin}/_assets/${HASH}-quoted.webp)`,
+    '',
+    `![Outside](${origin}/_assets/${HASH}-outside.webp)`,
+    '',
+  ].join('\n');
+  const quotedReferences = scanMediaReferences(quoted, origin);
+  assert.equal(quotedReferences.length, 1);
+  assert.equal(quotedReferences[0]!.fileName, 'outside.webp');
+  const quotedRewritten = rewriteMediaReferences(quoted, origin, () => '_assets/local.webp');
+  assert.ok(quotedRewritten.text.includes(`${origin}/_assets/${HASH}-quoted.webp`), quotedRewritten.text);
+  assert.ok(quotedRewritten.text.includes('_assets/local.webp'), quotedRewritten.text);
+});
+
+test('anc media pull verifies every asset before rewriting any note', async () => {
+  await scratch('media-pull-atomic-', async (root) => {
+    await withFake(async (fake) => {
+      const good = hostedAsset(fake, fake.base, PNG_SCREENSHOT, 'good.webp');
+      const missing = `/_assets/${'cd'.repeat(32)}-missing.webp`;
+      const aNote = `# A\n\n![Good](${good})\n`;
+      const bNote = `# B\n\n![Missing](${fake.base}${missing})\n`;
+      put(root, 'a.md', aNote);
+      put(root, 'b.md', bNote);
+      fake.publicAction = (objectPath) => (objectPath === missing ? { kind: 'not-found' } : { kind: 'normal' });
+
+      const refusal = await refusalOf(
+        pullMedia({ contentDirectory: root, assetsDirectory: '_assets', dryRun: false }, FAKE_CONFIG(fake.base), FAST),
+      );
+      assert.equal(refusal.code, 'media-pull-unreachable');
+      assert.equal(readFileSync(join(root, 'a.md'), 'utf8'), aNote, 'a.md was rewritten before b.md failed');
+      assert.equal(readFileSync(join(root, 'b.md'), 'utf8'), bNote);
+    });
+  });
+});
+
+test('anc media pull retries a transient failure before archiving an asset', async () => {
+  await scratch('media-pull-retry-', async (root) => {
+    await withFake(async (fake) => {
+      const asset = hostedAsset(fake, fake.base, PNG_SCREENSHOT, 'retried.webp');
+      put(root, 'note.md', `# Note\n\n![Hosted](${asset})\n`);
+      const attempts: number[] = [];
+      fake.publicAction = (objectPath, attempt) => {
+        if (!objectPath.startsWith('/_assets/')) return { kind: 'normal' };
+        attempts.push(attempt);
+        return attempt === 1 ? { kind: 'status', status: 503 } : { kind: 'normal' };
+      };
+
+      const summary = await pullMedia(
+        { contentDirectory: root, assetsDirectory: '_assets', dryRun: false },
+        FAKE_CONFIG(fake.base),
+        FAST,
+      );
+      assert.equal(summary.assetsPulled, 1);
+      assert.deepEqual(attempts, [1, 2]);
+      assert.equal(readdirSync(join(root, '_assets')).length, 1);
+    });
+  });
+});
+
+test('anc media pull refuses an asset name Windows cannot store before writing', async () => {
+  await scratch('media-pull-name-', async (root) => {
+    await withFake(async (fake) => {
+      const digest = 'ef'.repeat(32);
+      const note = `# Note\n\n![Notes](${fake.base}/_assets/${digest}-notes%3A1.webp)\n`;
+      put(root, 'note.md', note);
+
+      const refusal = await refusalOf(
+        pullMedia({ contentDirectory: root, assetsDirectory: '_assets', dryRun: false }, FAKE_CONFIG(fake.base), FAST),
+      );
+      assert.equal(refusal.code, 'media-pull-target');
+      assert.ok(refusal.message.includes('character Windows cannot store'), refusal.message);
+      assert.ok(!refusal.message.includes('notes'), 'the refusal leaked the asset name');
+      assert.equal(fake.requests.length, 0, 'a refused asset name reached the network');
+      assert.ok(!existsSync(join(root, '_assets')), 'a refused asset name created the assets directory');
+      assert.equal(readFileSync(join(root, 'note.md'), 'utf8'), note);
+    });
+  });
+});
+
+test('anc media check and pull refuse positional arguments after --', async () => {
+  await scratch('media-args-', async (root) => {
+    put(root, 'publish.config.yaml', CONFIG);
+    for (const command of ['check', 'pull'] as const) {
+      const run = await cli(root, ['media', command, '--', 'extra']);
+      assert.equal(run.status, 1, `${command} accepted a positional argument:\n${run.output}`);
+      assert.ok(run.output.includes(`media ${command} does not accept positional arguments`), run.output);
+    }
+  });
+});
+
+test('anc media check refuses an out-of-range numeric entity without an uncaught error', async () => {
+  await scratch('media-entity-', async (root) => {
+    put(root, 'publish.config.yaml', CONFIG);
+    await withFake(async (fake) => {
+      fake.listAction = () => ({
+        kind: 'body',
+        body: '<ListBucketResult><Contents><Key>_assets/not-a-digest-x&#9999999;.webp</Key></Contents></ListBucketResult>',
+        contentType: 'application/xml',
+      });
+      const run = await cli(root, ['media', 'check', '--json'], mediaEnvironment(fake.base, join(root, 'entity.trace')));
+      assert.equal(run.status, 1, run.output);
+      assert.ok(run.output.includes('not a canonical content-addressed asset'), run.output);
+      assert.ok(!run.output.includes('RangeError'), run.output);
+    });
+  });
+});
+
+test('anc media check reports a public root server error as unreachable', async () => {
+  await scratch('media-check-502-', async (root) => {
+    put(root, 'publish.config.yaml', CONFIG);
+    await withFake(async (fake) => {
+      fake.publicAction = () => ({ kind: 'status', status: 502 });
+      const run = await cli(root, ['media', 'check', '--json'], mediaEnvironment(fake.base, join(root, 'error.trace')));
+      assert.equal(run.status, 1, run.output);
+      assert.ok(run.output.includes('public media base URL answered with a server error'), run.output);
+      assert.ok(!run.output.includes(root), 'the refusal leaked a host path');
+    });
+  });
+});
+
+test('virtual-hosted addressing signs and routes PUT, object GET, and a bucket listing', async () => {
+  await withFake(async (fake) => {
+    const port = new URL(fake.base).port;
+    const config: MediaConfig = {
+      ...FAKE_CONFIG(fake.base),
+      addressing: 'virtual',
+      endpoint: `http://localhost:${port}`,
+    };
+    const bytes = new Uint8Array(PNG_SCREENSHOT);
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    const object: StorageObject = {
+      path: `/_assets/${digest}-virtual.webp`,
+      publicUrl: `${fake.base}/_assets/${digest}-virtual.webp`,
+      digest,
+      mime: 'image/webp',
+      bytes,
+    };
+    fake.objects.set(object.path, {
+      bytes: Buffer.from(bytes),
+      contentType: object.mime,
+      cacheControl: '',
+    });
+    const credentials = { accessKeyId: ACCESS_KEY_ID, secretAccessKey: SECRET_ACCESS_KEY };
+    const restore = patchVirtualHost(`my-images.localhost`);
+    try {
+      const published = await publishObjects(config, credentials, [object], FAST);
+      assert.equal(published[0]!.status, 'reused');
+
+      const checked = await preflightMedia(config, credentials, FAST);
+      assert.equal(checked.ok, true);
+      assert.equal(checked.addressing, 'virtual');
+      assert.equal(checked.existingAssetsChecked, 1);
+    } finally {
+      restore();
+    }
+
+    const virtual = fake.requests.filter((request) => request.host === `my-images.localhost:${port}`);
+    assert.ok(virtual.length >= 3, `virtual-hosted requests were not routed by Host: ${fake.requests.map((request) => request.host).join(', ')}`);
+    assert.ok(
+      virtual.every((request) => request.authorization.includes(`Credential=${ACCESS_KEY_ID}/`)),
+      'a virtual-hosted request was not signed',
+    );
+    assert.ok(virtual.some((request) => request.method === 'PUT'), 'no virtual-hosted PUT');
+    assert.ok(
+      virtual.some((request) => request.method === 'GET' && request.path.startsWith('/_assets/')),
+      'no virtual-hosted object GET',
+    );
+    assert.ok(
+      virtual.some((request) => request.method === 'GET' && request.path.includes('list-type=2')),
+      'no virtual-hosted bucket listing',
+    );
   });
 });

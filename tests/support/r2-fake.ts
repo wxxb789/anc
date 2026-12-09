@@ -67,6 +67,7 @@ export type ListAction =
 export type PublicAction =
   | { readonly kind: 'normal' }
   | { readonly kind: 'not-found' }
+  | { readonly kind: 'status'; readonly status: number }
   | { readonly kind: 'wrong-bytes'; readonly bytes: Buffer }
   | { readonly kind: 'wrong-type'; readonly contentType: string }
   | { readonly kind: 'redirect'; readonly location: string }
@@ -84,6 +85,8 @@ export interface StoredObject {
 export interface FakeRequest {
   readonly method: string;
   readonly path: string;
+  /** The `Host` header, which decides path-style versus virtual-hosted routing. */
+  readonly host: string;
   readonly authorization: string;
   readonly ifNoneMatch: string | undefined;
   readonly contentType: string | undefined;
@@ -166,8 +169,14 @@ export class R2Fake {
   /** The number of `PUT` requests for one object path. */
   putsFor(objectPath: string): number {
     return this.requests.filter(
-      (request) => request.method === 'PUT' && decodePath(request.path, this.bucket) === objectPath,
+      (request) => request.method === 'PUT' && this.objectPathOf(request) === objectPath,
     ).length;
+  }
+
+  private objectPathOf(request: FakeRequest): string | undefined {
+    const pathname = request.path.split('?', 1)[0]!;
+    if (request.host.startsWith(`${this.bucket}.`)) return decodeVirtualPath(pathname);
+    return decodePath(pathname, this.bucket);
   }
 
   private attempt(key: string): number {
@@ -179,6 +188,8 @@ export class R2Fake {
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const url = new URL(request.url ?? '/', this.origin);
     const pathname = url.pathname;
+    const host = String(request.headers.host ?? '');
+    const virtual = host.startsWith(`${this.bucket}.`);
 
     if (this.rejectStatus !== undefined) {
       this.record(request, pathname, undefined);
@@ -188,12 +199,37 @@ export class R2Fake {
       return;
     }
 
+    const listRoot = virtual
+      ? pathname === '/'
+      : pathname === `/${this.bucket}` || pathname === `/${this.bucket}/`;
     if (
-      (pathname === `/${this.bucket}` || pathname === `/${this.bucket}/`) &&
+      listRoot &&
       request.method === 'GET' &&
       url.searchParams.get('list-type') === '2'
     ) {
       await this.handleList(request, response, url);
+      return;
+    }
+
+    if (virtual) {
+      const objectPath = decodeVirtualPath(pathname);
+      if (objectPath === undefined) {
+        await drain(request);
+        response.statusCode = 400;
+        response.end();
+        return;
+      }
+      if (request.method === 'PUT') await this.handlePut(request, response, objectPath);
+      else if (request.method === 'GET') {
+        await this.handleS3Get(request, response, objectPath, pathname);
+      } else if (request.method === 'HEAD') {
+        await this.handleHead(request, response, objectPath, pathname);
+      } else {
+        this.record(request, pathname, undefined);
+        await drain(request);
+        response.statusCode = 405;
+        response.end();
+      }
       return;
     }
 
@@ -280,6 +316,7 @@ export class R2Fake {
     this.requests.push({
       method: request.method ?? '',
       path,
+      host: String(request.headers.host ?? ''),
       authorization: String(request.headers['authorization'] ?? ''),
       ifNoneMatch:
         typeof request.headers['if-none-match'] === 'string' ? request.headers['if-none-match'] : undefined,
@@ -460,6 +497,10 @@ export class R2Fake {
         response.statusCode = 404;
         response.end();
         return;
+      case 'status':
+        response.statusCode = action.status;
+        response.end();
+        return;
       case 'drop':
         request.socket.destroy();
         return;
@@ -587,6 +628,15 @@ function decodePath(pathname: string, bucket: string): string | undefined {
   if (!pathname.startsWith(prefix)) return undefined;
   try {
     return `/${decodeURIComponent(pathname.slice(prefix.length))}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The object path of a virtual-hosted request, whose path is always bucket-relative. */
+function decodeVirtualPath(pathname: string): string | undefined {
+  try {
+    return `/${decodeURIComponent(pathname.replace(/^\//, ''))}`;
   } catch {
     return undefined;
   }

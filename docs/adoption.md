@@ -473,7 +473,9 @@ anc media check --json
 The signed request is a read-only `list-type=2&prefix=_assets/&max-keys=1` bucket listing. When
 the bucket already holds an asset, its public URL is fetched and hashed. `401`/`403` report
 rejected credentials; `404` reports a missing bucket; redirects are refused. No credential
-value or object name is printed.
+value or object name is printed. A `5xx` on the public base origin reports the custom domain
+as unreachable even when the bucket is empty, while `2xx`, `403`, and `404` roots stay
+acceptable for an empty bucket.
 
 **Writing-time upload.** `anc media upload` runs the *same* validation, metadata strip, WebP
 policy, SVG rasterization, content-addressed naming, conditional upload, and public readback:
@@ -512,16 +514,22 @@ anc media pull --dry-run     # report planned downloads and rewrites; write noth
 anc media pull --json        # filesScanned, filesRewritten, assetsPulled, assetsReused, referencesRewritten, dryRun
 ```
 
-Pull scans Markdown under the content directory but ignores fenced code blocks and inline code
-spans, so examples are not corrupted. Each reference to `<public_base_url>/_assets/<sha256>-...`
-is downloaded with bounded reads and no redirect following, its SHA-256 is checked against the
-digest in the URL, the bytes are written to `<content>/<assets-dir>/<sha256>-<name>.<ext>`
-(default `_assets`), and only that reference is rewritten to a relative local path. Alt text,
-titles, and surrounding prose are untouched; third-party URLs and code samples stay as written.
-`--assets-dir` must stay inside the content directory, and it must be a real directory rather
-than a symbolic link — a later build walks real directories only, so a pull into a link would
-leave every rewritten reference broken. After a pull, an ordinary `anc build` serves the
-archived files locally with no network and no credentials.
+Pull scans Markdown under visible directories only (never a dot-directory, `node_modules`, or
+`dist`) and ignores fenced code blocks and inline code spans, so examples are not corrupted; the
+fence rules follow CommonMark, so a backtick code span or a blockquote that ends does not hide
+the rest of a note. Each reference to `<public_base_url>/_assets/<sha256>-...` is downloaded
+with bounded reads, no redirect following, and bounded retries of transient responses; its
+SHA-256 is checked against the digest in the URL, the bytes are staged in a sibling file and
+renamed to `<content>/<assets-dir>/<sha256>-<name>.<ext>` (default `_assets`), and only that
+reference is rewritten to a relative local path. Every referenced asset is verified before any
+note is rewritten, so a failure part-way leaves every note on its hosted URL; a name the local
+filesystem cannot store is refused before anything is written. Alt text, titles, and
+surrounding prose are untouched; third-party URLs and code samples stay as written.
+`--assets-dir` must stay inside the content directory, and it must be a real, visible directory
+rather than a symbolic link, `node_modules`, or a hidden path — a later build walks real,
+visible directories only, so a pull into one would leave every rewritten reference broken.
+After a pull, an ordinary `anc build` serves the archived files locally with no network and no
+credentials.
 
 **CI and the Action.** The normal Action path needs no media configuration and no secrets. Set
 the optional `media-provider` input to `r2` or `s3` to opt in; it defaults to empty, and an
