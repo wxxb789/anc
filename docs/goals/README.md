@@ -195,6 +195,17 @@ stays out of the figure and table, no tile request or header byte changes
 unless `map.tiles` is configured, and non-Pagefind CSS totals 13,492 B gzip
 (< 40 KB). The final gate counts are in the file.
 
+On 2026-12-09, [0021](archive/0021-unified-dual-model-image-hosting.md)
+completed on branch `wxxb789/anc-0021` off `1cc6343`: `provider: r2`/`s3`,
+`region` and `addressing: path`/`virtual` generalize the single R2 publisher
+onto the one S3-compatible pipeline, and `anc media upload`, `check` and
+`pull` expose it through the packaged CLI, so build publication, writing-time
+upload, read-only preflight and a reversible pull share one preparation and
+one request core. Mixed Model A/B notes render and zoom in real Chromium
+under the shipped CSP, a draft-only image never reaches the bucket, and
+non-Pagefind CSS gzip totals 13,492 B (< 40 KB). The final gate counts are in
+the file.
+
 This goal set covers the accepted query-model initiative and its first-release
 acceptance. It is not a rewrite of every historical requirement or a promise that
 unrelated product requirements are complete. SQLite/WASM remains required for
@@ -202,9 +213,7 @@ unrelated product requirements are complete. SQLite/WASM remains required for
 
 ## Active goals
 
-| Goal | Status | Single completion judgment |
-| --- | --- | --- |
-| [0021 — Unified dual-model S3/R2 image hosting and reversible media CLI](0021-unified-dual-model-image-hosting.md) | Stages 1–3 implemented, not archived | Writing-time upload, build-time publication, read-only preflight, and reversible pull share one S3-compatible pipeline; `r2`/`s3`, region, and addressing validate; a pulled repository builds offline; mixed Model A/B notes render and zoom in Chromium; release gates pass |
+No goal is active.
 
 Release authorization, hosting, and npm registry publication remain separate
 owner actions.
@@ -268,6 +277,7 @@ adoption docs now describe the 0009–0011 implemented contracts rather than a t
 | [0018 — Exact related-note ranking and zero-schema pagination tuning](archive/0018-exact-related-notes-and-wasm-sqlite-tuning.md) | 2026-12-09 | Branch `wxxb789/anc-0018` off `02b11e8`; `relatedNotes` returns the pre-change top five in identical order at linear cost (the 9,612-note corpus, two adversarial corpora and 120 randomized corpora) at 128.3 ms cold / 36.7 ms warm against 25.0–26.0 s, the six paginated statements and the cursor boundary plan with zero `USE TEMP B-TREE`, and the producer emits a byte-identical snapshot (`sha256:d0b05f79…`) under an unchanged schema; `pnpm run verify` 108 files / 1,442 passed / 38 skipped, `pnpm run build:fixture` 108 files / 1,475 passed / 5 skipped, `pnpm run smoke:tarball` passed. |
 | [0019 — Markdown longevity and the reading components](archive/0019-markdown-longevity-and-reading-components.md) | 2026-12-09 | Branch `wxxb789/anc-0019` off `0451b93`; collapsible callouts, a capability-gated native image dialog, RFC 4180 `csv`/`tsv` tables with an expand/sort/filter reader, a semantic `timeline` fence, mhchem chemistry and formula cards render from permanent Markdown syntax with readable JavaScript-disabled fallbacks, per-page capability gating, zero inline style and no CSP violations; non-Pagefind CSS gzip totals 12,248 B (< 40 KB); `pnpm run verify` 110 files / 1,482 passed / 38 skipped, `pnpm run build:fixture` 110 files / 1,515 passed / 5 skipped, `pnpm run smoke:tarball` passed. |
 | [0020 — Built-in note cards, inline graph embeds, and M2 maps](archive/0020-note-cards-inline-graph-and-m2-maps.md) | 2026-12-09 | Branch `wxxb789/anc-0020` off `50fc85d`; `cards`, `graph`, `geojson` and `map` fences render build-time reading surfaces from plain Markdown — semantic card grids with a `/private/` fail-closed reference, static SVG plus an equivalent table for a bounded induced subgraph whose explorer shares one Worker with the page graph only after an explicit action, and offline vector maps with a geometry-only pan/zoom viewer and an opt-in configured tile layer; withheld references never enter a figure or card metadata, no tile request or header byte changes unless `map.tiles` is set, non-Pagefind CSS gzip totals 13,492 B (< 40 KB); `pnpm run verify` 112 files / 1,525 passed / 38 skipped, `pnpm run build:fixture` 112 files / 1,558 passed / 5 skipped, `pnpm run smoke:tarball` passed. |
+| [0021 — Unified dual-model S3/R2 image hosting and reversible media CLI](archive/0021-unified-dual-model-image-hosting.md) | 2026-12-09 | Branch `wxxb789/anc-0021` off `1cc6343`; `provider: r2`/`s3`, `region` and `addressing: path`/`virtual` generalize the existing R2 publisher onto one S3-compatible pipeline, and `anc media upload`, `check` and `pull` expose the build's own validation, metadata strip, WebP policy, SVG rasterization, content-addressed naming and request core through the packaged CLI, with a pull that leaves an offline repository behind; mixed Model A/B notes render and zoom in real Chromium under the shipped CSP, a draft-only image never reaches the bucket, non-Pagefind CSS gzip totals 13,492 B (< 40 KB); `pnpm run verify` 113 files / 1,548 passed / 38 skipped, `pnpm run build:fixture` 113 files / 1,581 passed / 5 skipped, `pnpm run smoke:tarball` passed. |
 
 Schema creation, query-module code, Worker setup, and individual test files are
 means within these outcomes, not separate goals. Functional completion and

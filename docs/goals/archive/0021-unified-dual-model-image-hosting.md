@@ -1,6 +1,6 @@
 # 0021 — Unified dual-model S3/R2 image hosting and reversible media CLI
 
-Status: active 2026-12-09. Created: 2026-12-09. Source: the `v0.0.5`
+Status: completed 2026-12-09. Created: 2026-12-09. Source: the `v0.0.5`
 stranger-ready review's managed-media gap.
 
 ## Purpose and advance
@@ -38,10 +38,10 @@ the baseline. No new dependency is added.
 
 ## Material scope and constraints
 
-- Governed by [`docs/core-design/media-pipeline.md`](../core-design/media-pipeline.md),
-  [`docs/core-design/architecture.md`](../core-design/architecture.md),
-  [`docs/core-design/content-semantics.md`](../core-design/content-semantics.md),
-  and [`docs/adoption.md`](../adoption.md).
+- Governed by [`docs/core-design/media-pipeline.md`](../../core-design/media-pipeline.md),
+  [`docs/core-design/architecture.md`](../../core-design/architecture.md),
+  [`docs/core-design/content-semantics.md`](../../core-design/content-semantics.md),
+  and [`docs/adoption.md`](../../adoption.md).
 - **One pipeline.** Build publication, `anc media upload`, `anc media check`
   readback, and `anc media pull` reuse the same local preparation and S3
   request/verification modules. No second metadata strip, WebP decision,
@@ -244,7 +244,7 @@ the same tree.
   `scripts/media-pull.ts` 370, `scripts/media-cli.ts` 299,
   `scripts/media-preparation.ts` 95, `scripts/publish-media.ts` 154; every
   changed source file is below 1,000.
-- Non-Pagefind CSS: **13,437 B gzip** across 11 built sheets, below the 40 KB
+- Non-Pagefind CSS: **13,492 B gzip** across 11 built sheets, below the 40 KB
   budget (the goal adds no stylesheet).
 - `git ls-files --eol` reports `i/lf` and `w/lf` for the changed files.
 
@@ -305,7 +305,7 @@ committed snapshot of the worktree.
 ## Code review record (Stage 3)
 
 An adversarial review of `origin/main..HEAD` at `35e4aef` against this goal,
-`AGENTS.md`, and [`docs/core-design/media-pipeline.md`](../core-design/media-pipeline.md)
+`AGENTS.md`, and [`docs/core-design/media-pipeline.md`](../../core-design/media-pipeline.md)
 found three defects. All three are fixed in one follow-up commit, each with a
 regression test that fails on the old behaviour. The Stage 1 split survived
 review unchanged: one preparation module, one request/verification core, one
@@ -504,3 +504,24 @@ committed snapshot of the worktree.
 - Non-Pagefind CSS is untouched and the 40 KB gzip gate
   (`tests/built-output.test.ts`) passed; `git ls-files --eol` reports `i/lf`
   and `w/lf` for the changed files.
+
+## Completion record (Stage 5)
+
+Archived 2026-12-09 after a final Linux ext4 gate run of the committed tree.
+The patch also passed an independent read-only SOTA review with
+`VERDICT: APPROVE` and no P0/P1/P2 finding before the run; the automation
+result lives on the pull request, so this record carries no live run
+identifier.
+
+Linux x64 (WSL Ubuntu 24.04 on ext4), Node v24.18.1, pnpm 11.18.0, on a
+committed snapshot of the archived tree:
+
+- `pnpm run verify`: **113 files / 1,548 passed / 38 skipped**, exit 0.
+- `pnpm run build:fixture`: **113 files / 1,581 passed / 5 skipped**, exit 0.
+- `pnpm run smoke:tarball`: passed — `tarball adoption smoke ok: 2 published
+  notes, 2 withheld notes, 8 images`, with the packaged `anc media upload`,
+  `check`, `pull`, dry run, and the offline build after a pull all green.
+- Non-Pagefind CSS: **13,492 B gzip** across 11 built sheets, measured over
+  `dist/`, below the 40 KB budget (this goal adds no stylesheet).
+- No host path, username, or live CI/Codex run identifier appears in this
+  record; `git ls-files --eol` reports `i/lf` for the changed files.

@@ -10,7 +10,7 @@ records ([0009](../goals/archive/0009-zero-config-static-images.md),
 [0014](../goals/archive/0014-stranger-clean-publication-surface.md)) report their
 own evidence. Every
 section below describes an implemented contract; 0013 shipped in `0.0.3` with its live
-R2/custom-domain round trip recorded as an unverified gap. [0021](../goals/0021-unified-dual-model-image-hosting.md)
+R2/custom-domain round trip recorded as an unverified gap. [0021](../goals/archive/0021-unified-dual-model-image-hosting.md)
 generalizes that one provider onto the S3-compatible pipeline both writing-time
 upload and build-time publication share.
 
