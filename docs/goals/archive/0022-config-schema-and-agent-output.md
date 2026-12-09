@@ -1,6 +1,6 @@
 # 0022 — Source-derived configuration schema and opt-in sanitized agent output
 
-Status: active (implemented, awaiting review and merge). Created: 2026-12-09.
+Status: completed 2026-12-09. Created: 2026-12-09.
 Source: the `0.0.5` stranger-ready review's adoption and machine-reading gaps.
 
 ## Purpose and advance
@@ -40,11 +40,11 @@ output. No dependency is added.
 
 ## Material scope and constraints
 
-- Governed by [`docs/core-design/architecture.md`](../core-design/architecture.md),
-  [`docs/core-design/content-semantics.md`](../core-design/content-semantics.md),
-  [`docs/core-design/build-and-runtime.md`](../core-design/build-and-runtime.md),
-  [`docs/core-design/verification-and-evolution.md`](../core-design/verification-and-evolution.md),
-  and [`docs/adoption.md`](../adoption.md).
+- Governed by [`docs/core-design/architecture.md`](../../core-design/architecture.md),
+  [`docs/core-design/content-semantics.md`](../../core-design/content-semantics.md),
+  [`docs/core-design/build-and-runtime.md`](../../core-design/build-and-runtime.md),
+  [`docs/core-design/verification-and-evolution.md`](../../core-design/verification-and-evolution.md),
+  and [`docs/adoption.md`](../../adoption.md).
 - **One source of truth for the schema.** Every key list (`KNOWN_KEYS`,
   `MEDIA_KEYS`, `MEDIA_REQUIRED_KEYS`, `MAP_KEYS`), enum (`THEME_PRESETS`,
   `MEDIA_PROVIDERS`, `MEDIA_ADDRESSING`), pattern (`BUCKET_NAME`, `REGION_NAME`,
@@ -655,3 +655,32 @@ against the same tree.
 - Non-Pagefind CSS: unchanged and below the 40 KB budget.
 - `git ls-files --eol` reports `i/lf` for every text file in the committed
   snapshot (`CLAUDE.md` is the pre-existing symlink entry).
+
+## Completion record (Stage 5)
+
+Archived 2026-12-09 after a final Linux ext4 gate run of the committed tree.
+The patch also passed an independent read-only cross-family SOTA review with
+`VERDICT: APPROVE` and no P0/P1/P2 finding before the run; the automation
+result lives on the pull request, so this record carries no live run
+identifier.
+
+Linux x64 (WSL Ubuntu 24.04 on ext4), Node v24.18.1, pnpm 11.18.0, on a
+committed snapshot of the archived tree:
+
+- `pnpm run check:schema`: `schema ok: schema/publish-config.schema.json`.
+- `pnpm run verify`: **115 files / 1,578 passed / 38 skipped**, exit 0, with
+  `oxlint` 0 warnings and 0 errors, `astro check` 0 errors and 2 hints, and the
+  published build unchanged at `output inventory ok: 60 files`,
+  `secret scan ok: 60 files, 0 findings`, `residue scan ok: 40 files, 0
+  findings`.
+- `pnpm run build:fixture`: **115 files / 1,611 passed / 5 skipped**, exit 0,
+  with `content ok: version=1 entries=32`, `output inventory ok: 146 files`,
+  `secret scan ok: 146 files, 0 findings` and `fixture build ok`.
+- `pnpm run smoke:tarball`: passed — `tarball adoption smoke ok: 2 published
+  notes, 2 withheld notes, 8 images`, tarball `wxxb789-anc-0.0.5.tgz`, with the
+  shipped preview serving `/llms.txt` as `text/plain` and `/notes/welcome.md` as
+  `text/markdown` (`404` for `/notes/private.md`).
+- Non-Pagefind CSS: **13,492 B gzip** across 11 built sheets, measured over
+  `dist/`, below the 40 KB budget (this goal adds no stylesheet).
+- No host path, username, or live CI/Codex run identifier appears in this
+  record; `git ls-files --eol` reports `i/lf` for the changed files.
