@@ -10,7 +10,7 @@
 
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { formatForExtension, imageMimeType, parseAssetUrl } from '../src/lib/media.ts';
+import { parseStorageAssetKey } from '../src/lib/media.ts';
 import type { MediaConfig } from './load-config.ts';
 import { BuildFailure } from './write-report.ts';
 
@@ -706,30 +706,15 @@ export async function preflightMedia(
       `listing key did not start with _assets/`,
     );
   }
-  const parsed = parseAssetUrl(`/${key}`);
-  if (parsed === undefined) {
+  const listed = parseStorageAssetKey(key);
+  if (listed === undefined) {
     throw new BuildFailure(
       'media-storage-listing',
       'the storage endpoint listed an object that is not a canonical content-addressed asset',
       `listing key was not a canonical /_assets/<sha256>-<name> path`,
     );
   }
-  const format = formatForExtension(parsed.fileName.slice(parsed.fileName.lastIndexOf('.')));
-  if (format === undefined) {
-    throw new BuildFailure(
-      'media-storage-listing',
-      'the storage endpoint listed an asset with an extension no published image format names',
-      `listing key had no recognised image extension`,
-    );
-  }
-
-  await verifyPublicContent(
-    publicObjectUrl(config, `/_assets/${key.slice('_assets/'.length)}`),
-    parsed.digest,
-    undefined,
-    imageMimeType(format),
-    limits,
-  );
+  await verifyPublicContent(publicObjectUrl(config, listed.assetPath), listed.digest, undefined, listed.mime, limits);
 
   return {
     ...base,

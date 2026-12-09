@@ -203,6 +203,34 @@ function encodeRelativePath(path: string): string {
   return path.split('/').map(encodeSegment).join('/');
 }
 
+/**
+ * Refuse a destination the later offline build cannot walk.
+ *
+ * Discovery descends real directories only, so an asset written through a
+ * symbolic link would be published nowhere while every rewritten reference
+ * claimed it was local.
+ */
+async function assertRealAssetsDirectory(content: string, inside: string): Promise<void> {
+  let current = content;
+  for (const segment of inside.split(sep)) {
+    if (segment === '') continue;
+    current = join(current, segment);
+    let info;
+    try {
+      info = await lstat(current);
+    } catch {
+      return;
+    }
+    if (!info.isDirectory()) {
+      throw new BuildFailure(
+        'media-pull-target',
+        'the assets directory must be a real directory inside the content directory, not a symbolic link or a file',
+        'discovery walks real directories only',
+      );
+    }
+  }
+}
+
 async function verifyExisting(path: string, digest: string): Promise<boolean> {
   let info;
   try {
@@ -308,6 +336,7 @@ export async function pullMedia(
       'assets directory escaped the content root',
     );
   }
+  await assertRealAssetsDirectory(content, inside);
 
   const assets = new Map<string, Promise<'pulled' | 'reused'>>();
   const ensure = (reference: MediaReference): Promise<'pulled' | 'reused'> => {

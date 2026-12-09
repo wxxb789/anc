@@ -288,3 +288,104 @@ committed snapshot of the worktree.
 - Non-Pagefind CSS is untouched and the 40 KB gzip gate
   (`tests/built-output.test.ts`) passed; `git ls-files --eol` reports `i/lf`
   for the changed files.
+
+## Code review record (Stage 3)
+
+An adversarial review of `origin/main..HEAD` at `35e4aef` against this goal,
+`AGENTS.md`, and [`docs/core-design/media-pipeline.md`](../core-design/media-pipeline.md)
+found three defects. All three are fixed in one follow-up commit, each with a
+regression test that fails on the old behaviour. The Stage 1 split survived
+review unchanged: one preparation module, one request/verification core, one
+pull scanner, one CLI module, and no second naming or encoding rule.
+
+1. **A bucket listing returns the decoded key, so `anc media check` failed on
+   every asset whose name needs percent-encoding.** Uploading `图 表.png`
+   publishes `/_assets/<sha256>-%E5%9B%BE%20%E8%A1%A8.webp` and stores the key
+   `/_assets/<sha256>-图 表.webp`; the check compared that decoded key to the
+   canonical *encoded* URL form and refused it as "not a canonical
+   content-addressed asset". A space, CJK character, `&`, `#`, `%`, `!`, `(`,
+   `)`, `'`, or `*` in a source filename hit the same failure, which is the
+   ordinary case for a CJK corpus. `parseStorageAssetKey`
+   (`src/lib/media.ts`) now re-encodes a decoded key with the same
+   `encodeAssetName` rule the producer uses, so there is still one spelling of
+   a public asset URL, and the check fetches and hashes the object through it.
+   Regression test: upload `图 表.png`, then `anc media check --json` reports
+   `ok` with `existingAssetsChecked: 1` and reads `/_assets/<sha256>-图 表.webp`
+   back through the encoded path; the same note also pulls back to a local
+   file. Old behaviour: exit 1 with `media-storage-listing`.
+2. **`addressing: virtual` over an IP-literal endpoint was accepted and then
+   threw an uncaught `TypeError: Invalid URL`.** `https://<bucket>.127.0.0.1:9000`
+   and `https://<bucket>.[::1]:9000` are not parseable URLs, so
+   `storageObjectUrl` returned a string `fetch` refused and the only message a
+   user saw was the generic `build failed`. Virtual-hosted addressing needs a
+   DNS name, so the configuration validator refuses that combination with a
+   closed-set reason (`"virtual" needs a DNS-name endpoint`) before a report
+   exists or a request is made; path style over the same IP endpoint — the
+   local MinIO case — still validates. Regression test: both IP forms refused,
+   IPv4 path style accepted.
+3. **`anc media pull` wrote through a symbolic assets directory and reported
+   success.** With `_assets` a symlink (to a shared directory, or out of the
+   content root) the pull wrote the bytes through the link and rewrote the note
+   to `_assets/<sha256>-<name>.<ext>`, while discovery walks real directories
+   only and therefore never published that file: the later offline build failed
+   on a missing image after a pull that claimed it had succeeded. Every
+   existing component of `--assets-dir` must now be a real directory, and the
+   refusal names no path. Regression test: a symlinked `_assets` exits 1, the
+   link target stays empty, and the note is untouched. Old behaviour: exit 0
+   with the asset written outside the content root.
+
+Verified and left unchanged, by test, protocol fake, direct unit, or code
+reading: no credential value or host path on any upload, check, pull, plain,
+`--json`, or `--markdown` output, including every refusal; `redirect: 'manual'`,
+request timeouts, and 32 MiB bounded reads on every signed and public fetch;
+`412` and `409` reuse only after the stored bytes hash to the expected digest;
+percent-encoded keys signing consistently through aws4fetch's
+decode-then-re-encode path; the `prefix=_assets%2F&max-keys=1` listing and both
+URL layouts' construction, with XML entities decoded and non-canonical keys
+refused; upload refusals for symlinks, directories, missing, oversized,
+truncated, hostile-SVG, and non-image inputs before any request; pull's fence,
+blockquote-fence, code-span, and third-party-URL exclusions, title forms, angle
+destinations, reference definitions, CRLF, nested relative paths, within-file
+and across-file deduplication, local digest verification before reuse, dry run,
+tampered bytes, redirects, and an escaping `--assets-dir`; and the Action's
+closed set, `env:` pass-through, `shell: bash`, and unechoed invalid value.
+
+Known limits, not fixed here: the pull scanner protects fenced blocks and inline
+code spans as this goal specifies, not 4-space indented code blocks; and a
+hosted URL inside a raw-HTML `<img src>` or `<a href>` is rewritten like any
+other text match, after which the build refuses the `<img>` form (`html-form`) —
+loud, attributable, and outside this goal's Markdown rewriting contract.
+
+### Verification
+
+Linux x64 (WSL Ubuntu 24.04 on ext4), Node v24.18.1, pnpm 11.18.0, on a
+committed snapshot of the worktree.
+
+- `pnpm run verify`: **113 files / 1,539 passed / 38 skipped**, exit 0.
+  `oxlint` reported 0 warnings and 0 errors over 302 files; `astro check`
+  reported 0 errors, 0 warnings and 2 hints over 303 files; the published build
+  wrote `search index ok: 10 pages indexed`, `output inventory ok: 60 files`,
+  `secret scan ok: 60 files, 0 findings` and
+  `residue scan ok: 40 files, 0 findings`.
+- `pnpm run build:fixture`: **113 files / 1,572 passed / 5 skipped**, exit 0.
+  The fixture build reported `search index ok: 56 pages indexed`,
+  `output inventory ok: 146 files`, `secret scan ok: 146 files, 0 findings`
+  and `fixture build ok`, then restored the published build (10 pages, 60
+  files, residue 40 files / 0 findings).
+- `pnpm run smoke:tarball`: passed — `tarball adoption smoke ok: 2 published
+  notes, 2 withheld notes, 8 images`, tarball `wxxb789-anc-0.0.5.tgz`, with the
+  packaged `anc media upload`, `check`, `pull`, dry run, and the offline build
+  after a pull all green.
+- Negative controls: each of the three new regression tests was run against the
+  pre-fix sources on the same snapshot and failed there (`parseConfig` accepted
+  virtual addressing over both IP forms; `anc media check` exited 1 at
+  `media-storage-listing`; `anc media pull` exited 0 with the asset written
+  through the symlink), then passed with the fix restored.
+- Hand-written LOC: `bin/anc.mjs` 961, `scripts/media-client.ts` 726,
+  `scripts/media-pull.ts` 399, `scripts/media-cli.ts` 311,
+  `scripts/media-preparation.ts` 93, `scripts/publish-media.ts` 151,
+  `scripts/config-validators.ts` 582; every changed source file stays below
+  1,000.
+- Non-Pagefind CSS is untouched and the 40 KB gzip gate
+  (`tests/built-output.test.ts`) passed; `git ls-files --eol` reports `i/lf`
+  for the changed files.

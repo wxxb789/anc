@@ -518,8 +518,10 @@ is downloaded with bounded reads and no redirect following, its SHA-256 is check
 digest in the URL, the bytes are written to `<content>/<assets-dir>/<sha256>-<name>.<ext>`
 (default `_assets`), and only that reference is rewritten to a relative local path. Alt text,
 titles, and surrounding prose are untouched; third-party URLs and code samples stay as written.
-`--assets-dir` must stay inside the content directory. After a pull, an ordinary
-`anc build` serves the archived files locally with no network and no credentials.
+`--assets-dir` must stay inside the content directory, and it must be a real directory rather
+than a symbolic link — a later build walks real directories only, so a pull into a link would
+leave every rewritten reference broken. After a pull, an ordinary `anc build` serves the
+archived files locally with no network and no credentials.
 
 **CI and the Action.** The normal Action path needs no media configuration and no secrets. Set
 the optional `media-provider` input to `r2` or `s3` to opt in; it defaults to empty, and an

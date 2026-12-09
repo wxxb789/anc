@@ -636,8 +636,9 @@ encoder, naming rule, or verification path.
 appends `/<bucket><object-path>`; `addressing: virtual` uses
 `https://<bucket>.<endpoint-host><object-path>`. `region` defaults to
 `auto` for R2 and is required for `provider: s3`; `addressing` defaults to
-`path`. Both layout choices are validated at configuration time, and the
-bucket value remains a single DNS-safe label.
+`path`. Both layout choices are validated at configuration time — `virtual`
+needs a DNS-name endpoint, because a bucket subdomain of an IP literal does
+not resolve — and the bucket value remains a single DNS-safe label.
 
 The default `anc build`, `anc preview` and `anc build --release`
 remain **same-origin, offline and unchanged**, even when R2 credentials are
@@ -657,12 +658,14 @@ insecure endpoints and signing-key exposure through redirects.
 `anc media check` is read-only by default. It signs one bucket listing
 (`list-type=2&prefix=_assets/&max-keys=1`) to prove endpoint reachability,
 bucket existence, and SigV4 credentials, then verifies the public
-`public_base_url` readback of an already-listed asset when one exists. It
-never writes a probe object and never requests an absent asset path, so a
-CDN's cached negative response cannot be manufactured by a check. The
-structured result reports provider, region, addressing, bucket, endpoint
-reachability, credential validity, public base URL, and how many existing
-assets were checked; credentials and object names are never printed.
+`public_base_url` readback of an already-listed asset when one exists,
+re-encoding the decoded key a listing returns into its one canonical public
+URL spelling. It never writes a probe object and never requests an absent
+asset path, so a CDN's cached negative response cannot be manufactured by a
+check. The structured result reports provider, region, addressing, bucket,
+endpoint reachability, credential validity, public base URL, and how many
+existing assets were checked; credentials and object names are never
+printed.
 
 `anc media pull` is the Markdown-longevity guarantee. It scans Markdown
 outside fenced code blocks and inline code spans for canonical
@@ -670,11 +673,13 @@ outside fenced code blocks and inline code spans for canonical
 unique object with `redirect: 'manual'` and bounded reads, refuses bytes
 whose SHA-256 is not the digest in the URL, writes
 `<content>/<assets-dir>/<sha256>-<name>.<ext>` idempotently, and rewrites only
-the matching references to relative local paths. `--dry-run` reports the
-planned work without writing. After a pull, an ordinary offline
-`anc build` serves those same content-addressed files locally. Reversible
-does not mean the remote objects are deleted; they remain available to
-pages already deployed.
+the matching references to relative local paths. The assets directory must be
+a real directory inside the content root: discovery walks real directories
+only, so a pull through a symbolic link would publish nothing while every
+rewritten reference claimed to be local. `--dry-run` reports the planned work
+without writing. After a pull, an ordinary offline `anc build` serves those
+same content-addressed files locally. Reversible does not mean the remote
+objects are deleted; they remain available to pages already deployed.
 
 ### Media identity and idempotent uploads
 

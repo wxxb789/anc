@@ -204,7 +204,7 @@ unrelated product requirements are complete. SQLite/WASM remains required for
 
 | Goal | Status | Single completion judgment |
 | --- | --- | --- |
-| [0021 — Unified dual-model S3/R2 image hosting and reversible media CLI](0021-unified-dual-model-image-hosting.md) | Stage 1 implemented, not archived | Writing-time upload, build-time publication, read-only preflight, and reversible pull share one S3-compatible pipeline; `r2`/`s3`, region, and addressing validate; a pulled repository builds offline; mixed Model A/B notes render and zoom in Chromium; release gates pass |
+| [0021 — Unified dual-model S3/R2 image hosting and reversible media CLI](0021-unified-dual-model-image-hosting.md) | Stages 1–3 implemented, not archived | Writing-time upload, build-time publication, read-only preflight, and reversible pull share one S3-compatible pipeline; `r2`/`s3`, region, and addressing validate; a pulled repository builds offline; mixed Model A/B notes render and zoom in Chromium; release gates pass |
 
 Release authorization, hosting, and npm registry publication remain separate
 owner actions.

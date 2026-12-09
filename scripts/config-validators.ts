@@ -6,6 +6,7 @@
  * user-authored keys, values, or pattern text.
  */
 
+import { isIP } from 'node:net';
 import { FIELD_LIMITS, isLanguageTag } from '../src/lib/schema.ts';
 import { THEME_PRESETS, isThemePreset } from '../src/lib/themes.ts';
 import { attributionProblem, tileTemplateProblem, type MapTilesConfig } from '../src/lib/map-tiles.ts';
@@ -395,6 +396,17 @@ export function checkMedia(
     'public_base_url' in value
       ? checkMediaOrigin(value['public_base_url'], where('public_base_url'), issues, details)
       : undefined;
+
+  if (addressing === 'virtual' && endpoint !== undefined) {
+    const host = new URL(endpoint).hostname.replace(/^\[|\]$/g, '');
+    if (isIP(host) !== 0) {
+      issues.push(
+        `${where('addressing')}: "virtual" needs a DNS-name endpoint — a bucket subdomain of an IP ` +
+          'address does not resolve; use "path" for an IP-addressed storage server',
+      );
+      details.push('media.addressing = "virtual" with an IP-literal endpoint');
+    }
+  }
 
   const envNames = new Map<string, string>();
   for (const key of ['access_key_id_env', 'secret_access_key_env'] as const) {

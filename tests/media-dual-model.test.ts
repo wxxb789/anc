@@ -326,6 +326,49 @@ test('anc media upload fails when the public readback serves different bytes', a
   });
 });
 
+test('anc media check re-encodes a listed key whose name needed percent-encoding', async () => {
+  await scratch('media-check-encoded-', async (root) => {
+    put(root, 'publish.config.yaml', CONFIG);
+    put(root, '图 表.png', PNG_SCREENSHOT);
+    await withFake(async (fake) => {
+      const env = mediaEnvironment(fake.base, join(root, 'encoded.trace'));
+      const upload = await cli(root, ['media', 'upload', '图 表.png', '--markdown'], env);
+      assert.equal(upload.status, 0, upload.output);
+      const markdown = upload.output.trim();
+      assert.match(markdown, /^!\[图 表\]\(https:\/\/media\.invalid\/_assets\/[0-9a-f]{64}-%E5%9B%BE%20%E8%A1%A8\.webp\)$/);
+
+      const url = markdown.slice(markdown.indexOf('https://'), -1);
+      const encodedName = url.slice(url.indexOf('/_assets/') + '/_assets/'.length);
+      const fileName = `${/^[0-9a-f]{64}/.exec(encodedName)![0]}-图 表.webp`;
+      const [key] = [...fake.objects.keys()];
+      assert.equal(key, `/_assets/${fileName}`);
+
+      const publicPaths: string[] = [];
+      fake.publicAction = (objectPath) => {
+        publicPaths.push(objectPath);
+        return { kind: 'normal' };
+      };
+      const checked = await cli(root, ['media', 'check', '--json'], env);
+      assert.equal(checked.status, 0, checked.output);
+      const status = JSON.parse(checked.output) as MediaCheckResult;
+      assert.equal(status.ok, true);
+      assert.equal(status.existingAssetsChecked, 1);
+      assert.deepEqual(
+        publicPaths.filter((path) => path.startsWith('/_assets/')),
+        [key],
+        'the check did not read the listed object back through its canonical encoded path',
+      );
+
+      put(root, 'encoded.md', `# Encoded\n\n![Hosted](${url})\n`);
+      const pulled = await cli(root, ['media', 'pull', '--json'], env);
+      assert.equal(pulled.status, 0, pulled.output);
+      assert.deepEqual(readdirSync(join(root, '_assets')), [fileName]);
+      const rewritten = readFileSync(join(root, 'encoded.md'), 'utf8');
+      assert.ok(rewritten.includes(`![Hosted](_assets/${encodedName})`), rewritten);
+    });
+  });
+});
+
 test('anc media check proves credentials and verifies an existing public asset', async () => {
   await scratch('media-check-', async (root) => {
     put(root, 'publish.config.yaml', CONFIG);
@@ -528,6 +571,22 @@ test('anc media pull refuses tampered bytes and redirects without rewriting Mark
       assert.equal(escaped.status, 1, escaped.output);
       assert.ok(escaped.output.includes('must stay inside the content directory'), escaped.output);
       assert.ok(!existsSync(join(root, '..', 'outside')), 'an escaping assets directory wrote outside the content root');
+
+      // A symbolic assets directory is a destination the later offline build
+      // never walks, so the pull would claim success and leave every rewritten
+      // reference pointing at a file the build cannot publish.
+      fake.publicAction = () => ({ kind: 'normal' });
+      const outside = mkdtempSync(join(tmpdir(), 'media-pull-outside-'));
+      symlinkSync(outside, join(root, '_assets'), 'dir');
+      try {
+        const linked = await cli(root, ['media', 'pull', '--json'], env);
+        assert.equal(linked.status, 1, linked.output);
+        assert.ok(linked.output.includes('must be a real directory'), linked.output);
+        assert.deepEqual(readdirSync(outside), [], 'a symbolic assets directory received the asset');
+        assert.equal(readFileSync(join(root, 'note.md'), 'utf8'), note);
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
     });
   });
 });

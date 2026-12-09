@@ -171,6 +171,22 @@ test('the loader refuses every malformed media table the goal names', () => {
       expected: 'must be one of path, virtual',
     },
     {
+      name: 'virtual addressing over an IPv4 endpoint',
+      text: `${VALID_MEDIA}  addressing: virtual\n`.replace(
+        'https://account.r2.cloudflarestorage.com',
+        'https://127.0.0.1:9000',
+      ),
+      expected: '"virtual" needs a DNS-name endpoint',
+    },
+    {
+      name: 'virtual addressing over an IPv6 endpoint',
+      text: `${VALID_MEDIA}  addressing: virtual\n`.replace(
+        'https://account.r2.cloudflarestorage.com',
+        'https://[::1]:9000',
+      ),
+      expected: '"virtual" needs a DNS-name endpoint',
+    },
+    {
       name: 'missing bucket',
       text: VALID_MEDIA.replace('  bucket: my-images\n', ''),
       expected: 'media.bucket: is required',
@@ -269,6 +285,14 @@ test('the loader refuses every malformed media table the goal names', () => {
       row.name,
     );
   }
+
+  // The same IP endpoint is the local MinIO case, and path style is the layout
+  // that works there: only the virtual layout is refused.
+  const local = parseConfig(
+    VALID_MEDIA.replace('https://account.r2.cloudflarestorage.com', 'https://127.0.0.1:9000'),
+  );
+  assert.equal(local.media?.addressing, 'path');
+  assert.equal(local.media?.endpoint, 'https://127.0.0.1:9000');
 });
 
 test('an unknown or tagged media key reaches the private report, never the public message', () => {
