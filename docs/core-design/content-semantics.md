@@ -366,13 +366,16 @@ The body is rewritten for a reader with no site around it:
   host is configured, and the site origin otherwise.
 - Every other root-relative or relative destination becomes an absolute URL,
   resolved exactly as a browser would resolve it from the note's page.
-- Raw HTML is reduced to its text, and a block opening a document-context element
-  (`script`, `style`, `iframe`, `object`, `embed`, `form`, `link`, `meta`,
-  `base`) is dropped whole — there is no sanitizer later in a `.md` reader's
-  pipeline. A comment goes with its content, and the text a tag leaves behind is
-  escaped: an HTML block's body is literal on the page, so `[gone](/x/)` written
-  inside one must stay literal here rather than become a destination nothing
-  rewrote.
+- Raw HTML is reduced to its text, and an element the HTML policy treats as
+  non-text is dropped with its body — `script`, `style`, `textarea`, `option`,
+  `noscript`, `template`, `iframe`, `object`, `embed`, `form`, `svg`, `math`,
+  `title`, plus the void `link`, `meta`, and `base` — whether it spans a block
+  or sits inline in a paragraph, where the parser hands the opening tag, its
+  literal body, and its closing tag over as siblings. There is no sanitizer
+  later in a `.md` reader's pipeline. A comment goes with its content, and the
+  text a tag leaves behind is escaped: an HTML block's body is literal on the
+  page, so `[gone](/x/)` written inside one must stay literal here rather than
+  become a destination nothing rewrote.
 
 Ordering is deterministic: collection sections follow the route model's own
 collection keys, members are sorted by title then slug, and the files end with

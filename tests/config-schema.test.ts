@@ -143,6 +143,8 @@ const VALID: Readonly<Record<string, string>> = {
     ...MEDIA_REQUIRED.slice(2),
   ].join('\n') + '\n',
   'a map table': 'map:\n  tiles: "https://tile.example.org/{z}/{x}/{y}.png"\n  attribution: "© Example"\n',
+  'an uppercase scheme in the tile template': 'map:\n  tiles: "HTTPS://tile.example.org/{z}/{x}/{y}.png"\n  attribution: "© Example"\n',
+  'a multi-line attribution': 'map:\n  tiles: "https://tile.example.org/{z}/{x}/{y}.png"\n  attribution: "Line 1\\nLine 2"\n',
   'the agent output switched on': 'llms: true\n',
   'the agent output switched off': 'llms: false\n',
   'every key at once': [
@@ -206,6 +208,10 @@ const INVALID: Readonly<Record<string, string>> = {
   'a tile template carrying a query': 'map:\n  tiles: "https://tile.example.org/{z}/{x}/{y}.png?key=1"\n  attribution: "© Example"\n',
   'a tile template missing a placeholder': 'map:\n  tiles: "https://tile.example.org/{x}/{y}.png"\n  attribution: "© Example"\n',
   'a padded attribution': 'map:\n  tiles: "https://tile.example.org/{z}/{x}/{y}.png"\n  attribution: " Example"\n',
+  'a control character in the attribution': 'map:\n  tiles: "https://tile.example.org/{z}/{x}/{y}.png"\n  attribution: "a\\u0001b"\n',
+  'a C0 control character in the tile template': 'map:\n  tiles: "https://tile.example.org/{z}/{x}/{y}.png\\u0001"\n  attribution: "© Example"\n',
+  'a DEL character in the tile template': 'map:\n  tiles: "https://tile.example.org/{z}/{x}/{y}.png\\u007f"\n  attribution: "© Example"\n',
+  'a tile placeholder in the host': 'map:\n  tiles: "https://{z}.tile.example.org/{x}/{y}.png"\n  attribution: "© Example"\n',
   'an unknown map key': 'map:\n  tiles: "https://tile.example.org/{z}/{x}/{y}.png"\n  attribution: "© Example"\n  extra: value\n',
   'a string agent-output switch': 'llms: "true"\n',
   'a numeric agent-output switch': 'llms: 1\n',
@@ -324,7 +330,7 @@ test('invalid configurations are refused by the schema and the loader', () => {
  */
 test('the loader refuses the rules the schema cannot express', () => {
   const loaderOnly: Readonly<Record<string, string>> = {
-    'a path below an otherwise valid origin': 'origin: https://notes.example.org/#fragment\n',
+    'a port beyond the URL range': 'origin: https://notes.example.org:99999/\n',
     'the r2.dev development host': `${MEDIA_REQUIRED.join('\n').replace('https://r2.example.org', 'https://bucket.r2.dev')}\n`,
     'a virtual host on an IP endpoint': `${MEDIA_REQUIRED.slice(0, 1).join('\n')}\n  addressing: virtual\n${MEDIA_REQUIRED.slice(1).join('\n').replace('https://r2.example.org', 'https://192.0.2.10')}\n`,
     'one variable named as both credentials': `${MEDIA_REQUIRED.join('\n').replace('MEDIA_SECRET_ACCESS_KEY', 'MEDIA_ACCESS_KEY_ID')}\n`,

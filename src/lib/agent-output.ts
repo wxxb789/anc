@@ -11,6 +11,7 @@
  */
 
 import { markdownToMdast, type MdastNode } from 'satteri';
+import sanitizeHtml from 'sanitize-html';
 import {
   applySpanEdits,
   collectLinkNodes,
@@ -66,19 +67,47 @@ function oneLine(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
-const SCRIPT_OR_STYLE_BLOCK = /<(?:script|style)\b[^>]*>[\s\S]*?<\/(?:script|style)\s*>/gi;
+/**
+ * Elements whose bytes are never text: the HTML policy drops each one with its
+ * body (`POLICY.nonTextTags` in `markdown-sanitize.ts`), so neither projection
+ * may carry that body as prose.
+ */
+const NON_TEXT_TAGS: readonly string[] = [
+  'script', 'style', 'textarea', 'option', 'noscript', 'template',
+  'iframe', 'object', 'embed', 'form', 'svg', 'math', 'title',
+];
 
-/** Any HTML tag, with no attempt to pair it with its element. */
-const HTML_TAG = /<[^>]*>/g;
+/** Every element that drops a whole raw-HTML block, the three void document-context tags included. */
+const HTML_DOCUMENT_HOST = new RegExp(`<(?:${[...NON_TEXT_TAGS, 'link', 'meta', 'base'].join('|')})\\b`, 'i');
 
 /**
- * Published metadata as plain text. Titles, excerpts, tags, and aliases admit
- * raw HTML, and an excerpt can carry a body's `<script>` block verbatim; a
- * script or style element is dropped with its content, every other tag's bytes
- * removed.
+ * A raw HTML node that is exactly one tag, and nothing else, as the parser
+ * emits each half of an inline element; a whole block that opens and closes an
+ * element is one node and is left to `neutralizedHtml`. A `>` inside a quoted
+ * attribute value is part of the tag, so only a second `<` can end it.
  */
+const HTML_TAG_EDGE = /^<\s*(\/?)\s*([A-Za-z][A-Za-z0-9-]*)[^<]*>$/;
+
+/** What `sanitize-html` escapes in text, read back as the characters it stood for. */
+const ESCAPED_ENTITY: Readonly<Record<string, string>> = { '&amp;': '&', '&lt;': '<', '&gt;': '>' };
+
+/**
+ * The text an HTML fragment carries: every tag removed, every non-text body
+ * dropped, comments gone, and a `>` inside a quoted attribute or a bare `a < b`
+ * left as the page shows it rather than split by a tag-shaped regex.
+ */
+function htmlText(value: string): string {
+  const inert = sanitizeHtml(value, {
+    allowedTags: [],
+    allowedAttributes: {},
+    nonTextTags: [...NON_TEXT_TAGS],
+  });
+  return inert.replace(/&(?:amp|lt|gt);/g, (entity) => ESCAPED_ENTITY[entity] ?? entity);
+}
+
+/** Published metadata as plain text: tags removed, non-text elements dropped with their bodies. */
 function plainText(value: string): string {
-  return oneLine(value.replace(SCRIPT_OR_STYLE_BLOCK, ' ').replace(HTML_TAG, ' '));
+  return oneLine(htmlText(value));
 }
 
 /** A title or heading made safe as Markdown link text. */
@@ -149,12 +178,6 @@ const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 /** Single-segment root-relative href: `/<slug>/` with an optional fragment. */
 const INTERNAL_ROUTE = /^\/([^/?#\s]+)\/(#[^\s]*)?$/;
 
-/** Raw HTML elements whose content must not be carried into a Markdown file at all. */
-const HTML_DOCUMENT_HOST = /<(?:script|style|iframe|object|embed|form|link|meta|base)\b/i;
-
-/** An HTML comment, closed or running to the end of the node: its bytes are never text. */
-const HTML_COMMENT = /<!--[\s\S]*?(?:-->|$)/g;
-
 /**
  * Raw HTML reduced to inert text; a block that opens a document-context element
  * is dropped.
@@ -162,14 +185,11 @@ const HTML_COMMENT = /<!--[\s\S]*?(?:-->|$)/g;
  * The text a tag leaves behind was never Markdown-parsed on the page — an HTML
  * block's body is literal — so it is escaped here before it lands in a Markdown
  * file, where `[gone](/x/)` would otherwise become a live destination nothing
- * rewrote. A comment goes with its content, which is also what the page shows:
- * `<!-- a > b -->` leaves no `b -->` trailing in the prose.
+ * rewrote. A comment goes with its content, which is also what the page shows.
  */
 function neutralizedHtml(value: string): string {
   if (HTML_DOCUMENT_HOST.test(value)) return '';
-  return value
-    .replace(HTML_COMMENT, '')
-    .replace(HTML_TAG, '')
+  return htmlText(value)
     .replaceAll('\\', '\\\\')
     .replaceAll('[', '\\[')
     .replaceAll(']', '\\]');
@@ -200,6 +220,28 @@ function projectDestination(url: string, projection: Projection): string {
 }
 
 /**
+ * Where one of `candidates` sits in the destination slot of a link's raw
+ * source: the bytes right after `](`, past optional whitespace and an optional
+ * `<` opener. Searching forward from that delimiter, rather than for the last
+ * occurrence, keeps a label or title that repeats the URL out of the match.
+ */
+function destinationSlot(
+  raw: string,
+  delimiter: number,
+  candidates: readonly string[],
+): { at: number; written: string } | undefined {
+  let cursor = delimiter + 2;
+  while (cursor < raw.length && (raw[cursor] === ' ' || raw[cursor] === '\t' || raw[cursor] === '\n')) {
+    cursor += 1;
+  }
+  if (raw[cursor] === '<') cursor += 1;
+  for (const candidate of candidates) {
+    if (candidate !== '' && raw.startsWith(candidate, cursor)) return { at: cursor, written: candidate };
+  }
+  return undefined;
+}
+
+/**
  * Rewrite one inline link or image destination in place, found by the delimiter
  * that follows the label: `[x](/a/ "/a/")` carries it twice and only the first
  * may change. A source spelling the parser decoded differently is left alone.
@@ -209,23 +251,92 @@ function addDestinationEdit(
   url: string,
   source: string,
   projection: Projection,
+  dropped: readonly DroppedSpan[],
   edits: SpanEdit[],
 ): void {
   if (url === '') return;
   const span = spanOf(node);
   if (span === undefined) return;
   const raw = source.slice(span.start, span.end);
+  const delimiter = raw.lastIndexOf('](');
+  if (delimiter === -1) return;
   // A destination carrying a space is percent-encoded in the artifact and may
-  // arrive from the parser either way; both spellings name the same bytes, and
-  // only the one the source actually holds can be spliced.
-  const written = [url, encodeURI(url)].find((candidate) => raw.includes(candidate));
-  if (written === undefined) return;
+  // arrive from the parser either way; both spellings name the same bytes.
+  const slot = destinationSlot(raw, delimiter, [url, encodeURI(url)]);
+  if (slot === undefined) return;
+  const start = span.start + slot.at;
+  const end = start + slot.written.length;
+  if (insideSpan(dropped, start, end)) return;
   const destination = projectDestination(url, projection);
   if (destination === url) return;
-  const delimiter = raw.lastIndexOf('](');
-  const at = delimiter !== -1 && raw.startsWith(written, delimiter + 2) ? delimiter + 2 : raw.lastIndexOf(written);
-  if (at === -1) return;
-  edits.push({ start: span.start + at, end: span.start + at + written.length, text: destination });
+  edits.push({ start, end, text: destination });
+}
+
+/** One source range whose bytes are dropped whole. */
+interface DroppedSpan {
+  readonly start: number;
+  readonly end: number;
+}
+
+/** Whether `[start, end)` intersects any dropped span. */
+function insideSpan(spans: readonly DroppedSpan[], start: number, end: number): boolean {
+  return spans.some((span) => start < span.end && end > span.start);
+}
+
+/** The element one raw HTML node opens or closes, if it names one. */
+function htmlTagEdge(value: string): { name: string; closing: boolean } | undefined {
+  const match = HTML_TAG_EDGE.exec(value);
+  if (match === null) return undefined;
+  return { name: (match[2] ?? '').toLowerCase(), closing: match[1] === '/' };
+}
+
+/**
+ * The spans inline document-context elements cover. CommonMark forms a block
+ * `html` node only when such a tag starts a block, so inside a paragraph the
+ * opening tag, its literal body, and its closing tag arrive as siblings; the
+ * HTML page still drops the element whole, and so must the projection.
+ */
+function documentHostSpans(root: MdastNode): DroppedSpan[] {
+  const spans: DroppedSpan[] = [];
+  const walk = (node: MdastNode): void => {
+    const children = ('children' in node ? node.children : []) as MdastNode[];
+    const open: { name: string; start: number }[] = [];
+    for (const child of children) {
+      const edge = child.type === 'html' ? htmlTagEdge(child.value) : undefined;
+      const span = edge === undefined ? undefined : spanOf(child);
+      if (edge !== undefined && span !== undefined && NON_TEXT_TAGS.includes(edge.name)) {
+        if (!edge.closing) {
+          open.push({ name: edge.name, start: span.start });
+        } else {
+          let match = -1;
+          for (let index = open.length - 1; index >= 0; index -= 1) {
+            if (open[index]?.name === edge.name) {
+              match = index;
+              break;
+            }
+          }
+          if (match !== -1) {
+            const start = open[match]?.start ?? span.start;
+            open.length = match;
+            if (open.length === 0) spans.push({ start, end: span.end });
+          }
+        }
+      }
+      walk(child);
+    }
+    const container = spanOf(node);
+    if (open.length > 0 && container !== undefined) {
+      spans.push({ start: open[0]?.start ?? container.start, end: container.end });
+    }
+  };
+  walk(root);
+  const ordered = spans.sort((left, right) => left.start - right.start || right.end - left.end);
+  const disjoint: DroppedSpan[] = [];
+  for (const span of ordered) {
+    const previous = disjoint.at(-1);
+    if (previous === undefined || span.start >= previous.end) disjoint.push(span);
+  }
+  return disjoint;
 }
 
 /**
@@ -236,20 +347,21 @@ function addDestinationEdit(
 function projectBody(markdown: string, projection: Projection): string {
   const source = markdown.replace(/\r\n?/g, '\n');
   const tree = markdownToMdast(source, { features: { gfm: true } });
-  const { links, definitionsById, rawHtml } = collectLinkNodes(tree);
+  const { links, definitions, rawHtml } = collectLinkNodes(tree);
+  const dropped = documentHostSpans(tree);
   const edits: SpanEdit[] = [];
 
   for (const node of links) {
     if (node.type !== 'link' && node.type !== 'image') continue;
-    addDestinationEdit(node, node.url, source, projection, edits);
+    addDestinationEdit(node, node.url, source, projection, dropped, edits);
   }
 
-  for (const node of definitionsById.values()) {
+  for (const node of definitions) {
     if (node.type !== 'definition') continue;
+    const span = spanOf(node);
+    if (span === undefined || insideSpan(dropped, span.start, span.end)) continue;
     const destination = projectDestination(node.url, projection);
     if (destination === node.url) continue;
-    const span = spanOf(node);
-    if (span === undefined) continue;
     const rewritten = rewriteDefinition(source.slice(span.start, span.end), destination);
     if (rewritten !== undefined) edits.push({ start: span.start, end: span.end, text: rewritten });
   }
@@ -257,9 +369,11 @@ function projectBody(markdown: string, projection: Projection): string {
   for (const node of rawHtml) {
     if (node.type !== 'html') continue;
     const span = spanOf(node);
-    if (span === undefined) continue;
+    if (span === undefined || insideSpan(dropped, span.start, span.end)) continue;
     edits.push({ start: span.start, end: span.end, text: neutralizedHtml(node.value) });
   }
+
+  for (const span of dropped) edits.push({ start: span.start, end: span.end, text: '' });
 
   return applySpanEdits(source, edits);
 }

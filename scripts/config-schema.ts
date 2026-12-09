@@ -52,18 +52,25 @@ const ORIGIN_PATTERN = '^[Hh][Tt][Tt][Pp][Ss]?://[^\\s/?#@]+/?(?:\\??#?)?$';
 /** A bare HTTPS origin, the shape `media.endpoint` and `media.public_base_url` are normalized to. */
 const MEDIA_ORIGIN_PATTERN = '^[Hh][Tt][Tt][Pp][Ss]://[^\\s/?#@]+/?(?:\\??#?)?$';
 
-/** A title: no surrounding whitespace, and no C0 control XML cannot carry. */
-const TITLE_PATTERN = '^(?!\\s)(?![\\s\\S]*\\s$)[^\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F]+$';
+/**
+ * One text field: no surrounding whitespace, and no C0 control XML cannot
+ * carry. Titles and attributions share it because both reach rendered text.
+ */
+const TEXT_PATTERN = '^(?!\\s)(?![\\s\\S]*\\s$)[^\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F]+$';
 
 /** An exclusion pattern: no surrounding whitespace, no backslash separator. */
 const EXCLUDE_PATTERN = '^(?!\\s)(?![\\s\\S]*\\s$)[^\\\\]+$';
 
-/** An attribution: no surrounding whitespace. */
-const ATTRIBUTION_PATTERN = '^(?!\\s)(?![\\s\\S]*\\s$).+$';
-
-/** A tile template: HTTPS, no query/fragment/credentials, and all three placeholders present. */
+/**
+ * A tile template: HTTPS in any scheme case, no whitespace, control character,
+ * query, fragment, or credentials, the placeholders confined to the path, and
+ * all three present. The loader's own parse and placeholder counts stay
+ * loader-only rules.
+ */
 const TILES_PATTERN =
-  '^https://(?=[^\\s?#]*\\{z\\})(?=[^\\s?#]*\\{x\\})(?=[^\\s?#]*\\{y\\})[^\\s?#@]+$';
+  '^[Hh][Tt][Tt][Pp][Ss]://[^\\u0000-\\u0020\\u007F/?#@{}]*/' +
+  '(?=[^\\u0000-\\u0020\\u007F?#@]*\\{z\\})(?=[^\\u0000-\\u0020\\u007F?#@]*\\{x\\})(?=[^\\u0000-\\u0020\\u007F?#@]*\\{y\\})' +
+  '[^\\u0000-\\u0020\\u007F?#@]+$';
 
 type Properties = Record<string, Record<string, unknown>>;
 
@@ -126,7 +133,7 @@ function mapSchema(): Record<string, unknown> {
           }
         : {
             type: 'string',
-            pattern: ATTRIBUTION_PATTERN,
+            pattern: TEXT_PATTERN,
             maxLength: MAX_ATTRIBUTION_LENGTH,
             description: 'The tile provider’s required attribution, shown beside every map that requests tiles.',
           };
@@ -147,7 +154,7 @@ function rootProperties(): Properties {
       type: 'string',
       minLength: 1,
       maxLength: FIELD_LIMITS.strings.title,
-      pattern: TITLE_PATTERN,
+      pattern: TEXT_PATTERN,
       default: DEFAULT_TITLE,
       description: 'The site’s name, used in the browser tab, page metadata, the feed, and the agent index.',
     },

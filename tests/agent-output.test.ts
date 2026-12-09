@@ -267,6 +267,96 @@ test('raw HTML in published metadata is reduced to text in both files', () => {
   assert.ok(!copy.includes('bad()'), 'a script body survived into the note copy header');
 });
 
+test('an inline document-context element drops its body with the page', () => {
+  const markdown = [
+    'Hello <script>window.alert(1)</script> and <style>.a{display:none}</style> and <iframe src="https://evil.example">frame</iframe> world.',
+    '',
+    'Inline <svg><script>console.log(4)</script></svg> done.',
+    '',
+    'Nested <svg><svg>inner-svg</svg></svg> end.',
+    '',
+    'Unclosed <script>unclosed-body',
+    '',
+    '<textarea>not visible text</textarea>',
+    '',
+    'Quoted <iframe title="a > b">quoted-frame</iframe> end.',
+  ].join('\n');
+  const text = renderAgentNoteMarkdown(SITE, entry({ slug: 'alpha', title: 'Alpha', markdown }), new Set(['alpha']));
+
+  for (const leaked of [
+    'window.alert',
+    '.a{display',
+    'evil.example',
+    'console.log',
+    'inner-svg',
+    'unclosed-body',
+    'not visible text',
+    'quoted-frame',
+  ]) {
+    assert.ok(!text.includes(leaked), `an inline document-context body leaked: ${leaked}`);
+  }
+  for (const tag of ['<script', '<style', '<iframe', '<svg', '<textarea']) {
+    assert.ok(!text.includes(tag), `a document-context tag survived: ${tag}`);
+  }
+  assert.ok(text.includes('Hello') && text.includes('world.'), 'the prose around a dropped element was lost');
+  assert.ok(text.includes('Inline') && text.includes('done.'), 'an inline element dropped its whole paragraph');
+  assert.ok(text.includes('Nested') && text.includes('end.'), 'a nested document-context element over-ran its range');
+  assert.ok(text.includes('Quoted') && text.includes('end.'), 'a quoted `>` hid an inline element from the walk');
+});
+
+test('a destination is rewritten in its own slot, never in the label or title', () => {
+  const text = renderAgentNoteMarkdown(
+    SITE,
+    entry({
+      slug: 'alpha',
+      title: 'Alpha',
+      markdown: ['[note](</beta/> "/beta/")', '', '[tag]( /tags/foo/ "/tags/foo/")'].join('\n'),
+    }),
+    new Set(['alpha', 'beta']),
+  );
+
+  assert.ok(
+    text.includes('[note](<https://notes.example.org/notes/beta/> "/beta/")'),
+    'an angle-bracketed destination was not rewritten in place',
+  );
+  assert.ok(
+    text.includes('[tag]( https://notes.example.org/tags/foo/ "/tags/foo/")'),
+    'a space-padded destination was not rewritten in place',
+  );
+  assert.ok(!text.includes('</beta/>') && !text.includes(' /tags/foo/ '), 'a destination was left root-relative');
+  assert.ok(text.includes('"/beta/"') && text.includes('"/tags/foo/"'), 'a title that repeats the URL was mutated');
+});
+
+test('HTML comments, quoted angle brackets, and loose comparisons stay accurate text', () => {
+  const angled = entry({
+    slug: 'angle',
+    title: 'Before <!-- a > b --> after',
+    excerpt: 'Loose a < b and c > d; Tom &amp; Jerry & Co.',
+    description: '<div title="a > b">quoted</div>',
+    markdown: [
+      '<div title="a > b">body a < b and c > d &amp; Tom & Jerry</div>',
+      '',
+      'A paragraph keeps a < b and c > d as written.',
+    ].join('\n'),
+  });
+  const index = renderLlmsIndex(SITE, [angled]);
+  assert.ok(!index.includes('b -->'), 'an HTML comment left its tail in the index');
+  assert.ok(
+    index.includes('Loose a < b and c > d; Tom & Jerry & Co.'),
+    'a loose comparison or an escaped ampersand in an excerpt was misread',
+  );
+
+  const text = renderAgentNoteMarkdown(SITE, angled, new Set(['angle']));
+  assert.ok(text.startsWith('# Before after\n'), 'the comment or its tail survived in the heading');
+  assert.ok(text.includes('> quoted\n'), 'a quoted `>` mishandled the summary tag');
+  assert.ok(
+    text.includes('body a < b and c > d & Tom & Jerry'),
+    'a loose comparison or an escaped ampersand in an HTML block was misread',
+  );
+  assert.ok(text.includes('A paragraph keeps a < b and c > d as written.'), 'a paragraph comparison was rewritten');
+  assert.ok(!text.includes('b">'), 'a quoted `>` split a tag into text');
+});
+
 test('the inventory refuses a stray agent file when the build did not opt in', () => {
   const root = copyDist();
   try {

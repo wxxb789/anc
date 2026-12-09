@@ -411,3 +411,103 @@ against the same tree.
   `tests/built-output.test.ts` passed inside `pnpm run verify`.
 - `git ls-files --eol` reports `i/lf` for every text file in the committed
   snapshot (`CLAUDE.md` is the pre-existing symlink entry).
+
+## Review record (Stage 4)
+
+Stage 4 only: fixes for an independent read-only SOTA review of `32a1a10`
+(`VERDICT: REQUEST_CHANGES`; 0 P0, 0 P1, 3 P2, 3 P3), one local commit
+(`fix(0022): address SOTA review findings`) on `wxxb789/anc-0022`. No push, no
+pull request, no merge; this goal stays active outside `archive/`.
+
+1. **Inline document-context HTML leaked its body into `/notes/<slug>.md`.**
+   CommonMark forms a block `html` node only when `<script>`, `<style>`,
+   `<iframe>`, or another document-context tag starts a block; inline in a
+   paragraph, the opening tag, its literal body, and its closing tag arrive as
+   three siblings, so the projection neutralized the two tags and kept
+   `window.alert(1)`. `documentHostSpans()` now walks every container's
+   children, pairs opening and closing tags through a stack — nested identical
+   tags (`<svg><svg>…</svg></svg>`) and nested different ones
+   (`<svg><script>…</script></svg>`) close correctly, and an unclosed element
+   runs to its container's end — then emits one empty `SpanEdit` over the whole
+   element and skips every link, definition, and raw-HTML edit that intersects
+   it. `HTML_DOCUMENT_HOST` and the shared `NON_TEXT_TAGS` list now name the
+   same twelve elements the HTML policy drops (`script`, `style`, `textarea`,
+   `option`, `noscript`, `template`, `iframe`, `object`, `embed`, `form`,
+   `svg`, `math`, `title`) plus the void `link`, `meta`, and `base`.
+2. **`addDestinationEdit()` spliced the title instead of the destination.**
+   With an angle-bracketed or space-padded destination whose title repeats the
+   URL, the fallback `raw.lastIndexOf(written)` matched the title and left the
+   destination root-relative. The destination is now searched forward from the
+   `](` delimiter, past optional whitespace and an optional `<`, and only a
+   match that starts in the destination slot is spliced:
+   `[note](</beta/> "/beta/")` becomes
+   `[note](<https://notes.example.org/notes/beta/> "/beta/")` with the title
+   untouched, and `[tag]( /tags/foo/ "/tags/foo/")` likewise.
+3. **The schema and the loader disagreed on `map.tiles` and `map.attribution`.**
+   `TITLE_PATTERN` became the one `TEXT_PATTERN` shared with attribution, so a
+   multi-line attribution is accepted and XML-invalid C0 controls are refused
+   exactly as `attributionProblem()` refuses them. `TILES_PATTERN` now accepts
+   the scheme in any case, confines `{z}`/`{x}`/`{y}` to the path, and refuses
+   whitespace, C0/DEL controls, `?`, `#`, `@`, and braces in the authority,
+   matching `tileTemplateProblem()`. The schema was regenerated from the
+   generator, and six matrix entries were added: uppercase scheme and multi-line
+   attribution as valid; a control character in the attribution, U+0001 and
+   U+007F in the tile template, and a `{z}` in the host as invalid.
+4. **Tag stripping moved from regexes to `sanitize-html`.** `plainText()` and
+   `neutralizedHtml()` now parse with the same dependency and policy the HTML
+   page uses (`allowedTags: []`, the shared `nonTextTags`) and read
+   `&amp;`/`&lt;`/`&gt;` back, so an HTML comment (`<!-- a > b -->`), a quoted
+   `>` inside an attribute, and a bare `a < b and c > d` are handled as the page
+   handles them. The escaping of backslashes and brackets an HTML block leaves
+   behind is unchanged.
+5. **The `loaderOnly` origin case was mislabeled.** It passed an input already
+   refused by `ORIGIN_PATTERN`. It is now a port beyond the URL range, which the
+   pattern admits and `new URL()` refuses.
+6. **Every reference definition is rewritten.** `projectBody()` iterates
+   `definitions` rather than one node per identifier, so a duplicate dead
+   definition can no longer keep a root-relative destination.
+
+### Verification in the final tree
+
+Linux x64 (WSL Ubuntu 24.04 on ext4), Node v24.18.1, pnpm 11.18.0, Gitleaks
+8.30.1. The WSL copy is a committed snapshot so `git ls-files`-based gates run
+against the same tree.
+
+- `pnpm run check:schema`: `schema ok: schema/publish-config.schema.json`.
+- `pnpm run verify`: **115 files / 1,573 passed / 38 skipped (1,611)**, exit 0.
+  `oxlint` reported 0 warnings and 0 errors; `astro check` reported 0 errors,
+  0 warnings and 2 hints; the published build wrote `search index ok: 10 pages
+  indexed`, `output inventory ok: 60 files`, `secret scan ok: 60 files, 0
+  findings`, `residue scan ok: 40 files, 0 findings` — the same 60-file
+  inventory as the baseline, so the default build is unchanged.
+- `pnpm run build:fixture`: **115 files / 1,606 passed / 5 skipped (1,611)**,
+  exit 0. The fixture build reported `content ok: version=1 entries=32`,
+  `search index ok: 56 pages indexed`, `output inventory ok: 146 files`,
+  `secret scan ok: 146 files, 0 findings`, `fixture build ok`, then restored
+  the published build (10 pages, 60 files, residue 40 files / 0 findings).
+- `pnpm run smoke:tarball`: exit 0 — `tarball adoption smoke ok: 2 published
+  notes, 2 withheld notes, 8 images`, tarball `wxxb789-anc-0.0.5.tgz`. The
+  installed package shipped and parsed `schema/publish-config.schema.json`,
+  emitted `llms.txt` and `notes/welcome.md` for the two published notes, wrote
+  no copy for the withheld note or the excluded draft, served `/llms.txt` as
+  `text/plain` and `/notes/welcome.md` as `text/markdown` from the shipped
+  preview (`404` for `/notes/private.md`), and completed the second build in
+  the same repository with the publish set unchanged.
+- Controls: the three new `tests/agent-output.test.ts` cases fail against
+  `88ce168`'s `src/lib/agent-output.ts` — `window.alert` leaked, the
+  angle-bracketed destination was not rewritten in place, and the comment tail
+  survived — and both matrix tests in `tests/config-schema.test.ts` fail against
+  the pre-fix generator (`the schema refused a configuration this matrix calls
+  valid`; `the schema accepted an invalid configuration`). Each revert was
+  restored before the gates above ran.
+- Focused gates: `tests/config-schema.test.ts` 7 tests and
+  `tests/agent-output.test.ts` 15 tests, green.
+- Hand-written LOC: `src/lib/agent-output.ts` 421, `scripts/config-schema.ts`
+  267, and every other touched source file below 1,000 (`bin/anc.mjs` 966,
+  `scripts/scan-residue.ts` 879, `scripts/markdown-to-artifact.ts` 415,
+  `src/lib/markdown-span-edits.ts` 280, `scripts/code-regions.ts` 62,
+  `scripts/emit-agent-output.ts` 109).
+- Non-Pagefind CSS: **13,492 B gzip** across 11 built sheets, unchanged and
+  below the 40 KB budget.
+- `git ls-files --eol` reports `i/lf` for every text file in the committed
+  snapshot (`CLAUDE.md` is the pre-existing symlink entry).
