@@ -8,6 +8,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { markdownToMdast } from 'satteri';
 import { parseAssetUrl } from '../src/lib/media.ts';
 import type { MediaConfig } from './load-config.ts';
 import {
@@ -17,6 +18,7 @@ import {
   readBoundedBytes,
   type MediaPublishLimits,
 } from './media-client.ts';
+import { codeSourceRanges, insideRanges } from './markdown-span-edits.ts';
 import { BuildFailure } from './write-report.ts';
 
 export interface MediaPullOptions {
@@ -51,86 +53,57 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function codeRanges(line: string): [number, number][] {
-  const ranges: [number, number][] = [];
-  let index = 0;
-  while (index < line.length) {
-    if (line[index] !== '`') {
-      index += 1;
-      continue;
-    }
-    let close = index;
-    while (close < line.length && line[close] === '`') close += 1;
-    const run = close - index;
-    let cursor = close;
-    let found = -1;
-    while (cursor < line.length) {
-      if (line[cursor] !== '`') {
-        cursor += 1;
-        continue;
-      }
-      let end = cursor;
-      while (end < line.length && line[end] === '`') end += 1;
-      if (end - cursor === run) {
-        found = end;
-        break;
-      }
-      cursor = end;
-    }
-    if (found === -1) {
-      index = close;
-      continue;
-    }
-    ranges.push([index, found]);
-    index = found;
+/**
+ * Whether the hosted URL at `at` is a whole Markdown destination: the inline
+ * destination of a link or image, or a reference definition's destination.
+ *
+ * Both ends are anchored. Backwards the destination may only be preceded by
+ * whitespace and the `](` of a link or image (optionally after `<`) or the
+ * `]:` of a definition; forwards it must end at whitespace, `)`, `>`, or the
+ * line end. That is what keeps a third-party proxy URL which merely carries the
+ * hosted URL in its query (`…?url=https://host/_assets/…`) out of the rewrite
+ * set: the match has to begin where the destination begins. CommonMark
+ * destinations carry no line break of their own, so the check stays on one
+ * line.
+ */
+function isWholeDestination(line: string, at: number, length: number): boolean {
+  const end = at + length;
+  let cursor = at;
+  let angle = false;
+  if (line[at - 1] === '<') {
+    angle = true;
+    cursor = at - 1;
   }
-  return ranges;
-}
+  while (cursor > 0 && (line[cursor - 1] === ' ' || line[cursor - 1] === '\t')) cursor -= 1;
+  if (cursor === 0) return false;
 
-function scanLine(
-  line: string,
-  lineOffset: number,
-  pattern: RegExp,
-  into: MediaReference[],
-): void {
-  const protectedRanges = codeRanges(line);
-  let cursor = 0;
-  const scan = (from: number, to: number): void => {
-    const segment = line.slice(from, to);
-    for (const match of segment.matchAll(pattern)) {
-      const digest = match[1]!;
-      const encoded = match[2]!;
-      const assetPath = `/_assets/${digest}-${encoded}`;
-      const parsed = parseAssetUrl(assetPath);
-      if (parsed === undefined) continue;
-      into.push({
-        start: lineOffset + from + match.index!,
-        end: lineOffset + from + match.index! + match[0].length,
-        digest: parsed.digest,
-        fileName: parsed.fileName,
-        assetPath,
-      });
-    }
-  };
-  for (const [start, end] of protectedRanges) {
-    if (start > cursor) scan(cursor, start);
-    cursor = Math.max(cursor, end);
+  if (line[cursor - 1] === '(') {
+    if (cursor < 2 || line[cursor - 2] !== ']') return false;
+  } else if (line[cursor - 1] === ':') {
+    const label = line
+      .slice(0, cursor - 1)
+      .replace(/^(?: {0,3}> ?)+/, '')
+      .replace(/^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+/, '');
+    if (!/^ {0,3}\[[^\]\n]+\]$/.test(label)) return false;
+  } else {
+    return false;
   }
-  if (cursor < line.length) scan(cursor, line.length);
-}
 
-const QUOTE_PREFIX = /^(?: {0,3}> ?)+/;
-const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
-const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})\s*$/;
+  if (angle) return end < line.length && line[end] === '>';
+  if (end === line.length) return true;
+  const boundary = line[end];
+  return boundary === ')' || boundary === '>' || boundary === ' ' || boundary === '\t';
+}
 
 /**
- * Every canonical hosted asset URL in Markdown outside fenced blocks and code spans.
+ * Every canonical hosted asset URL that is a whole Markdown destination,
+ * outside code spans and code blocks.
  *
- * CommonMark §4.5: a backtick fence's info string cannot contain a backtick, so
- * a paragraph line that starts with three backticks but carries another one
- * later is inline code, not the start of a block that would hide the rest of
- * the file. CommonMark §5.1: a blockquote ending also closes any fence inside
- * it, so a fence opened under a `>` stops at the first line with fewer `>`.
+ * Code protection comes from the parser the build itself uses, so a code span
+ * that crosses a line ending (CommonMark §6.1) hides its whole body, a fenced
+ * block inside a blockquote ends with its blockquote (§5.1), a fence whose info
+ * string carries a backtick is inline code (§4.5), and an unmatched backtick
+ * never protects the next paragraph.
  */
 export function scanMediaReferences(text: string, origin: string): MediaReference[] {
   const found: MediaReference[] = [];
@@ -138,57 +111,28 @@ export function scanMediaReferences(text: string, origin: string): MediaReferenc
     `${escapeRegExp(origin)}/_assets/([0-9a-f]{64})-([A-Za-z0-9._~%-]+)`,
     'g',
   );
-  let fence:
-    | { readonly marker: string; readonly length: number; readonly quoteDepth: number }
-    | undefined;
-  let offset = 0;
-  while (offset <= text.length) {
-    const newline = text.indexOf('\n', offset);
-    const lineEnd = newline === -1 ? text.length : newline;
-    let contentEnd = lineEnd;
-    if (contentEnd > offset && text[contentEnd - 1] === '\r') contentEnd -= 1;
-    const line = text.slice(offset, contentEnd);
-
-    const prefix = QUOTE_PREFIX.exec(line)?.[0] ?? '';
-    let quoteDepth = 0;
-    for (const character of prefix) if (character === '>') quoteDepth += 1;
-    const content = line.slice(prefix.length);
-
-    let insideFence = false;
-    if (fence !== undefined) {
-      if (quoteDepth < fence.quoteDepth) {
-        fence = undefined;
-      } else {
-        insideFence = true;
-        const close = FENCE_CLOSE.exec(content)?.[1];
-        if (
-          quoteDepth === fence.quoteDepth &&
-          close !== undefined &&
-          close[0] === fence.marker &&
-          close.length >= fence.length
-        ) {
-          fence = undefined;
-        }
-      }
-    }
-    if (!insideFence) {
-      const opening = FENCE_OPEN.exec(content);
-      if (
-        opening !== null &&
-        (opening[1]![0] !== '`' || !content.slice(opening[0].length).includes('`'))
-      ) {
-        fence = {
-          marker: opening[1]![0]!,
-          length: opening[1]!.length,
-          quoteDepth,
-        };
-      } else {
-        scanLine(line, offset, pattern, found);
-      }
-    }
-
-    if (newline === -1) break;
-    offset = newline + 1;
+  const code = codeSourceRanges(
+    markdownToMdast(text, { features: { wikilinks: true, gfm: true } }),
+  );
+  for (const match of text.matchAll(pattern)) {
+    const start = match.index!;
+    if (insideRanges(code, start)) continue;
+    const lineStart = text.lastIndexOf('\n', start - 1) + 1;
+    const lineBreak = text.indexOf('\n', start);
+    let lineEnd = lineBreak === -1 ? text.length : lineBreak;
+    if (lineEnd > lineStart && text[lineEnd - 1] === '\r') lineEnd -= 1;
+    const line = text.slice(lineStart, lineEnd);
+    if (!isWholeDestination(line, start - lineStart, match[0].length)) continue;
+    const assetPath = `/_assets/${match[1]}-${match[2]}`;
+    const parsed = parseAssetUrl(assetPath);
+    if (parsed === undefined) continue;
+    found.push({
+      start,
+      end: start + match[0].length,
+      digest: parsed.digest,
+      fileName: parsed.fileName,
+      assetPath,
+    });
   }
   return found;
 }

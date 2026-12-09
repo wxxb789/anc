@@ -515,9 +515,13 @@ anc media pull --json        # filesScanned, filesRewritten, assetsPulled, asset
 ```
 
 Pull scans Markdown under visible directories only (never a dot-directory, `node_modules`, or
-`dist`) and ignores fenced code blocks and inline code spans, so examples are not corrupted; the
-fence rules follow CommonMark, so a backtick code span or a blockquote that ends does not hide
-the rest of a note. Each reference to `<public_base_url>/_assets/<sha256>-...` is downloaded
+`dist`) and ignores code spans and code blocks, so examples are not corrupted; code follows
+CommonMark through the build's own parser, so a span that crosses a line ending, a blockquote
+that ends, or an unmatched backtick never hides the rest of a note. A reference counts only
+when the hosted URL is a whole Markdown destination — an inline link or image destination, or a
+reference definition's destination — so a third-party proxy URL that merely carries it in a
+query string stays exactly as written. Each such reference to
+`<public_base_url>/_assets/<sha256>-...` is downloaded
 with bounded reads, no redirect following, and bounded retries of transient responses; its
 SHA-256 is checked against the digest in the URL, the bytes are staged in a sibling file and
 renamed to `<content>/<assets-dir>/<sha256>-<name>.<ext>` (default `_assets`), and only that

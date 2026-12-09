@@ -277,6 +277,102 @@ test('media references are rewritten outside fenced blocks, code spans, and thir
   assert.ok(rewritten.text.includes('[ref-id]: _assets/'));
 });
 
+test('anc media pull keeps a hosted URL inside a code span that crosses a line ending', async () => {
+  await scratch('media-pull-span-', async (root) => {
+    await withFake(async (fake) => {
+      const asset = hostedAsset(fake, fake.base, PNG_SCREENSHOT, 'photo.webp');
+      const unreachable = `/_assets/${'cd'.repeat(32)}-example.webp`;
+      const codeSpan = [
+        'Example `inline',
+        `![Alt](${fake.base}${unreachable})\` stays literal.`,
+      ];
+      put(
+        root,
+        'note.md',
+        [
+          '# Note',
+          '',
+          ...codeSpan,
+          '',
+          `![Photo](${asset})`,
+          '',
+          'A paragraph with one dangling ` backtick.',
+          '',
+          `![After](${asset})`,
+          '',
+        ].join('\n'),
+      );
+
+      const summary = await pullMedia(
+        { contentDirectory: root, assetsDirectory: '_assets', dryRun: false },
+        FAKE_CONFIG(fake.base),
+        FAST,
+      );
+      assert.equal(summary.assetsPulled, 1);
+      assert.equal(summary.referencesRewritten, 2);
+      assert.equal(
+        fake.requests.filter((request) => request.path.startsWith(unreachable)).length,
+        0,
+        'a URL inside a multi-line code span reached the network',
+      );
+      const rewritten = readFileSync(join(root, 'note.md'), 'utf8');
+      assert.ok(rewritten.includes(codeSpan.join('\n')), 'the multi-line code span was rewritten');
+      assert.ok(!rewritten.includes(asset), 'an image after the code span kept its hosted URL');
+    });
+  });
+});
+
+test('anc media pull rewrites a whole destination and leaves a proxied URL untouched', async () => {
+  await scratch('media-pull-proxy-', async (root) => {
+    await withFake(async (fake) => {
+      const asset = hostedAsset(fake, fake.base, PNG_SCREENSHOT, 'photo.webp');
+      const proxiedPath = `/_assets/${'cd'.repeat(32)}-proxy.webp`;
+      const proxied = `![Proxy](https://proxy.example/image?url=${fake.base}${proxiedPath})`;
+      const proxiedDefinition = `[proxy]: https://proxy.example/image?url=${fake.base}${proxiedPath}`;
+      const trailing = `[trailing]: ${asset}?download=1`;
+      const note = [
+        '# Note',
+        '',
+        proxied,
+        '',
+        proxiedDefinition,
+        '',
+        trailing,
+        '',
+        `![Real](${asset} "Caption")`,
+        '',
+        `![Angle](<${asset}>)`,
+        '',
+        `[real]: ${asset} "Caption"`,
+        '',
+      ].join('\n');
+      put(root, 'note.md', note);
+
+      assert.equal(scanMediaReferences(note, fake.base).length, 3);
+      const summary = await pullMedia(
+        { contentDirectory: root, assetsDirectory: '_assets', dryRun: false },
+        FAKE_CONFIG(fake.base),
+        FAST,
+      );
+      assert.equal(summary.assetsPulled, 1);
+      assert.equal(summary.referencesRewritten, 3);
+      assert.equal(
+        fake.requests.filter((request) => request.path.startsWith(proxiedPath)).length,
+        0,
+        'a URL nested inside a third-party proxy query reached the network',
+      );
+      const name = readdirSync(join(root, '_assets'))[0]!;
+      const rewritten = readFileSync(join(root, 'note.md'), 'utf8');
+      assert.ok(rewritten.includes(proxied), 'a proxied image URL was rewritten');
+      assert.ok(rewritten.includes(proxiedDefinition), 'a proxied reference definition was rewritten');
+      assert.ok(rewritten.includes(trailing), 'a destination with trailing query garbage was rewritten');
+      assert.ok(rewritten.includes(`![Real](_assets/${name} "Caption")`), rewritten);
+      assert.ok(rewritten.includes(`![Angle](<_assets/${name}>)`), rewritten);
+      assert.ok(rewritten.includes(`[real]: _assets/${name} "Caption"`), rewritten);
+    });
+  });
+});
+
 test('anc media upload runs the shared pipeline and emits URL, Markdown, and JSON output', async () => {
   await scratch('media-upload-', async (root) => {
     put(root, 'publish.config.yaml', CONFIG);

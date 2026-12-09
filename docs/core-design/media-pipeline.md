@@ -671,10 +671,17 @@ printed.
 
 `anc media pull` is the Markdown-longevity guarantee. It scans Markdown under
 visible directories (never a dot-directory, `node_modules`, or `dist`) outside
-fenced code blocks and inline code spans for canonical
-`<public_base_url>/_assets/<sha256>-<name>.<ext>` references. Fences follow
-CommonMark: a backtick opening whose line carries another backtick is inline
-code (§4.5), and a blockquoted fence ends with its blockquote (§5.1). Each
+code spans and code blocks for canonical
+`<public_base_url>/_assets/<sha256>-<name>.<ext>` references. Code protection
+comes from the parser the build itself uses, so a code span that crosses a line
+ending hides its whole body (§6.1), a blockquoted fence ends with its blockquote
+(§5.1), a fence whose info string carries a backtick is inline code (§4.5), and
+an unmatched backtick never protects the next paragraph. Such a URL counts only
+as a whole Markdown destination — the inline destination of a link or image, or
+a reference definition's destination, optionally `<>`-wrapped, starting right
+after `](` or `]:` and ending at whitespace, `)`, `>`, or the line end — so a
+third-party proxy URL that merely carries it in a query string stays exactly as
+written instead of being half-rewritten. Each
 unique object is downloaded with `redirect: 'manual'`, bounded reads, and
 bounded retries of transient responses; bytes whose SHA-256 is not the digest
 in the URL are refused. Every unique object is verified before any note is

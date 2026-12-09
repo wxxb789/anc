@@ -525,3 +525,56 @@ committed snapshot of the archived tree:
   `dist/`, below the 40 KB budget (this goal adds no stylesheet).
 - No host path, username, or live CI/Codex run identifier appears in this
   record; `git ls-files --eol` reports `i/lf` for the changed files.
+
+## PR review fix record (Stage 5b)
+
+Codex's review of PR #84 at `37c41f3` raised two P2 findings in `anc media
+pull`; both are fixed here without changing the CLI surface or the design's
+other guarantees.
+
+- **A code span that crosses a line ending was not protected.** `codeRanges`
+  scanned each line alone, so a CommonMark code span whose closing backtick sat
+  on the next line did not hide the hosted URL between them: pull downloaded
+  and rewrote the example, and an unreachable example URL aborted the whole
+  pull. Protected ranges now come from the same `satteri` parse the build uses
+  (`codeSourceRanges`), so a span that crosses a line ending, a blockquoted
+  fence, a fence whose info string carries a backtick, and indented code are
+  all excluded, and an unmatched backtick never reaches the next paragraph.
+- **The origin URL was matched as an unanchored substring.** A third-party
+  proxy URL such as
+  `![Proxy](https://proxy.example/image?url=https://media.example/_assets/<sha256>-pic.webp)`
+  was downloaded and half-rewritten into a broken relative path. A hosted URL
+  now counts only as a whole Markdown destination — the inline destination of a
+  link or image, or a reference definition's destination, optionally
+  `<>`-wrapped, starting right after `](` or `]:` and ending at whitespace,
+  `)`, `>`, or the line end. A proxied URL and a destination with trailing
+  query garbage stay byte-identical and are never requested.
+
+### Verification
+
+Linux x64 (WSL Ubuntu 24.04 on ext4), Node v24.18.1, pnpm 11.18.0, on a
+committed snapshot of the final tree.
+
+- `pnpm run verify`: **113 files / 1,550 passed / 38 skipped**, exit 0.
+  `oxlint` reported 0 warnings and 0 errors; `astro check` reported 0 errors,
+  0 warnings and 2 hints over 303 files; the published build wrote
+  `search index ok: 10 pages indexed`, `output inventory ok: 60 files`,
+  `secret scan ok: 60 files, 0 findings` and
+  `residue scan ok: 40 files, 0 findings`.
+- `pnpm run build:fixture`: **113 files / 1,583 passed / 5 skipped**, exit 0.
+  The fixture build wrote `search index ok: 56 pages indexed`,
+  `output inventory ok: 146 files`, `secret scan ok: 146 files, 0 findings`
+  and `fixture build ok`, then restored the published build.
+- `pnpm run smoke:tarball`: passed — `tarball adoption smoke ok: 2 published
+  notes, 2 withheld notes, 8 images`, tarball `wxxb789-anc-0.0.5.tgz`.
+- Focused gate: `tests/media-dual-model.test.ts` **22 tests** passed, up from
+  20 before this fix.
+- Negative controls: both new focused tests failed against the unmodified
+  `37c41f3` `scripts/media-pull.ts` on the same snapshot — the multi-line code
+  span aborted the pull with `media-pull-unreachable`, and the proxy note
+  produced the wrong reference count — then passed with the fix restored.
+- Hand-written LOC: `scripts/media-pull.ts` 468; every changed source file
+  stays below 1,000.
+- Non-Pagefind CSS is untouched and the 40 KB gzip gate
+  (`tests/built-output.test.ts`) passed; `git ls-files --eol` reports `i/lf`
+  and `w/lf` for the changed files.
