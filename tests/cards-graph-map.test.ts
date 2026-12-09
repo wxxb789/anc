@@ -8,8 +8,13 @@
  */
 
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'vitest';
 
+import { parseConfig } from '../scripts/load-config.ts';
+import { scanResidue } from '../scripts/scan-residue.ts';
 import type { ContentEntry } from '../src/lib/schema.ts';
 import { tagFacets } from '../src/lib/routes.ts';
 import { translate } from '../src/lib/translations.ts';
@@ -103,6 +108,31 @@ test('an unresolved card fails closed with only the authored label and /private/
   assert.doesNotMatch(html, /note-card-tags/, 'a private card claimed tags');
 });
 
+test('malformed or bracket-carrying card text fails the block instead of printing "[["', async () => {
+  for (const block of [
+    '```cards\n- [[Unclosed\n```\n',
+    '```cards\n- prefix [[note]]\n```\n',
+    '```cards\n- [[a|[[b]]]]\n```\n',
+    '```cards\n- url: https://example.org/\n  title: "About [[Wikilinks]]"\n```\n',
+    '```cards\n- note: alpha\n  label: "[[Alias]]"\n```\n',
+  ]) {
+    await assert.rejects(render(block), CardsError, `accepted:\n${block}`);
+  }
+
+  const { html } = await render(
+    '```cards\n- alpha\n- [[Hidden Note|Written Label]]\n- url: https://example.org/a\n  title: About Wikilinks\n```\n',
+  );
+  const directory = mkdtempSync(join(tmpdir(), 'anc-cards-residue-'));
+  try {
+    writeFileSync(join(directory, 'index.html'), html);
+    const { findings, scannedCount } = scanResidue(directory);
+    assert.ok(scannedCount > 0, 'the residue scan inspected nothing');
+    assert.deepEqual(findings, [], 'a rendered card carried residue');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('external cards accept http and https and refuse another scheme', async () => {
   const { html } = await render(
     '```cards\n- https://example.org/a\n- url: http://example.org/b\n  title: B\n  tag: Docs\n```\n',
@@ -150,6 +180,48 @@ test('tag and notes graphs are induced over published entries only', async () =>
   assert.match(named.html, /href="\/notes\/beta\/"/);
   assert.doesNotMatch(named.html, /withheld-note/);
   assert.doesNotMatch(named.html, /\[\[/);
+});
+
+test('a notes graph stays the curated static set with no explorer controls', async () => {
+  const named = await render('```graph\nnotes:\n  - alpha\n  - "[[Beta Note]]"\n```\n');
+  assert.match(named.html, /<figure class="inline-graph">/);
+  assert.doesNotMatch(named.html, /data-graph-controls/);
+  assert.doesNotMatch(named.html, /data-graph-activate/);
+  assert.equal([...named.html.matchAll(/<a class="graph-node/g)].length, 2);
+
+  for (const mode of ['tag: shared', 'center: alpha']) {
+    const interactive = await render(`\`\`\`graph\n${mode}\n\`\`\`\n`);
+    assert.match(interactive.html, /data-graph-controls/, `${mode} lost its explorer`);
+    assert.match(interactive.html, /data-graph-activate/);
+  }
+});
+
+test('inline graph and map tables do not claim the prose-table capability', async () => {
+  const graph = await render('```graph\ncenter: alpha\n```\n');
+  assert.equal(graph.hasInlineGraph, true);
+  assert.equal(graph.hasTable, false);
+  assert.match(
+    graph.html,
+    /<details class="graph-table"><summary>[^<]*<\/summary><div class="graph-table-scroll" tabindex="0"><table><caption class="sr-only">/,
+  );
+  assert.doesNotMatch(graph.html, /class="table-scroll"/);
+
+  const map = await render('```geojson\n{"type":"Point","coordinates":[0,0]}\n```\n');
+  assert.equal(map.hasMap, true);
+  assert.equal(map.hasTable, false);
+  assert.match(map.html, /<div class="map-table-scroll" tabindex="0"><table><caption class="sr-only">/);
+  assert.doesNotMatch(map.html, /class="table-scroll"/);
+
+  const prose = await render('| a | b |\n| - | - |\n| 1 | 2 |\n');
+  assert.equal(prose.hasTable, true);
+  assert.match(prose.html, /<div class="table-scroll"[^>]*role="region"[^>]*tabindex="0"/);
+});
+
+test('inline graph table links mark a foreign-language note', async () => {
+  const { html } = await render('```graph\ntag: shared\n```\n');
+  assert.match(html, /<th scope="row"><a href="\/notes\/beta\/" lang="zh-CN">Beta Note<\/a><\/th>/);
+  assert.match(html, /<li><a href="\/notes\/beta\/" lang="zh-CN">Beta Note<\/a><\/li>/);
+  assert.match(html, /<th scope="row"><a href="\/notes\/alpha\/">Alpha Note<\/a><\/th>/);
 });
 
 test('an unresolvable center renders the empty state and no figure', async () => {
@@ -298,6 +370,26 @@ test('tile coverage lowers the zoom level instead of multiplying requests', () =
   assert.ok(plan.level < 18, `the zoomed-out view chose level ${plan.level}`);
 });
 
+test('tile coverage reaches city and street levels for small frames', () => {
+  for (const worldSpan of [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1]) {
+    const plan = planTileCoverage(
+      { originX: 0, originY: 0, scale: 1 },
+      { x: 128, y: 128, width: worldSpan, height: worldSpan },
+    );
+    assert.ok(plan.level >= 12 && plan.level <= 18, `span ${worldSpan} chose level ${plan.level}`);
+    assert.ok(plan.count > 0 && plan.count <= MAX_TILES, `span ${worldSpan} requested ${plan.count} tiles`);
+  }
+});
+
+test('tile coverage still lowers a tall high-zoom frame below MAX_TILES', () => {
+  const plan = planTileCoverage(
+    { originX: 0, originY: 0, scale: 1 },
+    { x: 128, y: 0, width: 0.1, height: 100 },
+  );
+  assert.ok(plan.count > 0 && plan.count <= MAX_TILES, `the tall frame requested ${plan.count} tiles`);
+  assert.ok(plan.level < 18, `the tall frame did not step down from level ${plan.level}`);
+});
+
 test('tile configuration is opt-in and passed to the map only when configured', async () => {
   await assert.rejects(
     render('```map\nmarkers:\n  - name: One\n    lat: 1\n    lon: 2\ntiles: true\n```\n'),
@@ -345,10 +437,36 @@ test('a date-line crossing is projected as a narrow frame', () => {
   assert.ok(projectPosition([0, 90], false).y >= 0);
 });
 
+test('a date-line map keeps negative-longitude meridians on the left', async () => {
+  const { html } = await render(
+    [
+      '```map',
+      'title: Date line',
+      'zoom: 1',
+      'center: [0, 0]',
+      'markers:',
+      '  - name: East',
+      '    lat: 0',
+      '    lon: 5',
+      '  - name: West',
+      '    lat: 0',
+      '    lon: -179',
+      '```',
+      '',
+    ].join('\n'),
+  );
+  const graticule = /<g class="map-graticule"[^>]*>([\s\S]*?)<\/g>/.exec(html)?.[1] ?? '';
+  const meridians = [...graticule.matchAll(/<line x1="([0-9.]+)" y1="0" x2="([0-9.]+)"/g)]
+    .filter((match) => match[1] === match[2])
+    .map((match) => Number(match[1]));
+  assert.ok(meridians.length >= 3, `the graticule drew ${meridians.length} meridians: ${meridians.join(', ')}`);
+  assert.ok(meridians.some((x) => x < 1), `no meridian west of 0° longitude: ${meridians.join(', ')}`);
+  assert.ok(meridians.some((x) => x > 999), `no meridian at the eastern frame edge: ${meridians.join(', ')}`);
+});
+
 // --- Configuration ----------------------------------------------------------
 
 test('map.tiles accepts only an HTTPS template with placeholders and an attribution', async () => {
-  const { parseConfig } = await import('../scripts/load-config.ts');
   const { MAP_TILES_VARIABLE, MAP_ATTRIBUTION_VARIABLE } = await import('../src/lib/map-tiles.ts');
   assert.equal(MAP_TILES_VARIABLE, 'PUBLISH_MAP_TILES');
   assert.equal(MAP_ATTRIBUTION_VARIABLE, 'PUBLISH_MAP_ATTRIBUTION');
@@ -366,6 +484,9 @@ test('map.tiles accepts only an HTTPS template with placeholders and an attribut
     'map:\n  tiles: "https://tile.example.test/{z}/{x}.png"\n  attribution: "©"\n',
     'map:\n  tiles: "https://tile.example.test/{z}/{x}/{y}.png?key=secret"\n  attribution: "©"\n',
     'map:\n  tiles: "https://user:pass@tile.example.test/{z}/{x}/{y}.png"\n  attribution: "©"\n',
+    'map:\n  tiles: "https://{x}.0.0.1/{z}/{y}.png"\n  attribution: "©"\n',
+    'map:\n  tiles: "https://{z}.{x}.{y}.example.test/t.png"\n  attribution: "©"\n',
+    'map:\n  tiles: "https://tile.example.test:{z}00/{x}/{y}.png"\n  attribution: "©"\n',
     'map:\n  tiles: "https://localhost/{z}/{x}/{y}.png"\n  attribution: "©"\n',
     'map:\n  tiles: "https://localhost./{z}/{x}/{y}.png"\n  attribution: "©"\n',
     'map:\n  tiles: "https://tiles.localhost./{z}/{x}/{y}.png"\n  attribution: "©"\n',
@@ -377,4 +498,22 @@ test('map.tiles accepts only an HTTPS template with placeholders and an attribut
   ]) {
     assert.throws(() => parseConfig(text), /config-invalid|map/, `accepted:\n${text}`);
   }
+});
+
+test('map config reports member lines and refuses an eaten "!" tag', async () => {
+  assert.throws(
+    () =>
+      parseConfig(
+        'title: T\nmap:\n  tiles: "https://tile.example.test/{z}/{x}/{y}.png"\n  attribution: ! ©\n',
+      ),
+    /map \(line 4\): the value carries a "!" tag/,
+  );
+  assert.throws(
+    () =>
+      parseConfig(
+        'title: T\nmap:\n  tiles: "https://tile.example.test/{z}/{x}/{y}.png"\n' +
+          '  attribution: "©"\n  bogus: 1\n',
+      ),
+    /map \(line 5\): unknown key is not allowed/,
+  );
 });

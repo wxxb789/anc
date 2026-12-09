@@ -160,7 +160,11 @@ optional `label:`/`title:` and `description:`, or `url:` with optional `title:`,
 `description:` and `tag:`/`tags:`/`badge:`. A bare `[[Note]]` is what an author
 types and YAML reads as a flow sequence; the parser restores the single-string
 wikilink, so both spellings are the same reference. Any other scheme, unknown
-field, or malformed shape fails the build and names the item.
+field, or malformed shape fails the build and names the item. A reference that
+is neither one bare token nor one complete `[[target]]`/`[[target|label]]`
+fails the build, and `label:`/`title:`, `description:`, and badge text refuse a
+literal `[[`, so a malformed block cannot print brackets that would fail the
+residue scan only at the end of the build.
 
 A published reference is projected from the finalized artifact and the
 snapshot-hydrated entry: title (or the authored label), excerpt (or the authored
@@ -191,10 +195,17 @@ selection, so it never enters `nodes`, `edges`, the SVG, or the table. A center
 that does not resolve renders only the translated empty state. The static
 figure is inline SVG with real anchors and the same solid/dashed/double-headed
 direction shapes as the note graph, followed by a native `<details>` containing
-the equivalent note, relationship, drawn-degree, and linked-to table. Graph
-references are not prose links and record no `edges` row; the table and figure
-are a projection, exactly like the static neighbour figure outside the article.
-An empty block remains code; malformed YAML fails the build.
+the equivalent note, relationship, drawn-degree, and linked-to table, inside
+its own `graph-table-scroll` region rather than a prose `table-scroll` (the
+table never claims the prose-table capability or its enhancer). A `center:` or
+`tag:` graph adds the explorer controls over the shared Worker;
+`localGraph(slug)` and `globalGraph(tagKey)` are the only operations that
+protocol names. A `notes:` graph renders exactly the curated induced subgraph
+and its table with no controls, because the protocol has no arbitrary
+slug-list query and a local re-center would silently replace the authored
+set. Graph references are not prose links and record no `edges` row; the table
+and figure are a projection, exactly like the static neighbour figure outside
+the article. An empty block remains code; malformed YAML fails the build.
 
 ### Maps
 
@@ -223,20 +234,21 @@ Both syntaxes project through Web Mercator (EPSG:3857, clamped to
 ±85.05112878°) at build time. The SVG carries a background and graticule,
 polygons with hole rings via `fill-rule="evenodd"`, lines, markers, labels, and
 focusable feature groups; a native `<details>` holds the feature table (name,
-geometry, coordinates, description). The map is complete with scripting
-disabled and carries no `style` attribute. `src/scripts/map-viewer.ts` only
-changes `viewBox` and SVG geometry attributes for local pan/zoom/reset and
-feature inspection.
+geometry, coordinates, description) inside its own `map-table-scroll` region.
+The map is complete with scripting disabled and carries no `style` attribute.
+`src/scripts/map-viewer.ts` only changes `viewBox` and SVG geometry attributes
+for local pan/zoom/reset and feature inspection.
 
 `map.tiles` in `publish.config.yaml` is the only way a map emits an external
 tile URL. Its HTTPS template must contain exactly one each of `{z}`, `{x}`, and
-`{y}`, with no query, fragment, credentials, whitespace, or loopback host, and
-it requires a non-empty attribution. With no `map:` table, no map carries a
-tile attribute and no tile request is possible. With one, a `map` block still
-opts in through `tiles: true` (and `tiles: true` without the site table fails
-the build), while a `geojson` block uses the configured source; the attribution
-is rendered visibly beside the map. Tiles paint beneath the graticule and
-features, and a failed tile leaves the vector map readable.
+`{y}`, all three confined to the URL path so a placeholder cannot rewrite the
+host the loopback check reads; no query, fragment, credentials, whitespace, or
+loopback host; and it requires a non-empty attribution. With no `map:` table,
+no map carries a tile attribute and no tile request is possible. With one, a
+`map` block still opts in through `tiles: true` (and `tiles: true` without the
+site table fails the build), while a `geojson` block uses the configured
+source; the attribution is rendered visibly beside the map. Tiles paint beneath
+the graticule and features, and a failed tile leaves the vector map readable.
 
 ## Notes, routes, and identity
 

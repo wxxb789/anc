@@ -39,6 +39,7 @@ import {
   escapeXml,
   noteLanguage,
   publishedEntry,
+  referenceProblem,
   resolveFacet,
   resolveNote,
   text,
@@ -87,6 +88,12 @@ function scalar(value: unknown, key: string): string | undefined {
   return text === '' ? undefined : text;
 }
 
+function checkedReference(value: string, key: string): string {
+  const problem = referenceProblem(value);
+  if (problem !== undefined) throw new InlineGraphError(`"${key}" ${problem}`);
+  return value;
+}
+
 /** Parse one `graph` fence; an empty block stays an ordinary code block. */
 export function parseGraphSpec(source: string): GraphSpec | undefined {
   if (source.length > MAX_GRAPH_FENCE_CHARS) throw new InlineGraphError('the block is too large');
@@ -107,6 +114,9 @@ export function parseGraphSpec(source: string): GraphSpec | undefined {
   const center = wikilinkScalar(table['center']) ?? scalar(table['center'], 'center');
   const note = wikilinkScalar(table['note']) ?? scalar(table['note'], 'note');
   const tag = scalar(table['tag'], 'tag');
+  if (center !== undefined) checkedReference(center, 'center');
+  if (note !== undefined) checkedReference(note, 'note');
+  if (tag !== undefined) checkedReference(tag, 'tag');
   if (center !== undefined && note !== undefined) {
     throw new InlineGraphError('uses both "center" and "note"; keep one');
   }
@@ -118,9 +128,11 @@ export function parseGraphSpec(source: string): GraphSpec | undefined {
     if (!Array.isArray(table['notes'])) throw new InlineGraphError('"notes" must be a sequence');
     if (table['notes'].length > MAX_NAMED_NOTES) throw new InlineGraphError('"notes" names too many notes');
     notes = table['notes'].map((item, index) => {
-      if (typeof item === 'string' && item.trim() !== '') return item.trim();
+      if (typeof item === 'string' && item.trim() !== '') {
+        return checkedReference(item.trim(), `notes item ${index + 1}`);
+      }
       const link = wikilinkScalar(item);
-      if (link !== undefined) return link;
+      if (link !== undefined) return checkedReference(link, `notes item ${index + 1}`);
       throw new InlineGraphError(`"notes" item ${index + 1} must be a non-empty string`);
     });
   }
@@ -136,6 +148,9 @@ export function parseGraphSpec(source: string): GraphSpec | undefined {
     limit = raw;
   }
   const caption = scalar(table['caption'] ?? table['title'], 'caption');
+  if (caption !== undefined && caption.includes('[[')) {
+    throw new InlineGraphError('"caption" must not carry a literal "[["');
+  }
   const centerReference = center ?? note;
   return {
     ...(centerReference === undefined ? {} : { center: centerReference }),
@@ -162,6 +177,7 @@ interface Selection {
   readonly scope: 'local' | 'global';
   readonly center: string;
   readonly tag: string;
+  readonly interactive: boolean;
 }
 
 function select(context: EmbedContext, spec: GraphSpec): Selection {
@@ -175,24 +191,43 @@ function select(context: EmbedContext, spec: GraphSpec): Selection {
       seen.add(entry.slug);
       chosen.push(entry);
     }
-    if (chosen.length === 0) return { graph: undefined, scope: 'global', center: '', tag: '' };
+    if (chosen.length === 0) {
+      return { graph: undefined, scope: 'global', center: '', tag: '', interactive: false };
+    }
     const selection = selectGlobal(chosen, edgesAmong(chosen), spec.limit ?? GLOBAL_NODE_LIMIT);
-    return { graph: layoutGlobal(selection), scope: 'local', center: chosen[0]!.slug, tag: '' };
+    return {
+      graph: layoutGlobal(selection),
+      scope: 'local',
+      center: chosen[0]!.slug,
+      tag: '',
+      interactive: false,
+    };
   }
   if (spec.tag !== undefined) {
     const facet = resolveFacet(context, spec.tag);
-    if (facet === undefined) return { graph: undefined, scope: 'global', center: '', tag: '' };
+    if (facet === undefined) {
+      return { graph: undefined, scope: 'global', center: '', tag: '', interactive: false };
+    }
     const selection = selectGlobal(facet.entries, edgesAmong(facet.entries), spec.limit ?? GLOBAL_NODE_LIMIT);
-    return { graph: layoutGlobal(selection), scope: 'global', center: '', tag: facet.key };
+    return {
+      graph: layoutGlobal(selection),
+      scope: 'global',
+      center: '',
+      tag: facet.key,
+      interactive: true,
+    };
   }
   const reference = spec.center ?? context.current.slug;
   const center = resolveNote(context, reference) ?? (reference === context.current.slug ? context.current : undefined);
-  if (center === undefined) return { graph: undefined, scope: 'local', center: '', tag: '' };
+  if (center === undefined) {
+    return { graph: undefined, scope: 'local', center: '', tag: '', interactive: false };
+  }
   return {
     graph: localGraph(center, lookup, spec.limit ?? LOCAL_NODE_LIMIT),
     scope: 'local',
     center: center.slug,
     tag: '',
+    interactive: true,
   };
 }
 
@@ -274,11 +309,16 @@ function joinedCell(
       element(
         'ul',
         { className: ['graph-joined'] },
-        [...neighbours.values()].map((other) =>
-          element('li', {}, [
-            element('a', { href: noteRoute(other.slug) }, [text(other.title)]),
-          ]),
-        ),
+        [...neighbours.values()].map((other) => {
+          const language = noteLanguage(other, context.lang);
+          return element('li', {}, [
+            element(
+              'a',
+              { href: noteRoute(other.slug), ...(language === undefined ? {} : { lang: language }) },
+              [text(other.title)],
+            ),
+          ]);
+        }),
       ),
     ],
   );
@@ -347,40 +387,48 @@ export function inlineGraphPlugin(
         const caption = spec.caption ?? context.t.graphInlineDerivation;
         const svgToken = `${INLINE_GRAPH_TOKEN_PREFIX}${blocks}svgEnd`;
         const controlsToken = `${INLINE_GRAPH_TOKEN_PREFIX}${blocks}controlsEnd`;
-        extras.push(
-          { token: svgToken, markup: renderInlineGraphSvg(graph, context, region) },
-          { token: controlsToken, markup: controlsMarkup(selection, context) },
-        );
+        extras.push({ token: svgToken, markup: renderInlineGraphSvg(graph, context, region) });
+        if (selection.interactive) {
+          extras.push({ token: controlsToken, markup: controlsMarkup(selection, context) });
+        }
         collected.hasInlineGraph = true;
 
-        const rows = graph.nodes.map((node) =>
-          element('tr', {}, [
+        const rows = graph.nodes.map((node) => {
+          const language = noteLanguage(node.entry, context.lang);
+          return element('tr', {}, [
             element('th', { scope: 'row' }, [
-              element('a', { href: noteRoute(node.entry.slug) }, [text(node.entry.title)]),
+              element(
+                'a',
+                { href: noteRoute(node.entry.slug), ...(language === undefined ? {} : { lang: language }) },
+                [text(node.entry.title)],
+              ),
             ]),
             element('td', {}, [text(relationWord(context, relationKey(node)))]),
             element('td', {}, [text(String(node.degree))]),
             joinedCell(graph, node, context),
-          ]),
-        );
+          ]);
+        });
         return element('figure', { className: ['inline-graph'] }, [
           element('figcaption', {}, [text(caption)]),
           element('div', { className: ['graph-canvas'], tabindex: '0' }, [text(svgToken)]),
           element('details', { className: ['graph-table'] }, [
             element('summary', {}, [text(context.t.graphTableCaption)]),
-            element('table', {}, [
-              element('thead', {}, [
-                element('tr', {}, [
-                  element('th', { scope: 'col' }, [text(context.t.graphColumnNote)]),
-                  element('th', { scope: 'col' }, [text(context.t.graphColumnRelation)]),
-                  element('th', { scope: 'col' }, [text(context.t.graphColumnLinks)]),
-                  element('th', { scope: 'col' }, [text(context.t.graphColumnLinkedTo)]),
+            element('div', { className: ['graph-table-scroll'], tabindex: '0' }, [
+              element('table', {}, [
+                element('caption', { className: ['sr-only'] }, [text(context.t.graphTableCaption)]),
+                element('thead', {}, [
+                  element('tr', {}, [
+                    element('th', { scope: 'col' }, [text(context.t.graphColumnNote)]),
+                    element('th', { scope: 'col' }, [text(context.t.graphColumnRelation)]),
+                    element('th', { scope: 'col' }, [text(context.t.graphColumnLinks)]),
+                    element('th', { scope: 'col' }, [text(context.t.graphColumnLinkedTo)]),
+                  ]),
                 ]),
+                element('tbody', {}, rows),
               ]),
-              element('tbody', {}, rows),
             ]),
           ]),
-          text(controlsToken),
+          ...(selection.interactive ? [text(controlsToken)] : []),
         ]);
       },
     },

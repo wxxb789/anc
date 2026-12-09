@@ -135,14 +135,15 @@ function nodeItems(node: unknown): unknown[] | undefined {
   return Array.isArray(items) ? items : undefined;
 }
 
-/** Inspect nested `media:` YAML nodes for per-member 1-indexed lines and eaten `!` tags. */
-function inspectMediaNodes(
+/** Inspect a nested config table's YAML nodes for per-member lines and eaten `!` tags. */
+function inspectTableNodes(
   document: YamlDocLike,
+  key: string,
   lineCounter: LineCounter,
 ): { lines: ReadonlyMap<string, number>; eatenTags: ReadonlySet<string> } {
   const lines = new Map<string, number>();
   const eatenTags = new Set<string>();
-  const items = nodeItems(document.get('media', true));
+  const items = nodeItems(document.get(key, true));
   if (items === undefined) return { lines, eatenTags };
   for (const item of items) {
     if (item === null || typeof item !== 'object' || !('key' in item)) continue;
@@ -281,7 +282,7 @@ export function parseConfig(text: string): LoadedConfig {
   if ('language' in table) checkLanguage(table['language'], lines.get('language'), issues, details);
   if ('theme' in table) checkTheme(table['theme'], lines.get('theme'), issues, details);
   if ('media' in table) {
-    const mediaMeta = inspectMediaNodes(document, lineCounter);
+    const mediaMeta = inspectTableNodes(document, 'media', lineCounter);
     media = checkMedia(
       table['media'],
       lines.get('media'),
@@ -292,7 +293,8 @@ export function parseConfig(text: string): LoadedConfig {
     );
   }
   if ('map' in table) {
-    map = checkMap(table['map'], lines.get('map'), issues, details);
+    const mapMeta = inspectTableNodes(document, 'map', lineCounter);
+    map = checkMap(table['map'], lines.get('map'), mapMeta.lines, mapMeta.eatenTags, issues, details);
   }
   if ('exclude' in table) {
     const excludeMeta = inspectExcludeNodes(document, lineCounter);

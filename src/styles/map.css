@@ -45,8 +45,8 @@
 }
 
 .map-polygon {
-  fill: var(--color-accent-soft, var(--color-line));
-  fill-opacity: 0.35;
+  fill: var(--color-accent);
+  fill-opacity: 0.22;
   stroke: var(--color-link);
   stroke-width: 1.2;
 }
@@ -132,6 +132,10 @@
 
 .map-features {
   margin-block-start: var(--space-3);
+}
+
+.map-table-scroll {
+  overflow-x: auto;
 }
 
 @media print {

@@ -395,6 +395,8 @@ export function checkMedia(
 export function checkMap(
   value: unknown,
   line: number | undefined,
+  memberLines: ReadonlyMap<string, number>,
+  tagged: ReadonlySet<string>,
   issues: string[],
   details: string[],
 ): MapTilesConfig | undefined {
@@ -405,29 +407,44 @@ export function checkMap(
     return undefined;
   }
   const before = issues.length;
+  const where = (key: string): string => {
+    const memberLine = memberLines.get(key);
+    return memberLine === undefined ? `map.${key}` : `map.${key} (line ${memberLine})`;
+  };
+
+  for (const key of tagged) {
+    const memberLine = memberLines.get(key);
+    issues.push(
+      `${memberLine === undefined ? 'map' : `map (line ${memberLine})`}: the value carries a ` +
+        '"!" tag, which YAML discards — remove it, or quote the value if the "!" is part of it',
+    );
+    details.push(`map.${key} carried an eaten "!" tag`);
+  }
+
   for (const key of Object.keys(value)) {
     if ((MAP_KEYS as readonly string[]).includes(key)) continue;
+    const memberLine = memberLines.get(key);
     const suggestion = suggestionFor(key, MAP_KEYS);
     issues.push(
-      `${at}: unknown key is not allowed` +
+      `${memberLine === undefined ? 'map' : `map (line ${memberLine})`}: unknown key is not allowed` +
         (suggestion === undefined
           ? `. The keys are ${MAP_KEYS.join(', ')}`
           : `. Did you mean "${suggestion}"?`),
     );
     details.push(`unknown map key ${JSON.stringify(key)}`);
   }
-  if (!('tiles' in value)) issues.push(`${at}.tiles: is required — a map table without it opts into nothing`);
+  if (!('tiles' in value)) issues.push(`${where('tiles')}: is required — a map table without it opts into nothing`);
   if (!('attribution' in value)) {
-    issues.push(`${at}.attribution: is required when tiles are configured`);
+    issues.push(`${where('attribution')}: is required when tiles are configured`);
   }
   const tilesProblem = 'tiles' in value ? tileTemplateProblem(value['tiles']) : undefined;
   if (tilesProblem !== undefined) {
-    issues.push(`${at}.tiles: ${tilesProblem}`);
+    issues.push(`${where('tiles')}: ${tilesProblem}`);
     details.push('map.tiles was refused');
   }
   const attributionIssue = 'attribution' in value ? attributionProblem(value['attribution']) : undefined;
   if (attributionIssue !== undefined) {
-    issues.push(`${at}.attribution: ${attributionIssue}`);
+    issues.push(`${where('attribution')}: ${attributionIssue}`);
     details.push('map.attribution was refused');
   }
   if (issues.length !== before) return undefined;

@@ -68,6 +68,11 @@ export function tileTemplateProblem(value: unknown): string | undefined {
     return 'must not carry a query or fragment — a key there would be published on every map page';
   }
   if (value.includes('@')) return 'must not carry credentials';
+  const authorityEnd = value.indexOf('/', 'https://'.length);
+  const authority = value.slice('https://'.length, authorityEnd === -1 ? value.length : authorityEnd);
+  if (authority.includes('{') || authority.includes('}')) {
+    return 'must keep the {z}, {x} and {y} placeholders in the path, not the host or port';
+  }
   for (const name of ['z', 'x', 'y'] as const) {
     const count = countPlaceholder(value, name);
     if (count !== 1) return `must contain the {${name}} placeholder exactly once`;

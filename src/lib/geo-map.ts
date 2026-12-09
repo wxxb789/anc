@@ -570,7 +570,9 @@ export function renderMapSvg(model: MapModel, label: string): RenderedMap {
   const scale = 1000 / Math.max(frame.width, frame.height);
   const width = frame.width * scale;
   const height = frame.height * scale;
-  const projectX = (lon: number): number => (projectPosition([lon, 0], shift).x - frame.x) * scale;
+  // `westLon`/`eastLon` come from the frame, which is already unwrapped, so a
+  // meridian must not be shifted a second time across the date line.
+  const projectX = (lon: number): number => (projectPosition([lon, 0], false).x - frame.x) * scale;
   const projectY = (lat: number): number => (projectPosition([0, lat], false).y - frame.y) * scale;
 
   const westLon = (frame.x / WORLD_SIZE) * 360 - 180;
@@ -708,16 +710,19 @@ export function geoMapPlugin(
           element('div', { className: ['map-canvas'], tabindex: '0' }, [text(svgToken)]),
           element('details', { className: ['map-features'] }, [
             element('summary', {}, [text(context.t.mapTableCaption)]),
-            element('table', {}, [
-              element('thead', {}, [
-                element('tr', {}, [
-                  element('th', { scope: 'col' }, [text(context.t.mapColumnName)]),
-                  element('th', { scope: 'col' }, [text(context.t.mapColumnGeometry)]),
-                  element('th', { scope: 'col' }, [text(context.t.mapColumnCoordinates)]),
-                  element('th', { scope: 'col' }, [text(context.t.mapColumnDescription)]),
+            element('div', { className: ['map-table-scroll'], tabindex: '0' }, [
+              element('table', {}, [
+                element('caption', { className: ['sr-only'] }, [text(context.t.mapTableCaption)]),
+                element('thead', {}, [
+                  element('tr', {}, [
+                    element('th', { scope: 'col' }, [text(context.t.mapColumnName)]),
+                    element('th', { scope: 'col' }, [text(context.t.mapColumnGeometry)]),
+                    element('th', { scope: 'col' }, [text(context.t.mapColumnCoordinates)]),
+                    element('th', { scope: 'col' }, [text(context.t.mapColumnDescription)]),
+                  ]),
                 ]),
+                element('tbody', {}, rows),
               ]),
-              element('tbody', {}, rows),
             ]),
           ]),
           text(controlsToken),

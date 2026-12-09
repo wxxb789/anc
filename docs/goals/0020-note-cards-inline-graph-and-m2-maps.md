@@ -70,9 +70,11 @@ green, and one fresh build of a corpus containing every construct:
 2. A `graph` block with `center`, `tag`, or `notes` renders a static SVG and an
    equivalent native disclosure table over published notes only. A withheld or
    missing reference is absent from the figure and table. No literal `[[`
-   reaches output. A page carrying an inline graph requests zero SQLite,
-   Worker, WASM, and DB bytes until "Explore interactively" is activated; that
-   activation starts one Worker shared with the page's own graph.
+   reaches output. A `center:` or `tag:` graph requests zero SQLite, Worker,
+   WASM, and DB bytes until "Explore interactively" is activated, and that
+   activation starts one Worker shared with the page's own graph; a `notes:`
+   graph renders exactly its curated static figure and table with no explorer,
+   because the Worker protocol has no arbitrary slug-list operation.
 3. A `geojson` block with Points, LineStrings, and a Polygon with a hole renders
    inline SVG paths, markers and a feature table without scripting; a `map`
    block reads concise `[lat, lon]` coordinates and closes an open ring. Invalid
@@ -103,8 +105,10 @@ is `tests/cards-graph-map.test.ts`; the browser gate is
   backlink count, then asserts the private card contains the written label and
   no withheld title, tag, backlink word, or literal `[[`.
 - The graph control asserts the drawn node and table row sets, withholds a named
-  note, and compares the Worker request count before and after the inline and
-  page graphs are activated.
+  note, compares the Worker request count before and after the inline and page
+  graphs are activated, clicks a `tag:` inline graph's activation and re-center
+  and reset controls, and requires a `notes:` graph to keep its exact curated
+  set with no activation button.
 - The map control reads `viewBox` before and after zoom, keyboard pan and reset,
   asserts the reset is byte-equal, and counts every non-origin request on the
   unconfigured map page.
@@ -129,14 +133,19 @@ is `tests/cards-graph-map.test.ts`; the browser gate is
 ## Evidence plan
 
 1. `tests/cards-graph-map.test.ts` over authored fixtures: cards projection and
-   fail-closed references, external scheme refusal, graph selection and
-   withheld omission, GeoJSON geometry validation and bounds, concise map
-   parsing, tile opt-in, and the projection's date-line behavior.
+   fail-closed references, malformed-bracket refusal and a residue scan over
+   rendered cards, external scheme refusal, graph selection and withheld
+   omission, curated `notes:` selection without controls, capability gating of
+   the disclosure tables, GeoJSON geometry validation and bounds, concise map
+   parsing, date-line meridians, tile zoom levels and opt-in, and `map:` config
+   member-line/eaten-tag parity.
 2. `tests/cards-graph-map-browser.test.ts` over two generated sites: CSP
    violations, JS-disabled reading, card metadata, shared Worker and zero SQLite
-   bytes before intent, map interactions, zero external requests when
-   unconfigured, configured tile layer beneath vectors with attribution, failed
-   tile fallback, capability gating, and the gzip CSS budget.
+   bytes before intent, tag-graph activation/re-center/reset beside a curated
+   `notes:` graph, no table sheet or enhancer on either embed page, map
+   interactions, zero external requests when unconfigured, configured tile
+   layer beneath vectors with attribution, failed tile fallback, capability
+   gating, and the gzip CSS budget.
 3. Repository gates: `pnpm run verify`, `pnpm run build:fixture`,
    `pnpm run smoke:tarball`.
 4. Record the exact counts, CSS bytes, and any skipped test in this file.
@@ -208,23 +217,25 @@ implements and verifies, and does not push, open a PR, merge, or archive.
 
 Linux x64 (WSL Ubuntu 24.04 on ext4), Node v24.18.1, pnpm 11.18.0.
 
-- `pnpm run verify`: **112 files / 1,512 passed / 38 skipped**, exit 0.
+- `pnpm run verify`: **112 files / 1,522 passed / 38 skipped**, exit 0.
   `oxlint` reported 0 warnings and 0 errors over 297 files; `astro check`
   reported 0 errors, 0 warnings and 2 hints over 298 files; the published build
   wrote `search index ok: 10 pages indexed`, `output inventory ok: 60 files`,
   `secret scan ok: 60 files, 0 findings` and `residue scan ok: 40 files, 0
   findings`.
-- `pnpm run build:fixture`: **112 files / 1,545 passed / 5 skipped**, exit 0.
+- `pnpm run build:fixture`: **112 files / 1,555 passed / 5 skipped**, exit 0.
   The fixture build reported `search index ok: 56 pages indexed`, `output
   inventory ok: 146 files`, `secret scan ok: 146 files, 0 findings` and
   `fixture build ok`; the published build was then restored (10 pages, 60
   files, residue 40 files / 0 findings).
 - `pnpm run smoke:tarball`: passed — `tarball adoption smoke ok: 2 published
   notes, 2 withheld notes, 8 images`, `wxxb789-anc-0.0.5.tgz`.
-- `tests/cards-graph-map.test.ts`: 19 tests; `tests/cards-graph-map-browser.test.ts`:
-  11 tests, including the JS-disabled path, zero SQLite bytes before intent,
-  one shared Worker across two graphs, zero external requests when unconfigured,
-  configured tiles beneath the vectors, and failed-tile fallback.
+- `tests/cards-graph-map.test.ts`: 27 tests; `tests/cards-graph-map-browser.test.ts`:
+  13 tests, including the JS-disabled path, zero SQLite bytes before intent,
+  one shared Worker across two graphs, tag-graph activation/re-center/reset
+  beside a curated `notes:` graph, no table sheet on an embed page, zero
+  external requests when unconfigured, configured tiles beneath the vectors,
+  and failed-tile fallback.
 
 ### CSS budget
 
@@ -243,10 +254,10 @@ stylesheets are outside the non-Pagefind budget.
 | `timeline.*.css` | 398 |
 | `formula.*.css` | 398 |
 | `cards.*.css` | 544 |
-| `map.*.css` | 688 |
-| **Total** | **13,485** |
+| `map.*.css` | 695 |
+| **Total** | **13,492** |
 
-The two new sheets add 1,232 B gzip and are linked only where their construct
+The two new sheets add 1,239 B gzip and are linked only where their construct
 exists. The total is 33% of the 40 KB budget.
 
 ### Stage 2 simplification (`ce-simplify-code`)
@@ -317,6 +328,48 @@ exercised by the type, lint and browser gates.
 Gates after the fixes: `pnpm run verify` — 112 files / 1,512 passed / 38
 skipped, exit 0; `pnpm run build:fixture` — 112 files / 1,545 passed / 5
 skipped, exit 0; `pnpm run smoke:tarball` — passed.
+
+### Stage 4 independent SOTA review (`REQUEST_CHANGES` on `f7d7a81`)
+
+An independent adversarial review reported 0 P0, 4 P1, 3 P2, and 3 P3 findings.
+Every finding is addressed in the same patch:
+
+- Inline `graph` and `map` disclosure tables now sit in their own
+  `graph-table-scroll`/`map-table-scroll` regions with a `<caption
+  class="sr-only">`, and `tablePlugin` skips a table whose parent carries
+  either class. Neither embed sets `hasTable`, links `table.*.css`, loads
+  `table-enhance.ts`, or lets the enhancer's build-time row snapshot replace a
+  live graph table. The 320 px overflow is handled by the wrappers' own
+  horizontal scroll.
+- Tile zoom no longer clamps to level 8: the level floor is the level-18 tile
+  size, so city/street frames (world span 0.001–0.1) request levels 12–18 while
+  the `MAX_TILES` step-down still lowers tall frames.
+- Cards refuse malformed wikilinks and a literal `[[` in labels, titles,
+  descriptions, badges, and URLs. The shared `referenceProblem` also gates
+  `center:`/`note:`/`tag:`/`notes:` references and graph captions, and a
+  residue scan over rendered card HTML reports zero findings.
+- A `notes:` inline graph renders its exact curated induced subgraph and table
+  with no explorer controls, because the Worker protocol exposes only
+  `localGraph(slug)` and `globalGraph(tagKey)`; a local re-center would silently
+  replace the authored set. `center:`/`tag:` graphs keep the explorer. The
+  browser gate activates a `tag:` graph, re-centers it, resets it, and requires
+  the `notes:` figure to stay static.
+- A tile template whose authority carries `{` or `}` is refused, so `{z}`,
+  `{x}`, and `{y}` must live in the pathname and the loopback check reads the
+  real host.
+- Meridians project in the frame's already-unwrapped space, so a
+  date-line-shifted map keeps its negative-longitude lines on the left.
+- `checkMap` consumes the same per-member line and eaten-`!`-tag inspection as
+  `checkMedia` through a shared `inspectTableNodes`, and `.map-polygon` uses the
+  defined `--color-accent` token at `fill-opacity: 0.22`.
+- `map-viewer.ts` lost its dead button list; inline-graph table links carry
+  `lang`, and the sanitizer admits `lang` on `<a>` only after `isLanguageTag`
+  validation.
+
+Gates after Stage 4: `pnpm run verify` — 112 files / 1,522 passed / 38 skipped,
+exit 0; `pnpm run build:fixture` — 112 files / 1,555 passed / 5 skipped, exit 0;
+`pnpm run smoke:tarball` — passed. `tests/cards-graph-map.test.ts` has 27 tests
+and `tests/cards-graph-map-browser.test.ts` has 13.
 
 ### Limitations
 

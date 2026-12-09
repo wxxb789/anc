@@ -14,6 +14,7 @@ import sanitizeHtml from 'sanitize-html';
 import { slugFromSegment } from './route-path.ts';
 import { classifyImageSource, type ImageDimensions } from './media.ts';
 import { deliveredMediaUrl, mediaDeliveryOrigin } from './media-delivery.ts';
+import { isLanguageTag } from './schema.ts';
 
 const TASK_LABEL_LIMIT = 120;
 
@@ -53,7 +54,7 @@ const POLICY: sanitizeHtml.IOptions = {
   ],
   allowedAttributes: {
     a: [
-      'href', 'title', 'class', 'rel', 'aria-label', 'aria-describedby',
+      'href', 'title', 'class', 'rel', 'lang', 'aria-label', 'aria-describedby',
       'data-footnote-ref', 'data-footnote-backref', 'id',
     ],
     img: ['src', 'alt', 'title', 'width', 'height', 'loading', 'decoding'],
@@ -76,6 +77,7 @@ const POLICY: sanitizeHtml.IOptions = {
     figure: ['class', 'data-code-language', 'data-diagram', 'data-formula-kind', 'data-formula-tex'],
     figcaption: ['class'],
     div: ['class', 'tabindex', 'role', 'aria-label'],
+    caption: ['class'],
     details: ['class', 'open', 'data-callout'],
     summary: ['class'],
     input: ['type', 'checked', 'disabled', 'aria-label'],
@@ -100,7 +102,11 @@ const POLICY: sanitizeHtml.IOptions = {
     summary: ['callout-title'],
     figure: ['code-block', 'diagram', 'image-figure', 'formula-card', 'inline-graph', 'geo-map'],
     figcaption: ['formula-card-header'],
-    div: ['diagram-canvas', 'table-scroll', 'formula-card-body', 'graph-canvas', 'map-canvas'],
+    div: [
+      'diagram-canvas', 'table-scroll', 'formula-card-body', 'graph-canvas', 'map-canvas',
+      'graph-table-scroll', 'map-table-scroll',
+    ],
+    caption: ['sr-only'],
     pre: [],
     strong: ['callout-title', 'vertical-timeline-title'],
     ol: ['vertical-timeline'],
@@ -207,21 +213,24 @@ export function sanitizeRenderedHtml(
     },
     transformTags: {
       '*': (tagName, attribs) => {
-        const id = attribs['id'];
+        const { lang, ...rest } = attribs;
+        const language: sanitizeHtml.Attributes =
+          lang !== undefined && isLanguageTag(lang) ? { lang } : {};
+        const id = rest['id'];
         if (id !== undefined && ID_BEARING_TAGS.has(tagName)) {
           const owed = denials.get(id) ?? 0;
           if (owed > 0) denials.set(id, owed - 1);
           else {
-            if (unusedIds.delete(id)) return { tagName, attribs };
+            if (unusedIds.delete(id)) return { tagName, attribs: { ...rest, ...language } };
             if (FOOTNOTE_ID.test(id) && !usedFootnoteIds.has(id)) {
               usedFootnoteIds.add(id);
-              return { tagName, attribs };
+              return { tagName, attribs: { ...rest, ...language } };
             }
           }
-          const { id: _dropped, ...rest } = attribs;
-          return { tagName, attribs: rest };
+          const { id: _dropped, ...withoutId } = rest;
+          return { tagName, attribs: { ...withoutId, ...language } };
         }
-        return { tagName, attribs };
+        return { tagName, attribs: { ...rest, ...language } };
       },
       a: (tagName, attribs) => {
         const match = INTERNAL_HREF.exec(attribs['href'] ?? '');
@@ -349,7 +358,9 @@ export function sanitizeRenderedHtml(
           classes.includes('diagram-canvas') ||
           classes.includes('formula-card-body') ||
           classes.includes('graph-canvas') ||
-          classes.includes('map-canvas');
+          classes.includes('map-canvas') ||
+          classes.includes('graph-table-scroll') ||
+          classes.includes('map-table-scroll');
         const name = typeof label === 'string' ? boundLabel(label) : '';
         return {
           tagName,

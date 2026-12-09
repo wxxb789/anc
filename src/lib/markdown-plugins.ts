@@ -820,6 +820,16 @@ export function tablePlugin(
       visit(node, ctx) {
         if (node.tagName === 'table') {
           if (wrapped.has(node)) return;
+          // An inline graph or map's equivalent table already has its own
+          // scroll region: wrapping it again would claim the prose-table
+          // capability and hand its live rows to `table-enhance.ts`.
+          const parent = ctx.parent(node);
+          if (parent?.type === 'element') {
+            const parentClass = asClassList(parent.properties?.['className']);
+            if (parentClass.includes('graph-table-scroll') || parentClass.includes('map-table-scroll')) {
+              return;
+            }
+          }
           wrapped.add(node);
           collected.hasTable = true;
           index += 1;

@@ -40,7 +40,9 @@ export interface TilePlan {
 
 function levelFor(viewport: TileViewport, frame: TileFrame): number {
   const worldSpan = frame.width / viewport.scale;
-  const wanted = Math.round(Math.log2(WORLD_SIZE / Math.max(1, worldSpan / 3)));
+  if (!Number.isFinite(worldSpan) || worldSpan <= 0) return MAX_TILE_ZOOM;
+  const tileSpan = Math.max(WORLD_SIZE / 2 ** (MAX_TILE_ZOOM + 2), worldSpan / 3);
+  const wanted = Math.round(Math.log2(WORLD_SIZE / tileSpan));
   return Math.max(0, Math.min(MAX_TILE_ZOOM, wanted));
 }
 

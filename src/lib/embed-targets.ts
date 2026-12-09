@@ -91,6 +91,23 @@ export function noteReference(raw: string): NoteReference {
 }
 
 /**
+ * Why a reference cannot be read, or `undefined` when it is one bare token or
+ * one complete `[[target]]` / `[[target|label]]`.
+ *
+ * Bracket characters are accepted only in that one shape: an unmatched or
+ * nested bracket would become part of the target text, and an unresolved embed
+ * would print it — literal `[[` outside a code span is residue the build scan
+ * refuses. Embed parsers call this before resolving so the author gets a named
+ * failure at the block instead of a residue finding at the end of the build.
+ */
+export function referenceProblem(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (trimmed === '') return 'is empty';
+  if (!trimmed.includes('[') && !trimmed.includes(']')) return undefined;
+  return /^\[\[[^[\]]+\]\]$/.test(trimmed) ? undefined : 'is a malformed wikilink';
+}
+
+/**
  * A bare `[[Note]]` in YAML is a flow sequence, not a string.
  *
  * `- [[Some Note]]` is exactly what an Obsidian author types, and YAML reads

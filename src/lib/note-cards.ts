@@ -24,6 +24,7 @@ import {
   element,
   noteLanguage,
   noteReference,
+  referenceProblem,
   resolveNote,
   tagRouteForLabel,
   text,
@@ -71,6 +72,15 @@ function scalar(value: unknown, key: string, index: number): string | undefined 
   return text === '' ? undefined : text;
 }
 
+/** Reject a literal `[[` in authored prose: only `note:`/`slug:` may hold one. */
+function proseScalar(value: unknown, key: string, index: number): string | undefined {
+  const text = scalar(value, key, index);
+  if (text !== undefined && text.includes('[[')) {
+    throw new CardsError(`carries a literal "[[" in "${key}"`, index);
+  }
+  return text;
+}
+
 function badgesOf(item: Record<string, unknown>, index: number): string[] {
   const used = ['tag', 'tags', 'badge'].filter((key) => item[key] !== undefined);
   if (used.length > 1) throw new CardsError('uses more than one of "tag", "tags", and "badge"', index);
@@ -82,6 +92,7 @@ function badgesOf(item: Record<string, unknown>, index: number): string[] {
     if (typeof value !== 'string' || value.trim() === '') {
       throw new CardsError('carries a non-string or empty badge', index);
     }
+    if (value.includes('[[')) throw new CardsError('carries a literal "[[" in a badge', index);
     return boundText(value, 80);
   });
 }
@@ -90,6 +101,7 @@ function externalUrl(value: unknown, index: number): string {
   if (typeof value !== 'string') throw new CardsError('"url" must be a string', index);
   const url = value.trim();
   if (url === '' || /\s/.test(url)) throw new CardsError('"url" must be a single absolute URL', index);
+  if (url.includes('[[')) throw new CardsError('"url" must not carry a literal "[["', index);
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -116,6 +128,9 @@ function stringItem(raw: string, index: number): CardItem {
     }
     throw new CardsError('names a URL scheme other than http or https', index);
   }
+  if (referenceProblem(value) !== undefined) {
+    throw new CardsError('is a malformed wikilink', index);
+  }
   return { kind: 'note', reference: value };
 }
 
@@ -132,8 +147,8 @@ function objectItem(raw: Record<string, unknown>, index: number): CardItem {
     for (const key of Object.keys(raw)) {
       if (!LINK_KEYS.has(key)) throw new CardsError(`carries unknown field "${key}"`, index);
     }
-    const description = scalar(raw['description'], 'description', index);
-    const title = scalar(raw['title'], 'title', index);
+    const description = proseScalar(raw['description'], 'description', index);
+    const title = proseScalar(raw['title'], 'title', index);
     return {
       kind: 'link',
       url: externalUrl(raw['url'], index),
@@ -154,8 +169,11 @@ function objectItem(raw: Record<string, unknown>, index: number): CardItem {
   const reference =
     wikilinkScalar(rawReference) ?? scalar(rawReference, hasNote ? 'note' : 'slug', index);
   if (reference === undefined) throw new CardsError('has an empty note reference', index);
-  const label = scalar(raw['label'] ?? raw['title'], 'label', index);
-  const description = scalar(raw['description'], 'description', index);
+  if (referenceProblem(reference) !== undefined) {
+    throw new CardsError('has a malformed wikilink reference', index);
+  }
+  const label = proseScalar(raw['label'] ?? raw['title'], 'label', index);
+  const description = proseScalar(raw['description'], 'description', index);
   return {
     kind: 'note',
     reference,
@@ -181,7 +199,10 @@ export function parseCards(source: string): CardItem[] | undefined {
     if (typeof raw === 'string') return stringItem(raw, index);
     if (Array.isArray(raw)) {
       const link = wikilinkScalar(raw);
-      if (link !== undefined) return { kind: 'note', reference: link };
+      if (link !== undefined) {
+        if (referenceProblem(link) !== undefined) throw new CardsError('is a malformed wikilink', index);
+        return { kind: 'note', reference: link };
+      }
     }
     if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
       return objectItem(raw as Record<string, unknown>, index);

@@ -251,6 +251,73 @@ test('tag and notes graphs draw only published notes and never a literal wikilin
   await page.close();
 });
 
+test('a tag inline graph explores live, re-centers, and resets while notes stays curated', async () => {
+  const page = await context.newPage();
+  await prepare(page, plainServer.origin, '/notes/links/');
+  const figures = page.locator('figure.inline-graph');
+  const tagFigure = figures.nth(0);
+  const notesFigure = figures.nth(1);
+
+  assert.equal(await notesFigure.locator('[data-graph-controls]').count(), 0, 'a notes graph grew a control');
+  assert.equal(await notesFigure.locator('[data-graph-activate]').count(), 0);
+  assert.equal(await notesFigure.locator('.graph-table tbody tr').count(), 2);
+  const curated = (await notesFigure.textContent()) ?? '';
+  assert.match(curated, /Alpha Note/);
+  assert.match(curated, /Beta Note/);
+  assert.doesNotMatch(curated, /withheld-note/);
+
+  const controls = tagFigure.locator('[data-graph-controls]');
+  const loading = (await controls.getAttribute('data-graph-loading')) ?? '';
+  const status = tagFigure.locator('.graph-status');
+  await tagFigure.locator('[data-graph-activate]').click();
+  await page.waitForFunction((loadingText) => {
+    const element = document.querySelector('figure.inline-graph .graph-status');
+    const text = element instanceof HTMLElement ? (element.textContent ?? '').trim() : '';
+    return text !== '' && text !== loadingText;
+  }, loading);
+  const filtered = ((await status.textContent()) ?? '').trim();
+  assert.ok(filtered !== '', 'activation announced nothing');
+  assert.equal(await tagFigure.locator('.graph-table tbody [data-graph-recenter]').count(), 2);
+
+  await tagFigure.locator('details.graph-table > summary').click();
+  await tagFigure.locator('.graph-table tbody [data-graph-recenter]').first().click();
+  await page.waitForFunction(
+    ({ loadingText, previous }) => {
+      const element = document.querySelector('figure.inline-graph .graph-status');
+      const text = element instanceof HTMLElement ? (element.textContent ?? '').trim() : '';
+      return text !== '' && text !== loadingText && text !== previous;
+    },
+    { loadingText: loading, previous: filtered },
+  );
+  const recentered = ((await status.textContent()) ?? '').trim();
+  assert.notEqual(recentered, filtered, 'a re-center did not redraw the graph');
+
+  await tagFigure.locator('[data-graph-reset-control]').click();
+  await page.waitForFunction((previous) => {
+    const element = document.querySelector('figure.inline-graph .graph-status');
+    const text = element instanceof HTMLElement ? (element.textContent ?? '').trim() : '';
+    return text === previous;
+  }, filtered);
+  assert.deepEqual(await violations(page), []);
+  await page.close();
+});
+
+test('an inline graph or map page requests no table stylesheet or enhancer', async () => {
+  for (const path of ['/notes/links/', '/notes/maps/']) {
+    const page = await context.newPage();
+    const requested: string[] = [];
+    page.on('request', (request) => requested.push(new URL(request.url()).pathname));
+    await prepare(page, plainServer.origin, path);
+    assert.ok(requested.length > 0, `${path} logged no request`);
+    for (const asset of requested) {
+      assert.doesNotMatch(asset, /\/table[.-]/, `${path} requested ${asset}`);
+    }
+    assert.equal(await page.locator('[data-table-enhance]').count(), 0, `${path} claimed the table capability`);
+    assert.equal(await page.locator('div.table-scroll').count(), 0, `${path} wrapped a disclosure table`);
+    await page.close();
+  }
+});
+
 test('maps are static vector SVG with an equivalent table and no external request', async () => {
   const page = await context.newPage();
   const external: string[] = [];

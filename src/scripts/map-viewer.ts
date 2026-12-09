@@ -83,14 +83,12 @@ function install(controls: HTMLElement): void {
   status.setAttribute('aria-live', 'polite');
   canvas.after(status);
 
-  const buttons: HTMLButtonElement[] = [];
   const button = (label: string, action: () => void): HTMLButtonElement => {
     const control = document.createElement('button');
     control.type = 'button';
     control.className = 'map-control';
     control.textContent = label;
     control.addEventListener('click', action);
-    buttons.push(control);
     return control;
   };
 
