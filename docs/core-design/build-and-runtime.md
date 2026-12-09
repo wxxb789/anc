@@ -72,6 +72,12 @@ distinct credential variables, duplicate patterns, exactly one tile
 placeholder — stay in the loader, and the parity gate drives both over one matrix
 so neither can drift quietly.
 
+An origin pattern therefore admits the spellings `new URL()` normalizes rather
+than a canonical spelling only: an uppercase scheme, and an empty query or
+fragment tail after the authority, both of which the loader accepts. Every
+spelling whose *path* normalizes (`.`, `..`) stays a loader-only case, because a
+regular expression cannot follow it.
+
 ## Why there is no manifest
 
 | Information | Owner |

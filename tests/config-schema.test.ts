@@ -128,11 +128,14 @@ const MEDIA_REQUIRED = [
 const VALID: Readonly<Record<string, string>> = {
   'a title': 'title: Notes\n',
   'a site origin': 'origin: https://notes.example.org/\n',
+  'an uppercase scheme in the origin': 'origin: HTTPS://notes.example.org/\n',
+  'an origin with an empty fragment tail': 'origin: https://notes.example.org/#\n',
   'a port-bearing loopback origin': 'origin: http://localhost:4321/\n',
   'quoted exclusion globs': 'exclude:\n  - "drafts/**"\n  - "!drafts/keep.md"\n',
   'a language tag': 'language: zh-CN\n',
   'a theme preset': 'theme: interchange\n',
   'a minimal r2 media table': `${MEDIA_REQUIRED.join('\n')}\n`,
+  'a media endpoint with an uppercase scheme': `${MEDIA_REQUIRED.join('\n').replace('endpoint: https://', 'endpoint: HTTPS://')}\n`,
   'an s3 media table with a region': [
     ...MEDIA_REQUIRED.slice(0, 1),
     '  provider: s3',
@@ -177,6 +180,8 @@ const INVALID: Readonly<Record<string, string>> = {
   'a schemeless origin': 'origin: notes.example.org\n',
   'an origin carrying a path': 'origin: https://notes.example.org/path/\n',
   'an origin carrying credentials': 'origin: https://user:secret@notes.example.org/\n',
+  'an origin whose fragment carries text': 'origin: https://notes.example.org/#frag\n',
+  'an origin whose query carries text': 'origin: https://notes.example.org/?q=1\n',
   'a scalar exclusion': 'exclude: drafts/**\n',
   'an empty exclusion': 'exclude:\n  - ""\n',
   'a padded exclusion': 'exclude:\n  - " drafts/**"\n',

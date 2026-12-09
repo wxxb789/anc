@@ -369,7 +369,10 @@ The body is rewritten for a reader with no site around it:
 - Raw HTML is reduced to its text, and a block opening a document-context element
   (`script`, `style`, `iframe`, `object`, `embed`, `form`, `link`, `meta`,
   `base`) is dropped whole — there is no sanitizer later in a `.md` reader's
-  pipeline.
+  pipeline. A comment goes with its content, and the text a tag leaves behind is
+  escaped: an HTML block's body is literal on the page, so `[gone](/x/)` written
+  inside one must stay literal here rather than become a destination nothing
+  rewrote.
 
 Ordering is deterministic: collection sections follow the route model's own
 collection keys, members are sorted by title then slug, and the files end with

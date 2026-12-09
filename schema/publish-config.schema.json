@@ -16,7 +16,7 @@
     "origin": {
       "type": "string",
       "format": "uri",
-      "pattern": "^https?://[^\\s/?#@]+/?$",
+      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^\\s/?#@]+/?(?:\\??#?)?$",
       "description": "The public address the site is served from: a bare http(s) origin with no path. Without it every canonical URL points at a loopback preview origin."
     },
     "exclude": {
@@ -91,13 +91,13 @@
         "endpoint": {
           "type": "string",
           "format": "uri",
-          "pattern": "^https://[^\\s/?#@]+/?$",
+          "pattern": "^[Hh][Tt][Tt][Pp][Ss]://[^\\s/?#@]+/?(?:\\??#?)?$",
           "description": "Bare HTTPS origin of the S3-compatible API, with no path, query, or credentials."
         },
         "public_base_url": {
           "type": "string",
           "format": "uri",
-          "pattern": "^https://[^\\s/?#@]+/?$",
+          "pattern": "^[Hh][Tt][Tt][Pp][Ss]://[^\\s/?#@]+/?(?:\\??#?)?$",
           "description": "Bare HTTPS origin readers fetch objects from; `r2.dev` is refused."
         },
         "access_key_id_env": {

@@ -42,11 +42,15 @@ const SCHEMA_FILE = fileURLToPath(new URL(`../${CONFIG_SCHEMA_PATH}`, import.met
 
 const DRAFT = 'https://json-schema.org/draft/2020-12/schema';
 
-/** A bare http(s) origin: a scheme, a host, one optional trailing slash, nothing else. */
-const ORIGIN_PATTERN = '^https?://[^\\s/?#@]+/?$';
+/**
+ * A bare http(s) origin: a host, one optional trailing slash, and nothing else
+ * beyond the empty query and fragment tails `new URL()` discards. The scheme is
+ * spelled case-insensitively because the loader parses it with `new URL()`.
+ */
+const ORIGIN_PATTERN = '^[Hh][Tt][Tt][Pp][Ss]?://[^\\s/?#@]+/?(?:\\??#?)?$';
 
 /** A bare HTTPS origin, the shape `media.endpoint` and `media.public_base_url` are normalized to. */
-const MEDIA_ORIGIN_PATTERN = '^https://[^\\s/?#@]+/?$';
+const MEDIA_ORIGIN_PATTERN = '^[Hh][Tt][Tt][Pp][Ss]://[^\\s/?#@]+/?(?:\\??#?)?$';
 
 /** A title: no surrounding whitespace, and no C0 control XML cannot carry. */
 const TITLE_PATTERN = '^(?!\\s)(?![\\s\\S]*\\s$)[^\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F]+$';

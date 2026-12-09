@@ -222,6 +222,34 @@ test('an image served from a configured media origin uses that origin', () => {
   );
 });
 
+test('an HTML block leaves inert text, and a comment leaves nothing', () => {
+  const text = renderAgentNoteMarkdown(
+    SITE,
+    entry({
+      slug: 'alpha',
+      title: 'Alpha',
+      markdown: [
+        '<div class="frame">',
+        '[gone](/beta/) and ![chart](/_assets/abc-chart.png)',
+        '</div>',
+        '',
+        '<!-- a > b [c](/beta/) -->',
+        '',
+        'after <b>bold</b> text',
+      ].join('\n'),
+    }),
+    new Set(['alpha', 'beta']),
+  );
+  // An HTML block's body is literal on the page, so no stripped tag may leave a
+  // destination that reads as a link nothing rewrote.
+  assert.ok(!text.includes('[gone]('), 'a stripped tag left a live link behind');
+  assert.ok(!text.includes('![chart]('), 'a stripped tag left a live image behind');
+  assert.ok(text.includes('\\[gone\\](/beta/)'), 'the block text was not reduced to inert text');
+  assert.ok(!text.includes('<!--') && !text.includes('-->'), 'an HTML comment survived, wholly or in part');
+  assert.ok(!text.includes('c]('), 'a comment body was carried into the prose');
+  assert.ok(text.includes('after bold text'), 'an inline tag was not reduced to its text');
+});
+
 test('raw HTML in published metadata is reduced to text in both files', () => {
   const raw = entry({
     slug: 'raw',

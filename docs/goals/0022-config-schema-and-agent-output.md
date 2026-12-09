@@ -325,3 +325,89 @@ against the same tree.
   below the 40 KB budget (the goal adds no stylesheet).
 - `git ls-files --eol` reports `i/lf` for every text file in the committed
   snapshot (`CLAUDE.md` is the pre-existing symlink entry).
+
+## Review record (Stage 3)
+
+Stage 3 only: adversarial review of `origin/main..20dc65f`, the fixes it found,
+and one local commit (`fix(0022): address code review findings`) on
+`wxxb789/anc-0022`. No push, no pull request, no merge; this goal stays active
+outside `archive/`.
+
+Two defects were reproduced with a failing control before the fix, and each
+carries a focused regression test that fails against the pre-fix bytes.
+
+1. **A stripped HTML tag left live Markdown behind.** `neutralizedHtml()` in
+   `src/lib/agent-output.ts` deleted tags from a raw HTML node and kept the
+   text, but an HTML block's body is literal on the page: a `<div>` wrapping
+   `[gone](/beta/)` was emitted as a live root-relative destination the
+   projection never rewrote — against this document's "every other
+   root-relative or relative destination becomes an absolute URL", and against
+   the existing `!text.includes('](/')` invariant. The same node also carried a
+   comment's tail when the comment contained `>`: `<!-- a > b -->` emitted
+   ` b -->`, which the page never shows. Fixed by removing a comment whole
+   (`<!--…-->`, or to the end of the node when unclosed) and escaping
+   backslashes and square brackets in the text a tag leaves behind, so a block
+   stays as literal in the `.md` copy as it is on the page.
+   Control: `tests/agent-output.test.ts`, "an HTML block leaves inert text, and
+   a comment leaves nothing" — it fails on `[gone](` and on `-->` before the fix.
+2. **The schema refused origin spellings the loader accepts.**
+   `origin: HTTPS://notes.example.org/`, `origin: https://notes.example.org/#`,
+   and `origin: https://notes.example.org/?` were refused by the published
+   pattern while `checkOrigin` accepted them — `new URL()` reads the scheme
+   case-insensitively and discards an empty query or fragment tail, so an editor
+   reading the schema reported a valid configuration as invalid. Fixed by
+   spelling the scheme case-insensitively in `ORIGIN_PATTERN` and
+   `MEDIA_ORIGIN_PATTERN` and admitting the empty `?`/`#` tail; a tail carrying
+   text is still refused by both sides, and every path-normalizing spelling
+   (`.`, `..`) stays a loader-only case no pattern can follow.
+   Control: the shared matrix in `tests/config-schema.test.ts` — the
+   uppercase-scheme and empty-tail entries fail against the pre-fix pattern, and
+   two text-carrying tails were added as the negative control for the loosening.
+
+Checked and found sound, so unchanged: schema parity for every key, enum,
+pattern, bound, `additionalProperties`, `required`, and both conditionals
+(`media.provider: s3` needs `region`; `map` needs both members); the privacy
+boundary, where `artifact.entries` is the only input, so a withheld note, a
+draft title, a private frontmatter key, and a withheld slug cannot reach either
+file; `javascript:`, `vbscript:`, `file://`, and non-image `data:` destinations,
+which the artifact privacy gate refuses before the projection runs (asserted
+against `validateArtifact`, not assumed); a CJK slug on disk, percent-encoded in
+`llms.txt`, and served by `anc preview` as `text/markdown` with `404` for a copy
+that was never published; a second build over the first build's output; the
+output inventory in both switch states; and the one-byte drift gate.
+
+### Verification in the final tree
+
+Linux x64 (WSL Ubuntu 24.04 on ext4), Node v24.18.1, pnpm 11.18.0, Gitleaks
+8.30.1. The WSL copy is a committed snapshot so `git ls-files`-based gates run
+against the same tree.
+
+- `pnpm run verify`: **115 files / 1,570 passed / 38 skipped (1,608)**, exit 0.
+  `oxlint` reported 0 warnings and 0 errors over 308 files; `astro check`
+  reported 0 errors, 0 warnings and 2 hints over 309 files; the published build
+  wrote `search index ok: 10 pages indexed`, `output inventory ok: 60 files`,
+  `secret scan ok: 60 files, 0 findings`, `residue scan ok: 40 files, 0
+  findings` — the same 60-file inventory as the baseline, so the default build
+  is unchanged.
+- `pnpm run build:fixture`: **115 files / 1,603 passed / 5 skipped (1,608)**,
+  exit 0. The fixture build reported `content ok: version=1 entries=32`,
+  `search index ok: 56 pages indexed`, `output inventory ok: 146 files`,
+  `secret scan ok: 146 files, 0 findings`, and `fixture build ok`, then restored
+  the published build (10 pages, 60 files, residue 40 files / 0 findings).
+- `pnpm run smoke:tarball`: exit 0 — `tarball adoption smoke ok: 2 published
+  notes, 2 withheld notes, 8 images`, tarball `wxxb789-anc-0.0.5.tgz`. The
+  installed package's preview served `/llms.txt` as `text/plain` and
+  `/notes/welcome.md` as `text/markdown`, and `404`ed `/notes/private.md`; those
+  assertions run inside `checkShippedPreview`, which this pass executed.
+- Focused gates: `tests/config-schema.test.ts` 7 tests and
+  `tests/agent-output.test.ts` 12 tests, green; the added test and the two added
+  matrix entries fail against the pre-fix files, which was run and watched.
+- Hand-written LOC: `bin/anc.mjs` 966, `scripts/scan-residue.ts` 879,
+  `scripts/markdown-to-artifact.ts` 415, `src/lib/agent-output.ts` 307,
+  `src/lib/markdown-span-edits.ts` 280, `scripts/config-schema.ts` 260,
+  `scripts/code-regions.ts` 62, `scripts/emit-agent-output.ts` 109; every
+  changed source file stays below 1,000.
+- Non-Pagefind CSS: no stylesheet changed, and the built-CSS budget assertion in
+  `tests/built-output.test.ts` passed inside `pnpm run verify`.
+- `git ls-files --eol` reports `i/lf` for every text file in the committed
+  snapshot (`CLAUDE.md` is the pre-existing symlink entry).

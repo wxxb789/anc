@@ -152,10 +152,27 @@ const INTERNAL_ROUTE = /^\/([^/?#\s]+)\/(#[^\s]*)?$/;
 /** Raw HTML elements whose content must not be carried into a Markdown file at all. */
 const HTML_DOCUMENT_HOST = /<(?:script|style|iframe|object|embed|form|link|meta|base)\b/i;
 
-/** Raw HTML reduced to its text; a block that opens a document-context element is dropped. */
+/** An HTML comment, closed or running to the end of the node: its bytes are never text. */
+const HTML_COMMENT = /<!--[\s\S]*?(?:-->|$)/g;
+
+/**
+ * Raw HTML reduced to inert text; a block that opens a document-context element
+ * is dropped.
+ *
+ * The text a tag leaves behind was never Markdown-parsed on the page — an HTML
+ * block's body is literal — so it is escaped here before it lands in a Markdown
+ * file, where `[gone](/x/)` would otherwise become a live destination nothing
+ * rewrote. A comment goes with its content, which is also what the page shows:
+ * `<!-- a > b -->` leaves no `b -->` trailing in the prose.
+ */
 function neutralizedHtml(value: string): string {
   if (HTML_DOCUMENT_HOST.test(value)) return '';
-  return value.replace(HTML_TAG, '');
+  return value
+    .replace(HTML_COMMENT, '')
+    .replace(HTML_TAG, '')
+    .replaceAll('\\', '\\\\')
+    .replaceAll('[', '\\[')
+    .replaceAll(']', '\\]');
 }
 
 /**
