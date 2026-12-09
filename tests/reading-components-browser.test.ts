@@ -32,7 +32,7 @@ const COMPONENTS = [
   '',
   '![A local diagram](assets/diagram.png "Diagram caption")',
   '',
-  '![External chart](https://example.test/external.png)',
+  '![Hosted image](https://cdn.example.test/_assets/cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd-pic.webp "Hosted caption")',
   '',
   'Inline ![inline](assets/diagram.png) image.',
   '',
@@ -115,7 +115,7 @@ async function componentPage(): Promise<Page> {
       state.__violations.push(`${event.effectiveDirective} ${event.blockedURI}`);
     });
   });
-  await page.route('https://example.test/**', (route) => route.abort());
+  await page.route('https://cdn.example.test/**', (route) => route.abort());
   await page.goto(`${server.origin}/notes/components/`, { waitUntil: 'load' });
   return page;
 }
@@ -232,7 +232,7 @@ test('only standalone described images zoom, in a native dialog, with keyboard a
   const external = marked.nth(1);
   await external.click();
   assert.equal(await dialog.evaluate((node) => (node as HTMLDialogElement).open), true);
-  assert.equal(await dialog.locator('.image-zoom-caption').textContent(), 'External chart');
+  assert.equal(await dialog.locator('.image-zoom-caption').textContent(), 'Hosted caption');
 
   // The dialog's own padding is not the backdrop: a click there must leave the
   // viewer open, and only a point outside its box dismisses it.
@@ -244,6 +244,39 @@ test('only standalone described images zoom, in a native dialog, with keyboard a
   );
   await page.mouse.click(2, 2);
   assert.equal(await dialog.evaluate((node) => (node as HTMLDialogElement).open), false, 'a backdrop click left the viewer open');
+  assert.deepEqual(await violations(page), []);
+  await page.close();
+});
+
+test('a note mixes a local Model B image and a hosted Model A image as zoomable figures', async () => {
+  const page = await componentPage();
+  await page.waitForSelector('img[data-zoomable]');
+  const captions = await page.locator('figure.image-figure figcaption').allTextContents();
+  assert.ok(captions.includes('Diagram caption'), captions.join(' | '));
+  assert.ok(captions.includes('Hosted caption'), captions.join(' | '));
+
+  const local = page.locator('figure.image-figure img[alt="A local diagram"]');
+  const remote = page.locator('figure.image-figure img[alt="Hosted image"]');
+  assert.equal(await local.count(), 1, 'the local Model B image is not a figure');
+  assert.equal(await remote.count(), 1, 'the hosted Model A image is not a figure');
+  assert.match((await local.getAttribute('src')) ?? '', /^\/_assets\/[0-9a-f]{64}-diagram\.(?:png|webp)$/);
+  assert.equal(
+    await remote.getAttribute('src'),
+    'https://cdn.example.test/_assets/cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd-pic.webp',
+  );
+
+  const dialog = page.locator('dialog.image-zoom-dialog');
+  await remote.click();
+  assert.equal(await dialog.evaluate((node) => (node as HTMLDialogElement).open), true);
+  assert.equal(await dialog.locator('.image-zoom-caption').textContent(), 'Hosted caption');
+  await page.keyboard.press('Escape');
+  assert.equal(await dialog.evaluate((node) => (node as HTMLDialogElement).open), false);
+
+  await local.focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await dialog.evaluate((node) => (node as HTMLDialogElement).open), true);
+  assert.equal(await dialog.locator('.image-zoom-caption').textContent(), 'Diagram caption');
+  await page.keyboard.press('Escape');
   assert.deepEqual(await violations(page), []);
   await page.close();
 });

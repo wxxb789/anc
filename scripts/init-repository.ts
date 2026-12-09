@@ -141,18 +141,23 @@ export const CONFIG_TEMPLATE = `# ${CONFIG_FILENAME} — every key is optional, 
 #   tiles: "https://tile.example.org/{z}/{x}/{y}.png"
 #   attribution: "© Example Map Contributors"
 
-# Optional managed image hosting (Cloudflare R2). This table is read only by
-# the installed command's "build --release --media r2"; every ordinary build
-# and preview stays offline even when this table and the credentials exist. Images publish under
-# their content-addressed /_assets/ path, the same path a same-origin build
-# uses, and the site then points at the public custom domain below. r2.dev is
-# refused: it is development-only, rate-limited, and not normally cached.
+# Optional managed image hosting on an S3-compatible bucket (Cloudflare R2,
+# AWS S3, Alibaba OSS, Tencent COS, Backblaze B2, MinIO, Garage). This table is
+# read by "build --release --media <r2|s3>" and the media commands; every ordinary
+# build and preview stays offline even when this table and the credentials
+# exist. Images publish under their content-addressed /_assets/ path, the same
+# path a same-origin build uses, and the site then points at the public custom
+# domain below. r2.dev is refused: it is development-only, rate-limited, and
+# not normally cached.
 #
-# Create an R2 API token with Object Read & Write for this bucket, connect a
-# custom domain to the bucket, and export the two variables in the build
-# environment. Never put their values in this file.
+# provider: r2 defaults region to auto. provider: s3 requires region and uses
+# path-style URLs unless addressing: virtual is set. Create a bucket API key
+# with object read/write, connect a public domain or CDN, and export the two
+# variables in the build environment. Never put their values in this file.
 # media:
 #   provider: r2
+#   region: auto
+#   addressing: path
 #   bucket: my-images
 #   endpoint: https://<account-id>.r2.cloudflarestorage.com
 #   public_base_url: https://media.example.org

@@ -9,20 +9,16 @@
 
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
-  assetFileName,
-  assetUrlFor,
-  looksLikeSvg,
   parseAssetUrl,
   resolveImageTarget,
-  sniffImageFormat,
   type ImageDimensions,
   type ImageOutcome,
   type ImagePublisher,
   type MediaFailureReason,
 } from '../src/lib/media.ts';
-import type { PrepareResult } from '../src/lib/media-codec.ts';
+import { MEDIA_SOURCE_BYTE_LIMIT, prepareLocalMedia, type LocalMediaResult } from './media-preparation.ts';
 import { BuildFailure, bySourceThenLine } from './write-report.ts';
 import type { MediaFailureRow } from './resolve-links.ts';
 
@@ -88,7 +84,7 @@ export function createMediaPublisher(discovery: MediaDiscoveryContext): {
   assets: AssetEmission[];
 } {
   const byPath = new Map<string, Promise<ImageOutcome>>();
-  const bySource = new Map<string, Promise<PrepareResult>>();
+  const bySource = new Map<string, Promise<LocalMediaResult>>();
   const byEmitted = new Map<string, string>();
   const assets: AssetEmission[] = [];
 
@@ -98,9 +94,6 @@ export function createMediaPublisher(discovery: MediaDiscoveryContext): {
     if (entry.verdict === 'excluded') return { kind: 'failed', reason: 'excluded' };
     if (entry.verdict === 'escaping') return { kind: 'failed', reason: 'outside' };
 
-    // Load native sharp codec only when an authorized local reference reaches this boundary.
-    const { MEDIA_LIMITS, prepareImage } = await import('../src/lib/media-codec.ts');
-
     const absolute = join(discovery.assetRoot, entry.path);
     let size: number;
     try {
@@ -108,7 +101,7 @@ export function createMediaPublisher(discovery: MediaDiscoveryContext): {
     } catch {
       return { kind: 'failed', reason: 'missing' };
     }
-    if (size > MEDIA_LIMITS.maxSourceBytes) return { kind: 'failed', reason: 'too-large' };
+    if (size > MEDIA_SOURCE_BYTE_LIMIT) return { kind: 'failed', reason: 'too-large' };
 
     let bytes: Buffer;
     try {
@@ -117,19 +110,10 @@ export function createMediaPublisher(discovery: MediaDiscoveryContext): {
       return { kind: 'failed', reason: 'missing' };
     }
 
-    const format = sniffImageFormat(bytes);
-    const svg = format === undefined && looksLikeSvg(bytes);
-
     const sourceDigest = createHash('sha256').update(bytes).digest('hex');
     let prepared = bySource.get(sourceDigest);
     if (prepared === undefined) {
-      if (svg) {
-        prepared = import('../src/lib/svg-render.ts').then(({ prepareSvg }) => prepareSvg(bytes));
-      } else if (format !== undefined) {
-        prepared = prepareImage(bytes, format);
-      } else {
-        return { kind: 'failed', reason: 'unsupported' };
-      }
+      prepared = prepareLocalMedia(bytes, entry.path);
       bySource.set(sourceDigest, prepared);
     }
     const result = await prepared;
@@ -141,23 +125,21 @@ export function createMediaPublisher(discovery: MediaDiscoveryContext): {
       };
     }
 
-    const emitted = result.image;
-    const digest = createHash('sha256').update(emitted.bytes).digest('hex');
-    const existing = byEmitted.get(digest);
+    const emitted = result.media;
+    const existing = byEmitted.get(emitted.digest);
     if (existing !== undefined) return { kind: 'published', url: existing };
 
-    const url = assetUrlFor(digest, assetFileName(basename(entry.path), emitted.format));
-    byEmitted.set(digest, url);
+    byEmitted.set(emitted.digest, emitted.url);
     assets.push({
-      url,
+      url: emitted.url,
       path: entry.path,
       sourceDigest,
-      digest,
+      digest: emitted.digest,
       bytes: emitted.bytes,
       ...(emitted.dimensions === undefined ? {} : { dimensions: emitted.dimensions }),
       ...(emitted.displayDimensions === undefined ? {} : { displayDimensions: emitted.displayDimensions }),
     });
-    return { kind: 'published', url };
+    return { kind: 'published', url: emitted.url };
   };
 
   const publisher: ImagePublisher = {

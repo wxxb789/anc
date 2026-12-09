@@ -56,10 +56,18 @@ export type S3GetAction =
   | { readonly kind: 'redirect'; readonly location: string }
   | StreamAction;
 
+/** What a bucket listing `GET` should do. */
+export type ListAction =
+  | { readonly kind: 'normal' }
+  | { readonly kind: 'status'; readonly status: number }
+  | { readonly kind: 'redirect'; readonly location: string }
+  | { readonly kind: 'body'; readonly body: string; readonly contentType: string };
+
 /** What a public custom-domain `GET` should do for one attempt. */
 export type PublicAction =
   | { readonly kind: 'normal' }
   | { readonly kind: 'not-found' }
+  | { readonly kind: 'status'; readonly status: number }
   | { readonly kind: 'wrong-bytes'; readonly bytes: Buffer }
   | { readonly kind: 'wrong-type'; readonly contentType: string }
   | { readonly kind: 'redirect'; readonly location: string }
@@ -77,6 +85,8 @@ export interface StoredObject {
 export interface FakeRequest {
   readonly method: string;
   readonly path: string;
+  /** The `Host` header, which decides path-style versus virtual-hosted routing. */
+  readonly host: string;
   readonly authorization: string;
   readonly ifNoneMatch: string | undefined;
   readonly contentType: string | undefined;
@@ -102,6 +112,8 @@ export class R2Fake {
   putAction: (objectPath: string, attempt: number) => PutAction = () => ({ kind: 'store' });
   /** Choose the action for an S3 `GET`; the default is `normal`. */
   s3GetAction: (objectPath: string, attempt: number) => S3GetAction = () => ({ kind: 'normal' });
+  /** Choose the action for a bucket listing; the default is `normal`. */
+  listAction: () => ListAction = () => ({ kind: 'normal' });
   /** Choose the action for a public `GET`; the default is `normal`. */
   publicAction: (objectPath: string, attempt: number) => PublicAction = () => ({ kind: 'normal' });
   /** Answer every request with this status before routing, when set. */
@@ -157,8 +169,14 @@ export class R2Fake {
   /** The number of `PUT` requests for one object path. */
   putsFor(objectPath: string): number {
     return this.requests.filter(
-      (request) => request.method === 'PUT' && decodePath(request.path, this.bucket) === objectPath,
+      (request) => request.method === 'PUT' && this.objectPathOf(request) === objectPath,
     ).length;
+  }
+
+  private objectPathOf(request: FakeRequest): string | undefined {
+    const pathname = request.path.split('?', 1)[0]!;
+    if (request.host.startsWith(`${this.bucket}.`)) return decodeVirtualPath(pathname);
+    return decodePath(pathname, this.bucket);
   }
 
   private attempt(key: string): number {
@@ -170,12 +188,48 @@ export class R2Fake {
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const url = new URL(request.url ?? '/', this.origin);
     const pathname = url.pathname;
+    const host = String(request.headers.host ?? '');
+    const virtual = host.startsWith(`${this.bucket}.`);
 
     if (this.rejectStatus !== undefined) {
       this.record(request, pathname, undefined);
       await drain(request);
       response.statusCode = this.rejectStatus;
       response.end();
+      return;
+    }
+
+    const listRoot = virtual
+      ? pathname === '/'
+      : pathname === `/${this.bucket}` || pathname === `/${this.bucket}/`;
+    if (
+      listRoot &&
+      request.method === 'GET' &&
+      url.searchParams.get('list-type') === '2'
+    ) {
+      await this.handleList(request, response, url);
+      return;
+    }
+
+    if (virtual) {
+      const objectPath = decodeVirtualPath(pathname);
+      if (objectPath === undefined) {
+        await drain(request);
+        response.statusCode = 400;
+        response.end();
+        return;
+      }
+      if (request.method === 'PUT') await this.handlePut(request, response, objectPath);
+      else if (request.method === 'GET') {
+        await this.handleS3Get(request, response, objectPath, pathname);
+      } else if (request.method === 'HEAD') {
+        await this.handleHead(request, response, objectPath, pathname);
+      } else {
+        this.record(request, pathname, undefined);
+        await drain(request);
+        response.statusCode = 405;
+        response.end();
+      }
       return;
     }
 
@@ -212,10 +266,57 @@ export class R2Fake {
     response.end();
   }
 
+  private async handleList(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
+    this.record(request, `${url.pathname}${url.search}`, undefined);
+    const authorization = String(request.headers['authorization'] ?? '');
+    if (!authorization.includes(`Credential=${this.accessKeyId}/`)) {
+      response.statusCode = authorization === '' ? 401 : 403;
+      response.end();
+      return;
+    }
+    const action = this.listAction();
+    if (action.kind === 'status') {
+      response.statusCode = action.status;
+      response.end();
+      return;
+    }
+    if (action.kind === 'redirect') {
+      response.statusCode = 307;
+      response.setHeader('Location', action.location);
+      response.end();
+      return;
+    }
+    if (action.kind === 'body') {
+      response.statusCode = 200;
+      response.setHeader('Content-Type', action.contentType);
+      response.end(action.body);
+      return;
+    }
+    const prefix = url.searchParams.get('prefix') ?? '';
+    const maxKeys = Math.max(0, Number(url.searchParams.get('max-keys') ?? '1000'));
+    const keys = [...this.objects.keys()]
+      .map((key) => key.replace(/^\//, ''))
+      .filter((key) => key.startsWith(prefix))
+      .sort()
+      .slice(0, maxKeys);
+    const contents = keys
+      .map((key) => `<Contents><Key>${escapeXml(key)}</Key></Contents>`)
+      .join('');
+    response.statusCode = 200;
+    response.setHeader('Content-Type', 'application/xml');
+    response.end(
+      `<?xml version="1.0" encoding="UTF-8"?>` +
+        `<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">` +
+        `<Name>${escapeXml(this.bucket)}</Name><Prefix>${escapeXml(prefix)}</Prefix>` +
+        `<MaxKeys>${maxKeys}</MaxKeys><IsTruncated>false</IsTruncated>${contents}</ListBucketResult>`,
+    );
+  }
+
   private record(request: IncomingMessage, path: string, bodyDigest: string | undefined): void {
     this.requests.push({
       method: request.method ?? '',
       path,
+      host: String(request.headers.host ?? ''),
       authorization: String(request.headers['authorization'] ?? ''),
       ifNoneMatch:
         typeof request.headers['if-none-match'] === 'string' ? request.headers['if-none-match'] : undefined,
@@ -396,6 +497,10 @@ export class R2Fake {
         response.statusCode = 404;
         response.end();
         return;
+      case 'status':
+        response.statusCode = action.status;
+        response.end();
+        return;
       case 'drop':
         request.socket.destroy();
         return;
@@ -487,6 +592,16 @@ export class R2Fake {
   }
 }
 
+/** Escape one XML text node. */
+function escapeXml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
 /** Read a request body completely. */
 async function readBody(request: IncomingMessage, limit = 64 * 1024 * 1024): Promise<Buffer> {
   const chunks: Buffer[] = [];
@@ -513,6 +628,15 @@ function decodePath(pathname: string, bucket: string): string | undefined {
   if (!pathname.startsWith(prefix)) return undefined;
   try {
     return `/${decodeURIComponent(pathname.slice(prefix.length))}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The object path of a virtual-hosted request, whose path is always bucket-relative. */
+function decodeVirtualPath(pathname: string): string | undefined {
+  try {
+    return `/${decodeURIComponent(pathname.replace(/^\//, ''))}`;
   } catch {
     return undefined;
   }

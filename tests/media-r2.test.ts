@@ -43,6 +43,8 @@ const ACCESS_KEY_ID = 'AKIDEXAMPLE';
 const SECRET_ACCESS_KEY = 'not-a-real-secret';
 const FAKE_CONFIG = (origin: string): MediaConfig => ({
   provider: 'r2',
+  region: 'auto',
+  addressing: 'path',
   bucket: BUCKET,
   endpoint: origin,
   publicBaseUrl: origin,
@@ -135,6 +137,8 @@ const VALID_MEDIA = `media:
 test('the media table is one validated shape and normalizes both origins', () => {
   assert.deepEqual(parseConfig(VALID_MEDIA).media, {
     provider: 'r2',
+    region: 'auto',
+    addressing: 'path',
     bucket: 'my-images',
     endpoint: 'https://account.r2.cloudflarestorage.com',
     publicBaseUrl: 'https://media.example.org',
@@ -148,8 +152,39 @@ test('the loader refuses every malformed media table the goal names', () => {
   const rows: { name: string; text: string; expected: string }[] = [
     {
       name: 'unknown provider',
+      text: VALID_MEDIA.replace('provider: r2', 'provider: gcs'),
+      expected: 'must be one of r2, s3',
+    },
+    {
+      name: 's3 without a region',
       text: VALID_MEDIA.replace('provider: r2', 'provider: s3'),
-      expected: 'must be "r2"',
+      expected: 'media.region: is required when provider is "s3"',
+    },
+    {
+      name: 'invalid region',
+      text: `${VALID_MEDIA}  region: US_EAST\n`,
+      expected: 'must be a lowercase region slug',
+    },
+    {
+      name: 'invalid addressing',
+      text: `${VALID_MEDIA}  addressing: host\n`,
+      expected: 'must be one of path, virtual',
+    },
+    {
+      name: 'virtual addressing over an IPv4 endpoint',
+      text: `${VALID_MEDIA}  addressing: virtual\n`.replace(
+        'https://account.r2.cloudflarestorage.com',
+        'https://127.0.0.1:9000',
+      ),
+      expected: '"virtual" needs a DNS-name endpoint',
+    },
+    {
+      name: 'virtual addressing over an IPv6 endpoint',
+      text: `${VALID_MEDIA}  addressing: virtual\n`.replace(
+        'https://account.r2.cloudflarestorage.com',
+        'https://[::1]:9000',
+      ),
+      expected: '"virtual" needs a DNS-name endpoint',
     },
     {
       name: 'missing bucket',
@@ -211,7 +246,7 @@ test('the loader refuses every malformed media table the goal names', () => {
       name: 'unknown nested key',
       // The line, never the user-authored key: this table's keys are not
       // literals of the loader, and the refusal is printed on a public stream.
-      text: `${VALID_MEDIA}  region: auto\n`,
+      text: `${VALID_MEDIA}  location: auto\n`,
       expected: 'media (line 8): unknown key is not allowed',
     },
     {
@@ -250,6 +285,14 @@ test('the loader refuses every malformed media table the goal names', () => {
       row.name,
     );
   }
+
+  // The same IP endpoint is the local MinIO case, and path style is the layout
+  // that works there: only the virtual layout is refused.
+  const local = parseConfig(
+    VALID_MEDIA.replace('https://account.r2.cloudflarestorage.com', 'https://127.0.0.1:9000'),
+  );
+  assert.equal(local.media?.addressing, 'path');
+  assert.equal(local.media?.endpoint, 'https://127.0.0.1:9000');
 });
 
 test('an unknown or tagged media key reaches the private report, never the public message', () => {

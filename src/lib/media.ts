@@ -149,6 +149,33 @@ export function isAssetUrl(url: string): boolean {
   return url.startsWith(ASSET_URL_PREFIX);
 }
 
+/** Canonical public identity of one decoded storage key (`_assets/<sha256>-<name>`). */
+export interface StorageAsset {
+  readonly digest: string;
+  readonly fileName: string;
+  readonly assetPath: string;
+  readonly mime: string;
+}
+
+/**
+ * Canonical public path for a storage key as a bucket listing reports it.
+ *
+ * A listing returns the key's decoded bytes, so a name that needed any
+ * percent-encoding in the URL comes back raw. Re-encoding it here is what keeps
+ * one spelling of a public asset address; `undefined` when the key names no
+ * publishable asset.
+ */
+export function parseStorageAssetKey(key: string): StorageAsset | undefined {
+  const prefix = `${ASSET_DIRECTORY}/`;
+  if (!key.startsWith(prefix)) return undefined;
+  const assetPath = `${ASSET_URL_PREFIX}${encodeAssetName(key.slice(prefix.length))}`;
+  const parsed = parseAssetUrl(assetPath);
+  if (parsed === undefined) return undefined;
+  const format = formatForExtension(parsed.fileName.slice(parsed.fileName.lastIndexOf('.')));
+  if (format === undefined) return undefined;
+  return { ...parsed, assetPath, mime: imageMimeType(format) };
+}
+
 /* ------------------------------------------------------------------------- *
  * Raw image sources
  * ------------------------------------------------------------------------- */

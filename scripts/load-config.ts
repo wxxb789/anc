@@ -65,7 +65,7 @@ export interface LoadedConfig {
   language: string | undefined;
   /** Built-in visual theme preset, defaulting to `garden`. */
   theme: ThemePreset;
-  /** Opt-in Cloudflare R2 configuration; only read under `anc build --release --media r2`. */
+  /** Opt-in S3-compatible media configuration; only read under `anc build --release --media <r2|s3>`. */
   media: MediaConfig | undefined;
   /** Opt-in tile source for `geojson` and `map` blocks; absent means no tile URL ships. */
   map: MapTilesConfig | undefined;

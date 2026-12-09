@@ -406,88 +406,154 @@ dropped rather than whether it is walked — and it adds one, because the config
 then discovered too. Nothing is published either way. `discovered` counts what the walk
 classified, not what it considered publishing.
 
-#### Optional: serving published images from Cloudflare R2
+#### Optional: hosting images on S3-compatible storage (R2 / S3)
 
 Same-origin delivery is the default and needs no account. If you want images on a separate
-host, ANC can publish the images a release build already authorized to a Cloudflare R2 bucket
-and point the page at that bucket's **public custom domain**. This is the only mode that writes
-to the network, and it is one command:
+host, ANC can publish the images a release build already authorized to any S3-compatible
+bucket — Cloudflare R2, AWS S3, Alibaba OSS, Tencent COS, Backblaze B2, MinIO, or Garage — and
+point the page at that bucket's public custom domain. This is the only mode that writes to the
+network:
 
 ```bash
-anc build --release --media r2
+anc build --release --media r2    # provider: r2
+anc build --release --media s3    # provider: s3
 ```
 
-The `--media r2` flag is refused without `--release`. A plain `anc build`, `anc preview`, or
-`anc build --release` stays offline and same-origin even if the media table and credentials
-exist. Only `--media r2` reads the table, uploads anything, or emits absolute image URLs.
+The flag value must match `media.provider`. It is refused without `--release`, and a plain
+`anc build`, `anc preview`, or `anc build --release` stays offline and same-origin even when
+the media table and credentials exist.
 
-**Bucket and custom domain.** Create an R2 bucket, then connect a custom domain to it in the R2
-dashboard. `r2.dev` is refused: it is Cloudflare's development-only, rate-limited hostname with
-no normal CDN caching. The bucket needs a public custom domain, for example
-`https://media.example.org`.
-
-**API token.** Create an R2 API token with **Object Read & Write** for that one bucket. Put the
-access key ID and secret in the environment of the build — never in `publish.config.yaml`:
-
-```bash
-export R2_ACCESS_KEY_ID=…           # or your own variable names
-export R2_SECRET_ACCESS_KEY=…
-```
-
-**Configuration.** Add the table to the same `publish.config.yaml`; the two `_env` entries are
-the *names* of the variables above:
+**Configuration.** The two `_env` entries are the *names* of environment variables; credential
+values never belong in this file:
 
 ```yaml
 media:
-  provider: r2
+  provider: s3            # r2 | s3
+  region: us-east-1       # r2 defaults to auto; s3 requires a region
+  addressing: path        # path (default) | virtual
   bucket: my-images
-  endpoint: https://<account-id>.r2.cloudflarestorage.com
-  public_base_url: https://media.example.org
-  access_key_id_env: R2_ACCESS_KEY_ID
-  secret_access_key_env: R2_SECRET_ACCESS_KEY
+  endpoint: https://s3.us-east-1.amazonaws.com   # S3 API origin, not the public domain
+  public_base_url: https://media.example.org     # public domain or CDN
+  access_key_id_env: MEDIA_ACCESS_KEY_ID
+  secret_access_key_env: MEDIA_SECRET_ACCESS_KEY
 ```
 
-The endpoint is the S3 API origin from the R2 dashboard, not the public domain. Both URLs must
-be HTTPS, bare origins with no path, no credentials in them, and `public_base_url` must be the
-connected custom domain rather than `r2.dev`. Every key is required; an unknown key, a wrong
-type, a missing value, or a bucket name R2 would reject fails the build with the line to fix.
+Both origins must be bare HTTPS origins with no path or credentials. `r2.dev` is refused
+because it is Cloudflare's development-only, rate-limited hostname with no normal CDN caching;
+connect a custom domain instead. For R2 use its S3 API endpoint and set `region: auto`. For AWS
+S3, OSS, COS, B2, MinIO, and Garage set the bucket's real region. `addressing: path` forms
+`https://<endpoint>/<bucket>/...`; `addressing: virtual` forms
+`https://<bucket>.<endpoint-host>/...`. Virtual-hosted buckets need DNS and certificate coverage
+for the bucket subdomain; path style works everywhere, including local MinIO.
 
 **What is uploaded.** Only images that a *published* note references, under the same
 content-addressed path the local build writes: `_assets/<sha256>-<name>`. The digest is of the
-bytes ANC emitted (after the WebP policy), not of your source file. The object's
-`Content-Type` is that emitted format, its cache metadata is immutable, and the request is
-conditional (`If-None-Match: *`) so it can never overwrite an existing object. Re-running a
+bytes ANC emitted (after metadata stripping and the WebP policy), not of your source file. The
+object's `Content-Type` is that emitted format, its cache metadata is immutable, and the request
+is conditional (`If-None-Match: *`) so it can never overwrite an existing object. `412` and
+`409` answers are verified against the digest before being counted as reuse. Re-running a
 release reuses the objects and verifies them; changing an image produces a new path and leaves
 the old object in place. Withheld and draft-only attachments are never uploaded.
 
 **The order matters.** ANC builds and qualifies the whole local candidate first — publish-set
 review, content contract, exact output inventory, secret scan, residue scan — and only then
-uploads. It then reads every object back through the public custom domain and checks the bytes
-against the digest before writing the deployable `dist/`. If any upload, read-back, content
-type, or public fetch fails, the command fails and the previous good `dist/` is untouched; the
-site is not presented as ready with broken image links. Objects uploaded before a later failure
-remain as harmless immutable orphans, and ANC does not delete them: an earlier deployed page
-may still reference them.
+uploads. It then reads every object back through the public base URL and checks the bytes and
+content type against the digest before promoting the deployable `dist/`. If any upload,
+read-back, content type, or public fetch fails, the command fails and the previous good `dist/`
+is untouched. Objects uploaded before a later failure remain as harmless immutable orphans, and
+ANC does not delete them: an earlier deployed page may still reference them.
 
-**CI.** The normal Action path needs no media configuration and no secrets. The Action invokes
-`build --release` and does not pass `--media`, so its output stays same-origin. An opted-in
-release therefore runs the installed command itself in a workflow step, with the two variables
-supplied from repository or environment secrets:
+**Preflight.** Check configuration, endpoint reachability, bucket existence, credentials, and
+an existing public asset without writing anything:
 
-```yaml
-- run: >-
-    npx @wxxb789/anc@<version> build --content . --out dist --release --media r2
-  env:
-    R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-    R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+```bash
+anc media check --json
 ```
 
-Pin the version exactly, as with any release command. Run `review` locally when the public note
-set changes, inspect it, and commit `.publish-set.json`; the release build in CI refuses a
-missing, dirty, or stale ledger exactly as it does without media. The site deployment remains
-separate — ANC prepares the HTML and the objects, it does not deploy either. If you use the
-Action for the ordinary build instead, do not add `--media` to it and do not expect it to upload
-anything.
+The signed request is a read-only `list-type=2&prefix=_assets/&max-keys=1` bucket listing. When
+the bucket already holds an asset, its public URL is fetched and hashed. `401`/`403` report
+rejected credentials; `404` reports a missing bucket; redirects are refused. No credential
+value or object name is printed. A `5xx` on the public base origin reports the custom domain
+as unreachable even when the bucket is empty, while `2xx`, `403`, and `404` roots stay
+acceptable for an empty bucket.
+
+**Writing-time upload.** `anc media upload` runs the *same* validation, metadata strip, WebP
+policy, SVG rasterization, content-addressed naming, conditional upload, and public readback:
+
+```bash
+anc media upload photo.jpg diagram.png             # one absolute HTTPS URL per line
+anc media upload photo.jpg --markdown              # ![photo](https://media.example.org/_assets/…)
+anc media upload photo.jpg --json                  # url, path, sha256, bytes, mime, width, height, status
+```
+
+The plain output is one URL per input argument, in order, which is the shape Typora, PicGo, and
+other custom-upload commands consume. A Typora custom image command is therefore:
+
+```bash
+anc media upload
+```
+
+Typora appends the image path and reads the printed URL. An Obsidian Shell command can insert
+converted Markdown instead:
+
+```bash
+anc media upload --markdown "{{file_path:absolute}}"
+```
+
+MarkTurbo and arbitrary editor hooks use the same command; use `--json` when the caller needs
+status and dimensions rather than a paste-ready line. `anc media upload` loads
+`publish.config.yaml` from `--content <dir>` (default: the working directory) and reads only the
+two named environment variables. It refuses symlinks, non-regular files, unsupported formats,
+truncated containers, hostile SVGs, missing credentials, and public readback mismatches.
+
+**Reversible archiving.** Hosted Markdown can be brought back to an offline, same-origin
+repository at any time:
+
+```bash
+anc media pull --dry-run     # report planned downloads and rewrites; write nothing
+anc media pull --json        # filesScanned, filesRewritten, assetsPulled, assetsReused, referencesRewritten, dryRun
+```
+
+Pull scans Markdown under visible directories only (never a dot-directory, `node_modules`, or
+`dist`) and ignores code spans and code blocks, so examples are not corrupted; code follows
+CommonMark through the build's own parser, so a span that crosses a line ending, a blockquote
+that ends, or an unmatched backtick never hides the rest of a note. A reference counts only
+when the hosted URL is a whole Markdown destination — an inline link or image destination, or a
+reference definition's destination — so a third-party proxy URL that merely carries it in a
+query string stays exactly as written. Each such reference to
+`<public_base_url>/_assets/<sha256>-...` is downloaded
+with bounded reads, no redirect following, and bounded retries of transient responses; its
+SHA-256 is checked against the digest in the URL, the bytes are staged in a sibling file and
+renamed to `<content>/<assets-dir>/<sha256>-<name>.<ext>` (default `_assets`), and only that
+reference is rewritten to a relative local path. Every referenced asset is verified before any
+note is rewritten, so a failure part-way leaves every note on its hosted URL; a name the local
+filesystem cannot store is refused before anything is written. Alt text, titles, and
+surrounding prose are untouched; third-party URLs and code samples stay as written.
+`--assets-dir` must stay inside the content directory, and it must be a real, visible directory
+rather than a symbolic link, `node_modules`, or a hidden path — a later build walks real,
+visible directories only, so a pull into one would leave every rewritten reference broken.
+After a pull, an ordinary `anc build` serves the archived files locally with no network and no
+credentials.
+
+**CI and the Action.** The normal Action path needs no media configuration and no secrets. Set
+the optional `media-provider` input to `r2` or `s3` to opt in; it defaults to empty, and an
+unsupported value fails the step before the build:
+
+```yaml
+- uses: <owner>/<repo>@<commit-sha>
+  with:
+    content-dir: .
+    out-dir: dist
+    media-provider: s3
+  env:
+    MEDIA_ACCESS_KEY_ID: ${{ secrets.MEDIA_ACCESS_KEY_ID }}
+    MEDIA_SECRET_ACCESS_KEY: ${{ secrets.MEDIA_SECRET_ACCESS_KEY }}
+```
+
+The Action still invokes `build --release`, so the reviewed publish set is required. Run
+`review` locally when the public note set changes, inspect it, and commit `.publish-set.json`;
+CI refuses a missing, dirty, or stale ledger exactly as it does without media. Deployment
+remains separate — ANC prepares the HTML and the objects, it does not deploy either.
 
 ## Tags and collections
 

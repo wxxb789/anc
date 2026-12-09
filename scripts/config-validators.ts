@@ -6,6 +6,7 @@
  * user-authored keys, values, or pattern text.
  */
 
+import { isIP } from 'node:net';
 import { FIELD_LIMITS, isLanguageTag } from '../src/lib/schema.ts';
 import { THEME_PRESETS, isThemePreset } from '../src/lib/themes.ts';
 import { attributionProblem, tileTemplateProblem, type MapTilesConfig } from '../src/lib/map-tiles.ts';
@@ -19,6 +20,8 @@ export const MAP_KEYS = ['tiles', 'attribution'] as const;
 /** Every key a `media:` table may carry. */
 export const MEDIA_KEYS = [
   'provider',
+  'region',
+  'addressing',
   'bucket',
   'endpoint',
   'public_base_url',
@@ -26,14 +29,32 @@ export const MEDIA_KEYS = [
   'secret_access_key_env',
 ] as const;
 
+/** Every `media:` key the table must carry; `region` and `addressing` have defaults. */
+const MEDIA_REQUIRED_KEYS = [
+  'provider',
+  'bucket',
+  'endpoint',
+  'public_base_url',
+  'access_key_id_env',
+  'secret_access_key_env',
+] as const;
+
+/** The closed set of storage providers. */
+export const MEDIA_PROVIDERS = ['r2', 's3'] as const;
+
+/** The closed set of object-URL layouts. */
+export const MEDIA_ADDRESSING = ['path', 'virtual'] as const;
+
 /**
- * Opt-in managed-media configuration (Cloudflare R2 only).
+ * Opt-in managed-media configuration for an S3-compatible bucket.
  *
  * `endpoint` and `publicBaseUrl` are normalized to bare HTTPS origins so every
  * consumer forms URLs from one spelling.
  */
 export interface MediaConfig {
-  readonly provider: 'r2';
+  readonly provider: (typeof MEDIA_PROVIDERS)[number];
+  readonly region: string;
+  readonly addressing: (typeof MEDIA_ADDRESSING)[number];
   readonly bucket: string;
   readonly endpoint: string;
   readonly publicBaseUrl: string;
@@ -43,6 +64,7 @@ export interface MediaConfig {
 
 const BUCKET_NAME = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
 const ENVIRONMENT_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const REGION_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 /** True for plain objects (rejects arrays, null, Set, Map, etc.). */
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -309,14 +331,46 @@ export function checkMedia(
     details.push(`unknown media key ${JSON.stringify(key)}`);
   }
 
-  for (const key of MEDIA_KEYS) {
+  for (const key of MEDIA_REQUIRED_KEYS) {
     if (key in value) continue;
     issues.push(`${where(key)}: is required`);
   }
 
-  if ('provider' in value && value['provider'] !== 'r2') {
-    issues.push(`${where('provider')}: must be "r2"; it is the only supported provider`);
-    details.push(`media.provider = ${JSON.stringify(value['provider'])}`);
+  let provider: MediaConfig['provider'] | undefined;
+  if ('provider' in value) {
+    const raw = value['provider'];
+    if (typeof raw !== 'string' || !(MEDIA_PROVIDERS as readonly string[]).includes(raw)) {
+      issues.push(`${where('provider')}: must be one of ${MEDIA_PROVIDERS.join(', ')}`);
+      details.push(`media.provider = ${JSON.stringify(raw)}`);
+    } else {
+      provider = raw as MediaConfig['provider'];
+    }
+  }
+
+  let region = 'auto';
+  if ('region' in value) {
+    const raw = value['region'];
+    if (typeof raw !== 'string' || !REGION_NAME.test(raw)) {
+      issues.push(
+        `${where('region')}: must be a lowercase region slug such as auto, us-east-1, or ap-southeast-1`,
+      );
+      details.push(`media.region = ${JSON.stringify(raw)}`);
+    } else {
+      region = raw;
+    }
+  } else if (provider === 's3') {
+    issues.push(`${where('region')}: is required when provider is "s3"`);
+  }
+
+  let addressing: MediaConfig['addressing'] = 'path';
+  if ('addressing' in value) {
+    const raw = value['addressing'];
+    if (typeof raw !== 'string' || !(MEDIA_ADDRESSING as readonly string[]).includes(raw)) {
+      issues.push(`${where('addressing')}: must be one of ${MEDIA_ADDRESSING.join(', ')}`);
+      details.push(`media.addressing = ${JSON.stringify(raw)}`);
+    } else {
+      addressing = raw as MediaConfig['addressing'];
+    }
   }
 
   if ('bucket' in value) {
@@ -342,6 +396,17 @@ export function checkMedia(
     'public_base_url' in value
       ? checkMediaOrigin(value['public_base_url'], where('public_base_url'), issues, details)
       : undefined;
+
+  if (addressing === 'virtual' && endpoint !== undefined) {
+    const host = new URL(endpoint).hostname.replace(/^\[|\]$/g, '');
+    if (isIP(host) !== 0) {
+      issues.push(
+        `${where('addressing')}: "virtual" needs a DNS-name endpoint — a bucket subdomain of an IP ` +
+          'address does not resolve; use "path" for an IP-addressed storage server',
+      );
+      details.push('media.addressing = "virtual" with an IP-literal endpoint');
+    }
+  }
 
   const envNames = new Map<string, string>();
   for (const key of ['access_key_id_env', 'secret_access_key_env'] as const) {
@@ -375,7 +440,9 @@ export function checkMedia(
 
   if (issues.length !== before) return undefined;
   return {
-    provider: 'r2',
+    provider: provider!,
+    region,
+    addressing,
     bucket: value['bucket'] as string,
     endpoint: endpoint!,
     publicBaseUrl: publicBaseUrl!,
