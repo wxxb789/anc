@@ -382,6 +382,69 @@ test('a destination is found past a title that repeats the delimiter', () => {
   );
 });
 
+test('link labels and image alt text containing `](` never shadow the real destination', () => {
+  const sha = 'a'.repeat(64);
+  const asset = `/_assets/${sha}-a.png`;
+  const absAsset = `https://notes.example.org${asset}`;
+  const markdown = [
+    `[![alt](${asset})](${asset})`,
+    '',
+    `[![alt](${asset})](/beta/)`,
+    '',
+    '[`](/beta/)`](/beta/)',
+    '',
+    '[note](/beta/ "see ](x)")',
+    '',
+    `![see \\](x)](${asset})`,
+    '',
+    `![see \`](/beta/)\`](${asset})`,
+    '',
+    `![see \`](${asset})\`](${asset})`,
+  ].join('\n');
+
+  const text = renderAgentNoteMarkdown(SITE, entry({ slug: 'alpha', title: 'Alpha', markdown }), new Set(['alpha', 'beta']));
+
+  assert.ok(
+    text.includes(`[![alt](${absAsset})](${absAsset})`),
+    'a clickable image targeting the same asset failed to rewrite both destinations',
+  );
+  assert.ok(
+    text.includes(`[![alt](${absAsset})](https://notes.example.org/notes/beta/)`),
+    'a clickable image targeting an internal note failed to rewrite both destinations',
+  );
+  assert.ok(
+    text.includes('[`](/beta/)`](https://notes.example.org/notes/beta/)'),
+    'inline code in a link label was corrupted or hid the link destination',
+  );
+  assert.ok(
+    text.includes('[note](https://notes.example.org/notes/beta/ "see ](x)")'),
+    'a link title containing `](` failed to rewrite the destination cleanly',
+  );
+  assert.ok(
+    text.includes(`![see \\](x)](${absAsset})`),
+    'an image alt containing an escaped `](` was corrupted or hid the image destination',
+  );
+  assert.ok(
+    text.includes(`![see \`](/beta/)\`](${absAsset})`),
+    'an image alt containing a literal `](` in backticks hid the image destination',
+  );
+  assert.ok(
+    text.includes(`![see \`](${asset})\`](${absAsset})`),
+    'an image alt containing inline code with the same URL was corrupted or hid the image destination',
+  );
+});
+
+test('scanning a large non-matching HTML block stays linear with zero ReDoS backtracking', () => {
+  const markdown = `Before.\n\n<script${' '.repeat(10_000)}>\nalert(1)\n</script>\n\nAfter.`;
+  const started = performance.now();
+  const text = renderAgentNoteMarkdown(SITE, entry({ slug: 'alpha', title: 'Alpha', markdown }), new Set(['alpha']));
+  const elapsedMs = performance.now() - started;
+
+  assert.ok(elapsedMs < 100, `non-matching HTML block scan took ${elapsedMs.toFixed(1)} ms (expected < 100 ms)`);
+  assert.ok(!text.includes('alert(1)'), 'the raw script block body leaked');
+  assert.ok(text.includes('Before.') && text.includes('After.'), 'surrounding prose was lost');
+});
+
 test('HTML comments, quoted angle brackets, and loose comparisons stay accurate text', () => {
   const angled = entry({
     slug: 'angle',

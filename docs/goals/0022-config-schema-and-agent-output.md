@@ -596,3 +596,62 @@ against the same tree.
   below the 40 KB budget.
 - `git ls-files --eol` reports `i/lf` for every text file in the committed
   snapshot (`CLAUDE.md` is the pre-existing symlink entry).
+
+## Review record (Stage 4 Fix Round 3)
+
+Fix round only: `VERDICT: REQUEST_CHANGES` on `5d72087` (0 P0, 0 P1, 2 P2,
+0 P3), one local commit
+(`fix(0022): eliminate HTML_TAG_EDGE backtracking and anchor link destination scan past label`)
+on `wxxb789/anc-0022`. No push, no pull request, no merge; this goal stays
+active outside `archive/`.
+
+1. **Linear single-tag scanner with zero backtracking (`R3-P2-1`).**
+   Replaced `HTML_TAG_EDGE` in `src/lib/agent-output.ts` with a single-pass
+   character scanner inside `htmlTagEdge()` that handles leading/trailing ASCII
+   whitespace, closing `/`, tag names, quoted attribute values containing `<`,
+   `>`, or `/`, and trailing `/>` while rejecting multi-tag blocks and
+   `<svg / >` in strict `O(n)` time. A 10,000-space non-matching `<script>`
+   block completes in under 5 ms (gated at `< 100 ms` in
+   `tests/agent-output.test.ts`).
+2. **Anchor link and image destination scans past the label (`R3-P2-2`).**
+   `addDestinationEdit()` now starts its `](` scan at `labelSpan(node).end` for
+   `link` nodes and at `imageLabelEnd(raw)` (balanced bracket scan skipping
+   backslash escapes and backtick code spans) for `image` nodes, rather than
+   offset `0`. Clickable images pointing to the same asset or an internal note
+   rewrite both destinations without span overlap, code-in-label links keep
+   their literal code intact, link titles with `](` stay untouched, and image
+   alt text carrying escaped or code-wrapped `](` leaves the alt intact while
+   rewriting the image destination.
+
+### Verification in the final tree
+
+Linux x64 (WSL Ubuntu 24.04 on ext4), Node v24.18.1, pnpm 11.18.0, Gitleaks
+8.30.1. The WSL copy is a committed snapshot so `git ls-files`-based gates run
+against the same tree.
+
+- `pnpm run check:schema`: `schema ok: schema/publish-config.schema.json`.
+- `pnpm run verify`: **115 files / 1,578 passed / 38 skipped (1,616)**, exit 0.
+  `oxlint` reported 0 warnings and 0 errors over 308 files; `astro check`
+  reported 0 errors, 0 warnings and 2 hints over 309 files; the published build
+  wrote `search index ok: 10 pages indexed`, `output inventory ok: 60 files`,
+  `secret scan ok: 60 files, 0 findings`, `residue scan ok: 40 files, 0
+  findings` — the same 60-file inventory as the baseline, so the default build
+  is unchanged.
+- `pnpm run build:fixture`: **115 files / 1,611 passed / 5 skipped (1,616)**,
+  exit 0. The fixture build reported `content ok: version=1 entries=32`,
+  `search index ok: 56 pages indexed`, `output inventory ok: 146 files`,
+  `secret scan ok: 146 files, 0 findings`, and `fixture build ok`, then
+  restored the published build (10 pages, 60 files, residue 40 files / 0
+  findings).
+- `pnpm run smoke:tarball`: exit 0 — `tarball adoption smoke ok: 2 published
+  notes, 2 withheld notes, 8 images`, tarball `wxxb789-anc-0.0.5.tgz`.
+- Focused gates: `tests/config-schema.test.ts` 7 tests and
+  `tests/agent-output.test.ts` 20 tests, green.
+- Hand-written LOC: `src/lib/agent-output.ts` 548, `tests/agent-output.test.ts`
+  729, and every other touched file below 1,000 (`bin/anc.mjs` 966,
+  `scripts/scan-residue.ts` 879, `scripts/markdown-to-artifact.ts` 415,
+  `src/lib/markdown-span-edits.ts` 280, `scripts/config-schema.ts` 267,
+  `scripts/code-regions.ts` 62, `scripts/emit-agent-output.ts` 109).
+- Non-Pagefind CSS: unchanged and below the 40 KB budget.
+- `git ls-files --eol` reports `i/lf` for every text file in the committed
+  snapshot (`CLAUDE.md` is the pre-existing symlink entry).

@@ -15,6 +15,7 @@ import sanitizeHtml from 'sanitize-html';
 import {
   applySpanEdits,
   collectLinkNodes,
+  labelSpan,
   rewriteDefinition,
   spanOf,
   type SpanEdit,
@@ -79,17 +80,6 @@ const NON_TEXT_TAGS: readonly string[] = [
 
 /** Every element that drops a whole raw-HTML block, the three void document-context tags included. */
 const HTML_DOCUMENT_HOST = new RegExp(`<(?:${[...NON_TEXT_TAGS, 'link', 'meta', 'base'].join('|')})\\b`, 'i');
-
-/**
- * A raw HTML node that is exactly one tag, and nothing else, as the parser
- * emits each half of an inline element; a whole block that opens and closes an
- * element is one node and is left to `neutralizedHtml`. A `>` inside a quoted
- * attribute value is part of the tag, while a bare `<` ends the tag name scan;
- * every attribute alternative is disjoint on its first character, so the scan
- * stays linear. A `/` directly before `>` is never taken as an attribute byte,
- * which is what leaves the self-closing marker in group 3.
- */
-const HTML_TAG_EDGE = /^<\s*(\/?)\s*([A-Za-z][A-Za-z0-9-]*)(?:\s+(?:(?:[^<>"'/]|\/(?!\s*>))|"[^"]*"|'[^']*')*)?\s*(\/?)>$/;
 
 /** What `sanitize-html` escapes in text, read back as the characters it stood for. */
 const ESCAPED_ENTITY: Readonly<Record<string, string>> = { '&amp;': '&', '&lt;': '<', '&gt;': '>' };
@@ -245,6 +235,44 @@ function destinationSlot(
 }
 
 /**
+ * Where an image node's `](` delimiter sits: the unescaped, balanced `]` that
+ * closes `![alt]`, skipping backslash escapes and backtick code spans inside
+ * the alt text so a `](` inside `![see \](x)](url)` or `![`](/a/)`](/a/)`
+ * never masquerades as the destination opener.
+ */
+function imageLabelEnd(raw: string): number {
+  if (!raw.startsWith('![')) return 0;
+  let depth = 1;
+  let cursor = 2;
+  while (cursor < raw.length) {
+    const character = raw[cursor];
+    if (character === '\\') {
+      cursor += 2;
+      continue;
+    }
+    if (character === '`') {
+      let ticks = 1;
+      while (raw[cursor + ticks] === '`') ticks += 1;
+      const close = raw.indexOf('`'.repeat(ticks), cursor + ticks);
+      if (close === -1) {
+        cursor += ticks;
+      } else {
+        cursor = close + ticks;
+      }
+      continue;
+    }
+    if (character === '[') {
+      depth += 1;
+    } else if (character === ']') {
+      depth -= 1;
+      if (depth === 0) return cursor;
+    }
+    cursor += 1;
+  }
+  return 0;
+}
+
+/**
  * Rewrite one inline link or image destination in place, found by the delimiter
  * that follows the label: `[x](/a/ "/a/")` carries it twice and only the first
  * may change. A source spelling the parser decoded differently is left alone.
@@ -261,12 +289,25 @@ function addDestinationEdit(
   const span = spanOf(node);
   if (span === undefined) return;
   const raw = source.slice(span.start, span.end);
+  // Anchor the scan at the end of the label so a nested image or code span
+  // inside `[label](dest)` cannot be matched before the node's own `](`.
+  const label = node.type === 'link' ? labelSpan(node) : undefined;
+  const searchFrom =
+    node.type === 'image'
+      ? imageLabelEnd(raw)
+      : label === undefined
+        ? 0
+        : Math.max(0, label.end - span.start);
   // A destination carrying a space is percent-encoded in the artifact and may
   // arrive from the parser either way; both spellings name the same bytes.
   // A title may repeat both the URL and the delimiter, so every `](` is tried
   // in source order and the first whose destination slot holds this spelling is
   // the label's own.
-  for (let delimiter = raw.indexOf(']('); delimiter !== -1; delimiter = raw.indexOf('](', delimiter + 1)) {
+  for (
+    let delimiter = raw.indexOf('](', searchFrom);
+    delimiter !== -1;
+    delimiter = raw.indexOf('](', delimiter + 1)
+  ) {
     const slot = destinationSlot(raw, delimiter, [url, encodeURI(url)]);
     if (slot === undefined) continue;
     const start = span.start + slot.at;
@@ -290,14 +331,77 @@ function insideSpan(spans: readonly DroppedSpan[], start: number, end: number): 
   return spans.some((span) => start < span.end && end > span.start);
 }
 
-/** The element one raw HTML node opens or closes, if it names one. */
+const isAsciiSpace = (code: number): boolean =>
+  code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d || code === 0x0c;
+
+/**
+ * Parse a raw HTML node that is exactly one tag and nothing else, in a single
+ * linear scan with no backtracking. A whole block that opens and closes an
+ * element is left to `neutralizedHtml`; `<`, `>`, and `/` inside quoted
+ * attribute values stay part of the tag, while a bare `<` or `>` rejects it.
+ */
 function htmlTagEdge(value: string): { name: string; closing: boolean; solo: boolean } | undefined {
-  const match = HTML_TAG_EDGE.exec(value);
-  if (match === null) return undefined;
-  const name = (match[2] ?? '').toLowerCase();
-  const closing = match[1] === '/';
-  const solo = !closing && wholeElement(name, match[3] === '/');
-  return { name, closing, solo };
+  const length = value.length;
+  if (length < 3 || value.charCodeAt(0) !== 0x3c || value.charCodeAt(length - 1) !== 0x3e) {
+    return undefined;
+  }
+  const bodyEnd = length - 1;
+  let cursor = 1;
+  while (cursor < bodyEnd && isAsciiSpace(value.charCodeAt(cursor))) cursor += 1;
+  let closing = false;
+  if (cursor < bodyEnd && value.charCodeAt(cursor) === 0x2f) {
+    closing = true;
+    cursor += 1;
+    while (cursor < bodyEnd && isAsciiSpace(value.charCodeAt(cursor))) cursor += 1;
+  }
+  const nameStart = cursor;
+  const first = cursor < bodyEnd ? value.charCodeAt(cursor) : -1;
+  if (!((first >= 0x41 && first <= 0x5a) || (first >= 0x61 && first <= 0x7a))) return undefined;
+  cursor += 1;
+  while (cursor < bodyEnd) {
+    const code = value.charCodeAt(cursor);
+    const isNameChar =
+      (code >= 0x41 && code <= 0x5a) ||
+      (code >= 0x61 && code <= 0x7a) ||
+      (code >= 0x30 && code <= 0x39) ||
+      code === 0x2d;
+    if (!isNameChar) break;
+    cursor += 1;
+  }
+  const name = value.slice(nameStart, cursor).toLowerCase();
+
+  let hasLeadingSpace = false;
+  while (cursor < bodyEnd && isAsciiSpace(value.charCodeAt(cursor))) {
+    hasLeadingSpace = true;
+    cursor += 1;
+  }
+  if (cursor === bodyEnd) return { name, closing, solo: !closing && wholeElement(name, false) };
+  if (value.charCodeAt(cursor) === 0x2f && cursor + 1 === bodyEnd) {
+    return { name, closing, solo: !closing && wholeElement(name, true) };
+  }
+  if (!hasLeadingSpace) return undefined;
+
+  let trailingEnd = bodyEnd;
+  while (trailingEnd > cursor && isAsciiSpace(value.charCodeAt(trailingEnd - 1))) trailingEnd -= 1;
+  let selfClosing = false;
+  while (cursor < trailingEnd) {
+    const code = value.charCodeAt(cursor);
+    if (code === 0x3c || code === 0x3e) return undefined;
+    if (code === 0x22 || code === 0x27) {
+      const close = value.indexOf(value[cursor]!, cursor + 1);
+      if (close === -1 || close >= trailingEnd) return undefined;
+      cursor = close + 1;
+      continue;
+    }
+    if (code === 0x2f && cursor + 1 === trailingEnd) {
+      if (trailingEnd !== bodyEnd) return undefined;
+      selfClosing = true;
+      cursor += 1;
+      break;
+    }
+    cursor += 1;
+  }
+  return { name, closing, solo: !closing && wholeElement(name, selfClosing) };
 }
 
 /**
