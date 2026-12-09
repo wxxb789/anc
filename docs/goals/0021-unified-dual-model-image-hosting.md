@@ -234,3 +234,57 @@ the same tree.
 - Non-Pagefind CSS: **13,437 B gzip** across 11 built sheets, below the 40 KB
   budget (the goal adds no stylesheet).
 - `git ls-files --eol` reports `i/lf` and `w/lf` for the changed files.
+
+## Simplification record (Stage 2)
+
+A reuse, quality, efficiency, and comment pass over `origin/main..HEAD` found
+the Stage 1 split sound — one preparation module, one request core, one pull
+module, one CLI module — and applied only changes that leave every output,
+error string, exit code, and request sequence as it was. No test was removed,
+weakened, or renamed. Stage boundary unchanged: one local commit on
+`wxxb789/anc-0021`, no push, no pull request, no merge, goal stays active.
+
+- `scripts/publish-media.ts`: the asset plan derives its deduplicated, sorted
+  URL list from `Set` and the default string sort (code-unit order, the same
+  order the removed comparator produced) instead of a seen-set beside a
+  custom comparator.
+- `scripts/media-cli.ts`: `runMediaCommand` now only parses, loads the
+  configuration, and dispatches; `runUpload`, `runCheck`, and `runPull` each
+  own one command. Upload stores one `StorageObject` per input and derives
+  `url`, `path`, `sha256`, `bytes`, and `mime` from it instead of keeping a
+  second copy of those fields.
+- `scripts/media-client.ts`: the network preflight is renamed
+  `preflightMedia`, ending its collision with the configuration validator's
+  `checkMedia`; `readBoundedText` delegates to `readBoundedBytes` instead of
+  repeating the retain path; `forEachLimited` carries one failure value
+  rather than a flag beside a value.
+- `scripts/media-pull.ts`: the reference `RegExp` is compiled once per
+  document rather than once per line, and `rewriteMediaReferences` takes the
+  scan `pullMedia` already made instead of scanning every note twice.
+- Comments: declaration-restating one-liners left the new modules, and
+  `bin/anc.mjs` regained the rationale Stage 1 dropped — why an unrecognised
+  `--media` value is never echoed back.
+
+### Verification
+
+Linux x64 (WSL Ubuntu 24.04 on ext4), Node v24.18.1, pnpm 11.18.0, on a
+committed snapshot of the worktree.
+
+- `pnpm run verify`: **113 files / 1,538 passed / 38 skipped**, exit 0.
+  `oxlint` reported 0 warnings and 0 errors; `astro check` reported 0 errors,
+  0 warnings and 2 hints over 303 files; the published build wrote
+  `search index ok: 10 pages indexed`, `output inventory ok: 60 files`,
+  `secret scan ok: 60 files, 0 findings` and
+  `residue scan ok: 40 files, 0 findings`.
+- `pnpm run build:fixture`: **113 files / 1,571 passed / 5 skipped**, exit 0.
+  The fixture build reported `search index ok: 56 pages indexed`,
+  `output inventory ok: 146 files`, `secret scan ok: 146 files, 0 findings`,
+  `fixture build ok`, and then restored the published build (10 pages, 60
+  files, residue 40 files / 0 findings).
+- Hand-written LOC: `bin/anc.mjs` 961, `scripts/media-client.ts` 741,
+  `scripts/media-pull.ts` 370, `scripts/media-cli.ts` 311,
+  `scripts/media-preparation.ts` 93, `scripts/publish-media.ts` 151; every
+  changed source file stays below 1,000.
+- Non-Pagefind CSS is untouched and the 40 KB gzip gate
+  (`tests/built-output.test.ts`) passed; `git ls-files --eol` reports `i/lf`
+  for the changed files.

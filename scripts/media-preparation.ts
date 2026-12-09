@@ -23,7 +23,6 @@ import type { SvgRenderLimits } from '../src/lib/svg-render.ts';
 /** The source-byte budget shared with `MEDIA_LIMITS.maxSourceBytes`. */
 export const MEDIA_SOURCE_BYTE_LIMIT = 32 * 1024 * 1024;
 
-/** One prepared local image and its canonical public identity. */
 export interface PreparedLocalMedia {
   readonly bytes: Buffer;
   readonly format: ImageFormat;
@@ -80,7 +79,6 @@ export async function prepareLocalMedia(
   return { ok: true, media: identityOf(prepared.image, sourceName) };
 }
 
-/** Attach the content-addressed URL to prepared bytes. */
 function identityOf(image: PreparedImage, sourceName: string): PreparedLocalMedia {
   const digest = createHash('sha256').update(image.bytes).digest('hex');
   return {

@@ -47,16 +47,13 @@ async function planObjects(
   limits: MediaPublishLimits,
 ): Promise<StorageObject[]> {
   const planned: StorageObject[] = [];
-  const seen = new Set<string>();
-  for (const asset of [...input.assets].sort((left, right) => (left.url < right.url ? -1 : left.url > right.url ? 1 : 0))) {
-    if (seen.has(asset.url)) continue;
-    seen.add(asset.url);
-    const parsed = parseAssetUrl(asset.url);
+  for (const url of [...new Set(input.assets.map((asset) => asset.url))].sort()) {
+    const parsed = parseAssetUrl(url);
     if (parsed === undefined) {
       throw new BuildFailure(
         'media-asset-url',
         'a declared image asset is not a canonical /_assets/<sha256>-<name> path',
-        `artifact asset URL was ${JSON.stringify(asset.url)}`,
+        `artifact asset URL was ${JSON.stringify(url)}`,
       );
     }
     const format = formatForExtension(parsed.fileName.slice(parsed.fileName.lastIndexOf('.')));
@@ -64,7 +61,7 @@ async function planObjects(
       throw new BuildFailure(
         'media-asset-url',
         'a declared image asset has an extension no published image format names',
-        `artifact asset URL was ${JSON.stringify(asset.url)}`,
+        `artifact asset URL was ${JSON.stringify(url)}`,
       );
     }
 
@@ -76,14 +73,14 @@ async function planObjects(
       throw new BuildFailure(
         'media-asset-staged',
         'a declared image asset is missing from the private staging directory',
-        `absent staged file for ${asset.url}`,
+        `absent staged file for ${url}`,
       );
     }
     if (!info.isFile()) {
       throw new BuildFailure(
         'media-asset-staged',
         'a declared image asset is not a regular file in the private staging directory',
-        `not a regular file: staged entry for ${asset.url}`,
+        `not a regular file: staged entry for ${url}`,
       );
     }
 
@@ -92,14 +89,14 @@ async function planObjects(
       throw new BuildFailure(
         'media-asset-staged',
         'a declared image asset is empty in the private staging directory',
-        `empty staged file for ${asset.url}`,
+        `empty staged file for ${url}`,
       );
     }
     if (bytes.length > limits.maxObjectBytes) {
       throw new BuildFailure(
         'media-asset-too-large',
         'a declared image asset exceeds the validated image size budget',
-        `${asset.url}: ${bytes.length} bytes, budget ${limits.maxObjectBytes}`,
+        `${url}: ${bytes.length} bytes, budget ${limits.maxObjectBytes}`,
       );
     }
     const digest = createHash('sha256').update(bytes).digest('hex');
@@ -107,13 +104,13 @@ async function planObjects(
       throw new BuildFailure(
         'media-asset-staged',
         'a declared image asset does not hash to the digest its content address names',
-        `${asset.url}: expected ${parsed.digest}, found ${digest}`,
+        `${url}: expected ${parsed.digest}, found ${digest}`,
       );
     }
 
     planned.push({
-      path: asset.url,
-      publicUrl: `${input.config.publicBaseUrl}${asset.url}`,
+      path: url,
+      publicUrl: `${input.config.publicBaseUrl}${url}`,
       digest,
       mime: imageMimeType(format),
       bytes,

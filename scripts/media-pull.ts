@@ -88,14 +88,10 @@ function codeRanges(line: string): [number, number][] {
 function scanLine(
   line: string,
   lineOffset: number,
-  origin: string,
+  pattern: RegExp,
   into: MediaReference[],
 ): void {
   const protectedRanges = codeRanges(line);
-  const pattern = new RegExp(
-    `${escapeRegExp(origin)}/_assets/([0-9a-f]{64})-([A-Za-z0-9._~%-]+)`,
-    'g',
-  );
   let cursor = 0;
   const scan = (from: number, to: number): void => {
     const segment = line.slice(from, to);
@@ -124,6 +120,10 @@ function scanLine(
 /** Every canonical hosted asset URL in Markdown outside fenced blocks and code spans. */
 export function scanMediaReferences(text: string, origin: string): MediaReference[] {
   const found: MediaReference[] = [];
+  const pattern = new RegExp(
+    `${escapeRegExp(origin)}/_assets/([0-9a-f]{64})-([A-Za-z0-9._~%-]+)`,
+    'g',
+  );
   let fence: { readonly marker: string; readonly length: number } | undefined;
   let offset = 0;
   while (offset <= text.length) {
@@ -144,7 +144,7 @@ export function scanMediaReferences(text: string, origin: string): MediaReferenc
       if (open !== undefined) {
         fence = { marker: open[0]!, length: open.length };
       } else {
-        scanLine(line, offset, origin, found);
+        scanLine(line, offset, pattern, found);
       }
     }
 
@@ -154,13 +154,13 @@ export function scanMediaReferences(text: string, origin: string): MediaReferenc
   return found;
 }
 
-/** Replace every scanned reference with the caller's local href. */
+/** Replace every scanned reference in `text` with the caller's local href. */
 export function rewriteMediaReferences(
   text: string,
   origin: string,
   hrefFor: (reference: MediaReference) => string,
+  references: readonly MediaReference[] = scanMediaReferences(text, origin),
 ): RewriteResult {
-  const references = scanMediaReferences(text, origin);
   if (references.length === 0) return { text, references: 0 };
   let cursor = 0;
   let rewritten = '';
@@ -346,7 +346,7 @@ export async function pullMedia(
       hrefs.set(reference.assetPath, href);
       return href;
     };
-    const rewritten = rewriteMediaReferences(source, config.publicBaseUrl, hrefFor);
+    const rewritten = rewriteMediaReferences(source, config.publicBaseUrl, hrefFor, references);
     referencesRewritten += rewritten.references;
     filesRewritten += 1;
     if (!options.dryRun) await writeFile(file, rewritten.text);

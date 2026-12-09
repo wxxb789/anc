@@ -35,7 +35,6 @@ export const MEDIA_PUBLISH_LIMITS: MediaPublishLimits = Object.freeze({
   maxObjectBytes: 32 * 1024 * 1024,
 });
 
-/** The bytes and public identity of one object. */
 export interface StorageObject {
   readonly path: string;
   readonly publicUrl: string;
@@ -69,7 +68,6 @@ const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
 const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
 const LISTING_MAX_BYTES = 1024 * 1024;
 
-/** Read the two credentials named by the configuration. */
 export function resolveMediaCredentials(
   config: MediaConfig,
   environment: NodeJS.ProcessEnv = process.env,
@@ -103,12 +101,10 @@ export function storageObjectUrl(config: MediaConfig, objectPath: string, query 
   return `${endpoint.protocol}//${endpoint.host}/${config.bucket}${objectPath}${query}`;
 }
 
-/** Build the public readback URL for one canonical asset path. */
 export function publicObjectUrl(config: MediaConfig, objectPath: string): string {
   return `${config.publicBaseUrl}${objectPath}`;
 }
 
-/** Create the SigV4 signer for this bucket's region and service. */
 export async function createSigner(config: MediaConfig, credentials: MediaCredentials): Promise<Signer> {
   const { AwsClient } = await import('aws4fetch');
   return new AwsClient({
@@ -119,7 +115,6 @@ export async function createSigner(config: MediaConfig, credentials: MediaCreden
   });
 }
 
-/** Release a response body without reading it. */
 export async function discard(response: Response): Promise<void> {
   try {
     await response.body?.cancel();
@@ -128,7 +123,6 @@ export async function discard(response: Response): Promise<void> {
   }
 }
 
-/** The media type of a `Content-Type` header, without parameters. */
 export function mediaType(header: string | null): string | undefined {
   if (header === null) return undefined;
   const type = header.split(';', 1)[0]?.trim().toLowerCase();
@@ -183,7 +177,6 @@ async function readBounded(
   };
 }
 
-/** Hash and count a response body without retaining the bytes. */
 export function readBoundedBody(
   response: Response,
   limit: number,
@@ -192,7 +185,6 @@ export function readBoundedBody(
   return readBounded(response, limit, overBudget, false);
 }
 
-/** Hash, count, and retain a response body within the budget. */
 export async function readBoundedBytes(
   response: Response,
   limit: number,
@@ -208,11 +200,9 @@ export async function readBoundedText(
   limit: number,
   overBudget: (bytes: number) => BuildFailure,
 ): Promise<string> {
-  const read = await readBounded(response, limit, overBudget, true);
-  return read.body!.toString('utf8');
+  return (await readBoundedBytes(response, limit, overBudget)).body.toString('utf8');
 }
 
-/** Send one signed request with `redirect: 'manual'`. */
 export async function signedFetch(
   signer: Signer,
   config: MediaConfig,
@@ -517,7 +507,6 @@ export async function verifyPublicContent(
   }
 }
 
-/** Prove what a reader receives at one repeated public URL. */
 export function verifyPublicObject(object: StorageObject, limits: MediaPublishLimits): Promise<void> {
   return verifyPublicContent(object.publicUrl, object.digest, object.bytes.length, object.mime, limits);
 }
@@ -529,24 +518,20 @@ export async function forEachLimited<T>(
   worker: (item: T) => Promise<void>,
 ): Promise<void> {
   let next = 0;
-  let failed: unknown;
-  let failureSeen = false;
+  let failure: { readonly error: unknown } | undefined;
   const runners = Array.from({ length: Math.max(1, Math.min(concurrency, items.length)) }, async () => {
-    while (!failureSeen && next < items.length) {
+    while (failure === undefined && next < items.length) {
       const item = items[next]!;
       next += 1;
       try {
         await worker(item);
       } catch (error) {
-        if (!failureSeen) {
-          failed = error;
-          failureSeen = true;
-        }
+        failure ??= { error };
       }
     }
   });
   await Promise.all(runners);
-  if (failureSeen) throw failed;
+  if (failure !== undefined) throw failure.error;
 }
 
 /** Upload or reuse every object, then verify every public URL. */
@@ -596,10 +581,8 @@ function firstListedKey(xml: string): string | undefined {
  * Read-only connectivity, credential, and public-domain check.
  *
  * The signed listing proves endpoint, bucket, and signature without writing.
- * When the bucket already holds an `_assets/` object, its public URL is fetched
- * and hashed; an empty bucket reports `existingAssetsChecked: 0`.
  */
-export async function checkMedia(
+export async function preflightMedia(
   config: MediaConfig,
   credentials: MediaCredentials,
   limits: MediaPublishLimits = MEDIA_PUBLISH_LIMITS,

@@ -8,9 +8,9 @@
 import { existsSync } from 'node:fs';
 import { lstat, readFile } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
-import { loadConfig } from './load-config.ts';
+import { loadConfig, type MediaConfig } from './load-config.ts';
 import {
-  checkMedia,
+  preflightMedia,
   publishObjects,
   resolveMediaCredentials,
   type StorageObject,
@@ -19,7 +19,7 @@ import { MEDIA_SOURCE_BYTE_LIMIT, prepareLocalMedia } from './media-preparation.
 import { pullMedia, type MediaPullSummary } from './media-pull.ts';
 import { BuildFailure } from './write-report.ts';
 
-export const MEDIA_USAGE = `anc media — host and archive referenced images
+const MEDIA_USAGE = `anc media — host and archive referenced images
 
 Usage
   anc media upload <file...> [--content <dir>] [--json] [--markdown]
@@ -109,7 +109,7 @@ function parseSubcommand(
   return { command, files, content, assetsDir, json, markdown, dryRun };
 }
 
-export function parseMediaArguments(argv: readonly string[]): ParsedMedia | 'help' {
+function parseMediaArguments(argv: readonly string[]): ParsedMedia | 'help' {
   const command = argv[0];
   if (command === undefined || command === '--help' || command === '-h') return 'help';
   if (command !== 'upload' && command !== 'check' && command !== 'pull') {
@@ -125,158 +125,137 @@ function markdownAlt(sourceName: string): string {
 }
 
 interface UploadItem {
-  readonly url: string;
-  readonly digest: string;
-  readonly mime: string;
-  readonly bytes: number;
+  readonly object: StorageObject;
   readonly width: number | null;
   readonly height: number | null;
   readonly sourceName: string;
 }
 
-export async function runMediaCommand(argv: readonly string[], context: MediaCliContext = {}): Promise<number> {
-  const write = context.write ?? ((line: string) => console.log(line));
-  const cwd = context.cwd ?? process.cwd();
-  const environment = context.environment ?? process.env;
+type ResolvedContext = Required<MediaCliContext>;
 
-  const parsed = parseMediaArguments(argv);
-  if (parsed === 'help') {
-    write(MEDIA_USAGE);
-    return argv.length === 0 ? 1 : 0;
+async function runUpload(
+  parsed: ParsedMedia,
+  mediaConfig: MediaConfig,
+  { cwd, environment, write }: ResolvedContext,
+): Promise<number> {
+  const credentials = resolveMediaCredentials(mediaConfig, environment);
+  const items: UploadItem[] = [];
+  const unique = new Map<string, StorageObject>();
+  for (const [position, file] of parsed.files.entries()) {
+    const absolute = resolve(cwd, file);
+    let info;
+    try {
+      info = await lstat(absolute);
+    } catch {
+      throw new BuildFailure(
+        'media-upload-input',
+        `image ${position + 1} could not be read as a regular file`,
+        'the input path did not exist',
+      );
+    }
+    if (!info.isFile()) {
+      throw new BuildFailure(
+        'media-upload-input',
+        `image ${position + 1} is not a regular file`,
+        'the input path was a symlink, directory, or other non-regular entry',
+      );
+    }
+    if (info.size > MEDIA_SOURCE_BYTE_LIMIT) {
+      throw new BuildFailure(
+        'media-upload-input',
+        `image ${position + 1} exceeds the validated image size budget`,
+        `${info.size} bytes, budget ${MEDIA_SOURCE_BYTE_LIMIT}`,
+      );
+    }
+    const bytes = await readFile(absolute);
+    const prepared = await prepareLocalMedia(bytes, basename(absolute));
+    if (!prepared.ok) {
+      throw new BuildFailure(
+        'media-image-refused',
+        `image ${position + 1} cannot be published (${prepared.reason})`,
+        `${prepared.reason}${prepared.detail === undefined ? '' : `: ${prepared.detail}`}`,
+      );
+    }
+    const media = prepared.media;
+    const object: StorageObject = {
+      path: media.url,
+      publicUrl: `${mediaConfig.publicBaseUrl}${media.url}`,
+      digest: media.digest,
+      mime: media.mime,
+      bytes: media.bytes as Buffer<ArrayBuffer>,
+    };
+    items.push({
+      object,
+      width: media.displayDimensions?.width ?? media.dimensions?.width ?? null,
+      height: media.displayDimensions?.height ?? media.dimensions?.height ?? null,
+      sourceName: basename(absolute),
+    });
+    unique.set(object.path, object);
   }
 
-  const contentDirectory = resolve(cwd, parsed.content ?? '.');
-  if (!existsSync(contentDirectory)) {
-    throw new BuildFailure(
-      'content-directory-not-found',
-      'content directory not found: the directory named by --content does not exist',
-      contentDirectory,
+  const published = await publishObjects(mediaConfig, credentials, [...unique.values()]);
+  const status = new Map(published.map((result) => [result.object.path, result.status]));
+
+  if (parsed.json) {
+    write(
+      JSON.stringify(
+        {
+          items: items.map((item) => ({
+            url: item.object.publicUrl,
+            path: item.object.path,
+            sha256: item.object.digest,
+            bytes: item.object.bytes.length,
+            mime: item.object.mime,
+            width: item.width,
+            height: item.height,
+            status: status.get(item.object.path)!,
+          })),
+        },
+        null,
+        2,
+      ),
+    );
+  } else if (parsed.markdown) {
+    for (const item of items) write(`![${markdownAlt(item.sourceName)}](${item.object.publicUrl})`);
+  } else {
+    for (const item of items) write(item.object.publicUrl);
+  }
+  return 0;
+}
+
+async function runCheck(
+  parsed: ParsedMedia,
+  mediaConfig: MediaConfig,
+  { environment, write }: ResolvedContext,
+): Promise<number> {
+  const credentials = resolveMediaCredentials(mediaConfig, environment);
+  const result = await preflightMedia(mediaConfig, credentials);
+  if (parsed.json) {
+    write(JSON.stringify(result, null, 2));
+  } else {
+    write(
+      `media check: ${result.provider} (region ${result.region}, addressing ${result.addressing}), ` +
+        `bucket ${result.bucket}`,
+    );
+    write(`storage endpoint: ${result.endpointReachable ? 'reachable' : 'unreachable'}`);
+    write(`credentials: ${result.credentialsValid ? 'valid' : 'rejected'}`);
+    write(
+      `public base url: ${result.publicBaseUrl} — ${
+        result.existingAssetsChecked === 0
+          ? 'no existing asset to verify'
+          : `${result.existingAssetsChecked} existing asset verified`
+      }`,
     );
   }
-  const config = loadConfig(contentDirectory);
-  if (config.media === undefined) {
-    throw new BuildFailure(
-      'media-config-missing',
-      'anc media requires a `media:` table in publish.config.yaml',
-    );
-  }
-  const mediaConfig = config.media;
+  return result.ok ? 0 : 1;
+}
 
-  if (parsed.command === 'upload') {
-    const credentials = resolveMediaCredentials(mediaConfig, environment);
-    const items: UploadItem[] = [];
-    const unique = new Map<string, StorageObject>();
-    for (const [position, file] of parsed.files.entries()) {
-      const absolute = resolve(cwd, file);
-      let info;
-      try {
-        info = await lstat(absolute);
-      } catch {
-        throw new BuildFailure(
-          'media-upload-input',
-          `image ${position + 1} could not be read as a regular file`,
-          'the input path did not exist',
-        );
-      }
-      if (!info.isFile()) {
-        throw new BuildFailure(
-          'media-upload-input',
-          `image ${position + 1} is not a regular file`,
-          'the input path was a symlink, directory, or other non-regular entry',
-        );
-      }
-      if (info.size > MEDIA_SOURCE_BYTE_LIMIT) {
-        throw new BuildFailure(
-          'media-upload-input',
-          `image ${position + 1} exceeds the validated image size budget`,
-          `${info.size} bytes, budget ${MEDIA_SOURCE_BYTE_LIMIT}`,
-        );
-      }
-      const bytes = await readFile(absolute);
-      const prepared = await prepareLocalMedia(bytes, basename(absolute));
-      if (!prepared.ok) {
-        throw new BuildFailure(
-          'media-image-refused',
-          `image ${position + 1} cannot be published (${prepared.reason})`,
-          `${prepared.reason}${prepared.detail === undefined ? '' : `: ${prepared.detail}`}`,
-        );
-      }
-      const media = prepared.media;
-      items.push({
-        url: media.url,
-        digest: media.digest,
-        mime: media.mime,
-        bytes: media.bytes.length,
-        width: media.displayDimensions?.width ?? media.dimensions?.width ?? null,
-        height: media.displayDimensions?.height ?? media.dimensions?.height ?? null,
-        sourceName: basename(absolute),
-      });
-      if (!unique.has(media.url)) {
-        unique.set(media.url, {
-          path: media.url,
-          publicUrl: `${mediaConfig.publicBaseUrl}${media.url}`,
-          digest: media.digest,
-          mime: media.mime,
-          bytes: media.bytes as Buffer<ArrayBuffer>,
-        });
-      }
-    }
-
-    const published = await publishObjects(mediaConfig, credentials, [...unique.values()]);
-    const status = new Map(published.map((result) => [result.object.path, result.status]));
-
-    if (parsed.json) {
-      write(
-        JSON.stringify(
-          {
-            items: items.map((item) => ({
-              url: `${mediaConfig.publicBaseUrl}${item.url}`,
-              path: item.url,
-              sha256: item.digest,
-              bytes: item.bytes,
-              mime: item.mime,
-              width: item.width,
-              height: item.height,
-              status: status.get(item.url)!,
-            })),
-          },
-          null,
-          2,
-        ),
-      );
-    } else if (parsed.markdown) {
-      for (const item of items) {
-        write(`![${markdownAlt(item.sourceName)}](${mediaConfig.publicBaseUrl}${item.url})`);
-      }
-    } else {
-      for (const item of items) write(`${mediaConfig.publicBaseUrl}${item.url}`);
-    }
-    return 0;
-  }
-
-  if (parsed.command === 'check') {
-    const credentials = resolveMediaCredentials(mediaConfig, environment);
-    const result = await checkMedia(mediaConfig, credentials);
-    if (parsed.json) {
-      write(JSON.stringify(result, null, 2));
-    } else {
-      write(
-        `media check: ${result.provider} (region ${result.region}, addressing ${result.addressing}), ` +
-          `bucket ${result.bucket}`,
-      );
-      write(`storage endpoint: ${result.endpointReachable ? 'reachable' : 'unreachable'}`);
-      write(`credentials: ${result.credentialsValid ? 'valid' : 'rejected'}`);
-      write(
-        `public base url: ${result.publicBaseUrl} — ${
-          result.existingAssetsChecked === 0
-            ? 'no existing asset to verify'
-            : `${result.existingAssetsChecked} existing asset verified`
-        }`,
-      );
-    }
-    return result.ok ? 0 : 1;
-  }
-
+async function runPull(
+  parsed: ParsedMedia,
+  mediaConfig: MediaConfig,
+  contentDirectory: string,
+  { write }: ResolvedContext,
+): Promise<number> {
   const summary: MediaPullSummary = await pullMedia(
     {
       contentDirectory,
@@ -296,4 +275,37 @@ export async function runMediaCommand(argv: readonly string[], context: MediaCli
     );
   }
   return 0;
+}
+
+export async function runMediaCommand(argv: readonly string[], context: MediaCliContext = {}): Promise<number> {
+  const resolved: ResolvedContext = {
+    write: context.write ?? ((line: string) => console.log(line)),
+    cwd: context.cwd ?? process.cwd(),
+    environment: context.environment ?? process.env,
+  };
+  const parsed = parseMediaArguments(argv);
+  if (parsed === 'help') {
+    resolved.write(MEDIA_USAGE);
+    return argv.length === 0 ? 1 : 0;
+  }
+
+  const contentDirectory = resolve(resolved.cwd, parsed.content ?? '.');
+  if (!existsSync(contentDirectory)) {
+    throw new BuildFailure(
+      'content-directory-not-found',
+      'content directory not found: the directory named by --content does not exist',
+      contentDirectory,
+    );
+  }
+  const mediaConfig = loadConfig(contentDirectory).media;
+  if (mediaConfig === undefined) {
+    throw new BuildFailure(
+      'media-config-missing',
+      'anc media requires a `media:` table in publish.config.yaml',
+    );
+  }
+
+  if (parsed.command === 'upload') return runUpload(parsed, mediaConfig, resolved);
+  if (parsed.command === 'check') return runCheck(parsed, mediaConfig, resolved);
+  return runPull(parsed, mediaConfig, contentDirectory, resolved);
 }

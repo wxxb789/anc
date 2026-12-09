@@ -243,6 +243,10 @@ function parseArguments(argv) {
         `${argument} needs ${key === 'media' ? 'a provider name' : 'a directory'}\n\n${USAGE}`,
       );
     }
+    // Not echoed even though it looks like a closed set: a mistyped value may
+    // be a path the user must not see reflected back, so the refusal names the
+    // supported values only. Refuse here so a typo cannot fall back to a local
+    // build.
     if (key === 'media' && value !== 'r2' && value !== 's3') {
       throw new BuildFailure(
         'unknown-media-provider',
