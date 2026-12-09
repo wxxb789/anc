@@ -1,8 +1,8 @@
 # 0020 — Built-in note cards, inline graph embeds, and M2 maps
 
-Status: active (implemented on branch `wxxb789/anc-0020`; not merged). Created:
-2026-12-09. Source: the `v0.0.5` reading-experience review's next step — richer
-reading surfaces that stay plain Markdown.
+Status: completed 2026-12-09. Created: 2026-12-09. Source: the `v0.0.5`
+reading-experience review's next step — richer reading surfaces that stay plain
+Markdown.
 
 ## Purpose and advance
 
@@ -28,10 +28,10 @@ constitution this extends; it completed on 2026-12-09 on `wxxb789/anc-0019`.
 
 ## Material scope and constraints
 
-- Governed by [`docs/core-design/README.md`](../core-design/README.md),
-  [`architecture.md`](../core-design/architecture.md) (Markdown longevity),
-  [`content-semantics.md`](../core-design/content-semantics.md) (embed
-  semantics), and [`build-and-runtime.md`](../core-design/build-and-runtime.md)
+- Governed by [`docs/core-design/README.md`](../../core-design/README.md),
+  [`architecture.md`](../../core-design/architecture.md) (Markdown longevity),
+  [`content-semantics.md`](../../core-design/content-semantics.md) (embed
+  semantics), and [`build-and-runtime.md`](../../core-design/build-and-runtime.md)
   (lazy Worker and tile disclosure).
 - `style-src 'self'` and `script-src 'self' 'wasm-unsafe-eval'` stay unchanged.
   No inline `<style>`, no inline `<script>`, no `style="…"` attribute, and no
@@ -177,8 +177,8 @@ describe them.
 
 ## Completion record
 
-Implementation: branch `wxxb789/anc-0020`. The goal remains active: this stage
-implements and verifies, and does not push, open a PR, merge, or archive.
+Implementation: branch `wxxb789/anc-0020`; archived before the pull request
+opened, on the completion record this file carries.
 
 ### What changed
 
