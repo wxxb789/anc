@@ -25,6 +25,7 @@ import { gunzipSync } from 'node:zlib';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
+import { markdownToMdast, type MdastNode } from 'satteri';
 import type { ContentEntry } from '../src/lib/schema.ts';
 import { loadArtifact } from '../src/lib/artifact-source.ts';
 import {
@@ -460,7 +461,7 @@ test('HTML comments, quoted angle brackets, and loose comparisons stay accurate 
   const index = renderLlmsIndex(SITE, [angled]);
   assert.ok(!index.includes('b -->'), 'an HTML comment left its tail in the index');
   assert.ok(
-    index.includes('Loose a &lt; b and c &gt; d; Tom &amp; Jerry &amp; Co.'),
+    index.includes('Loose a < b and c > d; Tom & Jerry & Co.'),
     'a loose comparison or an escaped ampersand in an excerpt was misread',
   );
 
@@ -468,7 +469,7 @@ test('HTML comments, quoted angle brackets, and loose comparisons stay accurate 
   assert.ok(text.startsWith('# Before after\n'), 'the comment or its tail survived in the heading');
   assert.ok(text.includes('> quoted\n'), 'a quoted `>` mishandled the summary tag');
   assert.ok(
-    text.includes('body a &lt; b and c &gt; d &amp; Tom &amp; Jerry'),
+    text.includes('body a < b and c > d & Tom & Jerry'),
     'a loose comparison or an escaped ampersand in an HTML block was misread',
   );
   assert.ok(text.includes('A paragraph keeps a < b and c > d as written.'), 'a paragraph comparison was rewritten');
@@ -513,16 +514,30 @@ test('nested non-text elements drop only their own subtree while keeping surroun
   }
 });
 
+function hasHtmlNode(node: MdastNode): boolean {
+  if (node.type === 'html') return true;
+  return 'children' in node && Array.isArray(node.children) && node.children.some(hasHtmlNode);
+}
+
 test('escaped HTML tags in raw blocks and metadata stay entity-encoded instead of becoming raw HTML', () => {
   const tricky = entry({
     slug: 'entities',
     title: 'Use &lt;iframe src="https://example.org/"&gt;&lt;/iframe&gt;',
-    excerpt: 'Avoid <div>&lt;script&gt;x&lt;/script&gt;</div> here.',
-    description: 'Note &lt;iframe src="https://example.org/"&gt;&lt;/iframe&gt; carefully.',
+    excerpt: 'Avoid <div>&lt;script&gt;x&lt;/script&gt;</div> and &#60;script&#62;y&#60;/script&#62; here.',
+    description:
+      'Note &lt;iframe src="https://example.org/"&gt;&lt;/iframe&gt; and &lt;https://evil.example&gt; carefully.',
     markdown: [
       '<div>&lt;iframe src="https://example.org/"&gt;&lt;/iframe&gt;</div>',
       '',
       '<div>&lt;script&gt;alert(1)&lt;/script&gt;</div>',
+      '',
+      '<div>&#x3C;script&#x3E;hex()&#x3C;/script&#x3E;</div>',
+      '',
+      '<div>&#60;script&#62;dec()&#60;/script&#62;</div>',
+      '',
+      '<div>&lt;https://evil.example&gt;</div>',
+      '',
+      '<div>&amp;lt;b&amp;gt;</div>',
     ].join('\n'),
   });
   const index = renderLlmsIndex(SITE, [tricky]);
@@ -533,27 +548,62 @@ test('escaped HTML tags in raw blocks and metadata stay entity-encoded instead o
     assert.ok(!output.includes('</iframe>'), 'an escaped </iframe> entity became a raw HTML tag');
     assert.ok(!output.includes('<script'), 'an escaped <script> entity became a raw HTML tag');
     assert.ok(!output.includes('</script>'), 'an escaped </script> entity became a raw HTML tag');
+    assert.ok(!output.includes('<https://evil.example'), 'an escaped autolink became a live autolink');
+    assert.ok(
+      !hasHtmlNode(markdownToMdast(output, { features: { gfm: true } })),
+      'satteri parsed an html node from selectively escaped output',
+    );
   }
   assert.ok(
-    index.includes('&lt;iframe src="https://example.org/"&gt;&lt;/iframe&gt;'),
+    index.includes('&lt;iframe src="https://example.org/">&lt;/iframe>'),
     'the index dropped the literal iframe text instead of keeping it entity-encoded',
   );
   assert.ok(
-    index.includes('Avoid &lt;script&gt;x&lt;/script&gt; here.'),
+    index.includes('Avoid &lt;script>x&lt;/script> and &lt;script>y&lt;/script> here.'),
     'the index dropped or unescaped the excerpt entity text',
   );
   assert.ok(
-    copy.includes('> Note &lt;iframe src="https://example.org/"&gt;&lt;/iframe&gt; carefully.\n'),
+    copy.includes('> Note &lt;iframe src="https://example.org/">&lt;/iframe> and &lt;https://evil.example> carefully.\n'),
     'the note copy summary did not keep the entity-encoded tag inert',
   );
   assert.ok(
-    copy.includes('&lt;iframe src="https://example.org/"&gt;&lt;/iframe&gt;'),
+    copy.includes('&lt;iframe src="https://example.org/">&lt;/iframe>'),
     'the note copy body did not keep the entity-encoded iframe inert',
   );
   assert.ok(
-    copy.includes('&lt;script&gt;alert(1)&lt;/script&gt;'),
+    copy.includes('&lt;script>alert(1)&lt;/script>'),
     'the note copy body did not keep the entity-encoded script inert',
   );
+  assert.ok(
+    copy.includes('&lt;script>hex()&lt;/script>') && copy.includes('&lt;script>dec()&lt;/script>'),
+    'numeric character references for <script> were not kept inert',
+  );
+  assert.ok(copy.includes('&lt;https://evil.example>'), 'an escaped autolink was lost');
+  assert.ok(copy.includes('&amp;lt;b&amp;gt;'), 'a double-escaped entity was decoded into a tag or single entity');
+});
+
+test('selective escaping preserves query-string URLs, code spans, and ordinary ampersands', () => {
+  const site: AgentSite = { ...SITE, title: 'Ops & SRE notes', description: 'Q&A about R&D.' };
+  const readable = entry({
+    slug: 'ops',
+    title: 'Why `a && b` short-circuits',
+    excerpt: 'See https://example.com/?a=1&b=2 for Ops & SRE.',
+    description: 'Explains `x < y && y > z`.',
+    tags: ['Ops & SRE', 'r&d'],
+    markdown: '<div>Tom & Jerry, https://example.com/?a=1&b=2</div>',
+  });
+  const index = renderLlmsIndex(site, [readable]);
+  const copy = renderAgentNoteMarkdown(site, readable, new Set(['ops']));
+
+  assert.ok(index.startsWith('# Ops & SRE notes\n\n> Q&A about R&D.\n'), 'site title or description mangled `&`');
+  assert.ok(
+    index.includes('- [Why `a && b` short-circuits](https://notes.example.org/notes/ops.md): See https://example.com/?a=1&b=2 for Ops & SRE.\n'),
+    'index mangled code span, query-string URL, or ordinary `&`',
+  );
+  assert.ok(copy.includes('# Why `a && b` short-circuits\n'), 'note heading mangled code span `&&`');
+  assert.ok(copy.includes('> Explains `x < y && y > z`.\n'), 'note summary mangled `<` or `&&` inside code span');
+  assert.ok(copy.includes('- Tags: Ops & SRE, r&d\n'), 'note tags mangled `&`');
+  assert.ok(copy.includes('Tom & Jerry, https://example.com/?a=1&b=2\n'), 'raw HTML prose mangled `&` or query string');
 });
 
 test('the inventory refuses a stray agent file when the build did not opt in', () => {

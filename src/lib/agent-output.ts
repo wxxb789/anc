@@ -78,18 +78,24 @@ const NON_TEXT_TAGS: readonly string[] = [
   'iframe', 'object', 'embed', 'form', 'svg', 'math', 'title',
 ];
 
+/** What `sanitize-html` escapes in text, read back as the characters it stood for. */
+const ESCAPED_ENTITY: Readonly<Record<string, string>> = { '&amp;': '&', '&lt;': '<', '&gt;': '>' };
+
 /**
  * The text an HTML fragment carries: every tag removed, every non-text body
- * dropped, comments gone, and HTML-significant characters (`&`, `<`, `>`) kept
- * entity-encoded so extracted text — including `&lt;iframe&gt;` — renders as
- * literal text in Markdown and never re-enters as a raw HTML tag.
+ * dropped, comments gone, and only markup-forming sequences (`&entity;` and
+ * tag/autolink-opening `<`) re-escaped so ordinary `&`, `<`, query-string URLs,
+ * and code spans stay verbatim while extracted tags stay inert in Markdown.
  */
 function htmlText(value: string): string {
   return sanitizeHtml(value, {
     allowedTags: [],
     allowedAttributes: {},
     nonTextTags: [...NON_TEXT_TAGS],
-  });
+  })
+    .replace(/&(?:amp|lt|gt);/g, (entity) => ESCAPED_ENTITY[entity] ?? entity)
+    .replace(/&(?=#?[A-Za-z0-9]+;)/g, '&amp;')
+    .replace(/<(?=[A-Za-z/!?])/g, '&lt;');
 }
 
 /** Published metadata as plain text: tags removed, non-text elements dropped with their bodies. */
@@ -166,11 +172,11 @@ const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 const INTERNAL_ROUTE = /^\/([^/?#\s]+)\/(#[^\s]*)?$/;
 
 /**
- * Raw HTML reduced to inert Markdown text: every tag is removed, every non-text
- * subtree (`<script>`, `<style>`, `<iframe>`, etc.) is dropped with its body
- * while surrounding prose in benign wrapper elements is preserved, and entity
- * encoding for `&`/`<`/`>` stays intact so decoded entities cannot become live
- * raw HTML tags.
+ * Raw HTML reduced to inert Markdown text: every tag is removed, every
+ * non-text subtree (`<script>`, `<style>`, `<iframe>`, etc.) is dropped with
+ * its body while surrounding prose in benign wrapper elements is preserved, and
+ * markup-forming entities/openers stay escaped so extracted text cannot become
+ * a live raw HTML tag or autolink.
  *
  * The text a tag leaves behind was never Markdown-parsed on the page — an HTML
  * block's body is literal — so it is escaped here before it lands in a Markdown

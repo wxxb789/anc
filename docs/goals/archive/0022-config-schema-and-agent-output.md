@@ -674,23 +674,27 @@ Stage 5b follow-up fixes on PR #85:
    benign wrapper elements (e.g. `<div>Important explanation<script>ignored()</script>More explanation</div>`),
    matching `sanitizeRenderedHtml()`; top-level non-text and void document-context
    elements still yield `''`.
-2. **Keep extracted HTML-significant characters entity-encoded (`htmlText`).**
-   Removed entity unescaping (`&amp;`/`&lt;`/`&gt;`) from `htmlText()` so
-   `sanitize-html`'s entity-encoded output stays inert in Markdown — preventing
-   `&lt;iframe ...&gt;&lt;/iframe&gt;` or `&lt;script&gt;...&lt;/script&gt;` in
-   raw HTML blocks or published metadata from becoming literal HTML tags in
-   `/llms.txt` or `/notes/<slug>.md`.
+2. **Selectively re-escape only markup-forming sequences (`htmlText`).**
+   After `sanitize-html` strips tags and non-text subtrees, `htmlText()` decodes
+   `&amp;`/`&lt;`/`&gt;` and re-escapes only entity-shaped `&`
+   (`&(?=#?[A-Za-z0-9]+;)`) followed by tag/autolink-opening `<`
+   (`<(?=[A-Za-z/!?])`). Extracted tags and autolinks
+   (`&lt;iframe ...&gt;&lt;/iframe&gt;`, `&lt;script&gt;`, `&#x3C;script&#x3E;`,
+   `&#60;script&#62;`, `&lt;https://evil.example&gt;`, `&amp;lt;b&amp;gt;`) stay
+   inert with zero `satteri` `html` nodes, while query-string URLs (`?a=1&b=2`),
+   code spans (`` `a && b` ``, `` `x < y && y > z` ``), loose comparisons
+   (`a < b and c > d`), and ordinary `&` titles/tags (`Ops & SRE`) stay verbatim.
 
 Linux x64 (WSL Ubuntu 24.04 on ext4), Node v24.18.1, pnpm 11.18.0, on a
 committed snapshot of the archived tree:
 
 - `pnpm run check:schema`: `schema ok: schema/publish-config.schema.json`.
-- `pnpm run verify`: **115 files / 1,580 passed / 38 skipped**, exit 0, with
+- `pnpm run verify`: **115 files / 1,581 passed / 38 skipped**, exit 0, with
   `oxlint` 0 warnings and 0 errors, `astro check` 0 errors and 2 hints, and the
   published build unchanged at `output inventory ok: 60 files`,
   `secret scan ok: 60 files, 0 findings`, `residue scan ok: 40 files, 0
   findings`.
-- `pnpm run build:fixture`: **115 files / 1,613 passed / 5 skipped**, exit 0,
+- `pnpm run build:fixture`: **115 files / 1,614 passed / 5 skipped**, exit 0,
   with `content ok: version=1 entries=32`, `output inventory ok: 146 files`,
   `secret scan ok: 146 files, 0 findings` and `fixture build ok`.
 - `pnpm run smoke:tarball`: passed — `tarball adoption smoke ok: 2 published
