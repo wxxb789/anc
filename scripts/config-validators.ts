@@ -12,7 +12,16 @@ import { THEME_PRESETS, isThemePreset } from '../src/lib/themes.ts';
 import { attributionProblem, tileTemplateProblem, type MapTilesConfig } from '../src/lib/map-tiles.ts';
 
 /** Every top-level key the config file may carry, in documented order. */
-export const KNOWN_KEYS = ['title', 'origin', 'exclude', 'language', 'theme', 'media', 'map'] as const;
+export const KNOWN_KEYS = [
+  'title',
+  'origin',
+  'exclude',
+  'language',
+  'theme',
+  'media',
+  'map',
+  'llms',
+] as const;
 
 /** Every key a `map:` table may carry. */
 export const MAP_KEYS = ['tiles', 'attribution'] as const;
@@ -30,7 +39,7 @@ export const MEDIA_KEYS = [
 ] as const;
 
 /** Every `media:` key the table must carry; `region` and `addressing` have defaults. */
-const MEDIA_REQUIRED_KEYS = [
+export const MEDIA_REQUIRED_KEYS = [
   'provider',
   'bucket',
   'endpoint',
@@ -62,9 +71,14 @@ export interface MediaConfig {
   readonly secretAccessKeyEnv: string;
 }
 
-const BUCKET_NAME = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
-const ENVIRONMENT_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const REGION_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
+/** Bucket-name shape, shared by this validator and the published JSON Schema. */
+export const BUCKET_NAME = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
+/** Environment-variable name shape, shared by this validator and the published JSON Schema. */
+export const ENVIRONMENT_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** Longest accepted environment-variable name. */
+export const ENVIRONMENT_NAME_MAX = 128;
+/** Region-slug shape, shared by this validator and the published JSON Schema. */
+export const REGION_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 /** True for plain objects (rejects arrays, null, Set, Map, etc.). */
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -193,10 +207,30 @@ export function checkTitle(value: unknown, line: number | undefined, issues: str
     details.push(`title = ${JSON.stringify(value)}`);
     return;
   }
+  if (value.length > FIELD_LIMITS.strings.title) {
+    issues.push(`${at}: is ${value.length} characters, over the ${FIELD_LIMITS.strings.title} character limit`);
+    details.push(`title = ${JSON.stringify(value)}`);
+    return;
+  }
   // oxlint-disable-next-line no-control-regex -- refusing them is the point
   if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(value)) {
     issues.push(`${at}: must not contain a control character — XML has no escape for one, so the feed would not parse`);
     details.push(`title = ${JSON.stringify(value)}`);
+  }
+}
+
+/** Validate a strict boolean switch; there is no truthy spelling in the accepted file. */
+export function checkBoolean(
+  value: unknown,
+  key: string,
+  line: number | undefined,
+  issues: string[],
+  details: string[],
+): void {
+  const at = line === undefined ? key : `${key} (line ${line})`;
+  if (typeof value !== 'boolean') {
+    issues.push(`${at}: must be true or false, found ${typeName(value)}`);
+    details.push(`${key} = ${JSON.stringify(value)}`);
   }
 }
 
@@ -417,7 +451,7 @@ export function checkMedia(
       details.push(`media.${key} = ${JSON.stringify(name)}`);
       continue;
     }
-    if (!ENVIRONMENT_NAME.test(name) || name.length > 128) {
+    if (!ENVIRONMENT_NAME.test(name) || name.length > ENVIRONMENT_NAME_MAX) {
       issues.push(
         `${where(key)}: must be an environment variable name — letters, digits, and ` +
           'underscores, not starting with a digit',

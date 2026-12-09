@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from '../src/lib/sqlite.ts';
 
 import { loadArtifact } from '../src/lib/artifact-source.ts';
+import { LLMS_PATH, agentNotePath, agentOutputEnabled } from '../src/lib/agent-output.ts';
 import { noteRoute, WITHHELD_ROUTE } from '../src/lib/route-path.ts';
 import {
   COLLECTIONS_SEGMENT,
@@ -110,6 +111,21 @@ function expectedHtml(artifact: ContentArtifact): Set<string> {
     continuation(base, facet.entries.length);
   }
   return new Set([...routes].map(htmlFile));
+}
+
+/**
+ * The opt-in agent-facing files, which exist exactly when the build opted in.
+ *
+ * Both directions matter and both are the generic loop's job: a missing member
+ * is a build that lost a file, and an unexpected one is a stray `llms.txt` or a
+ * Markdown copy of a note this build did not publish. Only
+ * `artifact.entries` are named, so a `.md` for a withheld or excluded note is
+ * never an expected member — it is an unexpected one, and the inventory fails.
+ */
+function agentOutputFiles(artifact: ContentArtifact): Set<string> {
+  const files = new Set<string>([LLMS_PATH.slice(1)]);
+  for (const entry of artifact.entries) files.add(agentNotePath(entry.slug).slice(1));
+  return files;
 }
 
 function inflateIfGzip(bytes: Buffer): Buffer {
@@ -377,8 +393,19 @@ function pagefindFiles(root: string, actual: readonly string[]): Set<string> {
   return allowed;
 }
 
+/** Options a caller already knows, rather than reading from the build environment. */
+export interface InventoryOptions {
+  /** Whether the build opted into `/llms.txt` and `/notes/<slug>.md`; defaults to the environment switch. */
+  readonly agentOutput?: boolean;
+}
+
 /** Assert every final file belongs to one public route or one generated namespace. */
-export function assertOutputInventory(root: string, artifact: ContentArtifact, workspace?: string): number {
+export function assertOutputInventory(
+  root: string,
+  artifact: ContentArtifact,
+  workspace?: string,
+  options: InventoryOptions = {},
+): number {
   let actual: string[];
   try {
     actual = filesUnder(root);
@@ -409,11 +436,13 @@ export function assertOutputInventory(root: string, artifact: ContentArtifact, w
   }
 
   const html = expectedHtml(artifact);
+  const agentOutput = options.agentOutput ?? agentOutputEnabled();
   const exact = new Set<string>([
     ...html,
     ...staticPublic,
     ...GENERATED_FILES,
     ...PAGEFIND_RUNTIME,
+    ...(agentOutput ? agentOutputFiles(artifact) : []),
     ...snapshotOutput(root, workspace),
     ...wasmOutput(root, workspace),
     ...assetOutput(root, artifact),

@@ -59,6 +59,23 @@ To call the binary directly instead, use `pnpm exec anc`, or `npx @wxxb789/anc` 
 Everything below is written as `anc <command>`, meaning whichever of those you use.
 `anc --version` prints the version you are running.
 
+**Editor completion for `publish.config.yaml`.** The package ships a JSON Schema for the
+configuration file, generated from the validator that enforces it, at
+`node_modules/@wxxb789/anc/schema/publish-config.schema.json` (also exported as
+`@wxxb789/anc/schema/publish-config.schema.json`). Point your editor at it and every key,
+enum, and bound is completed and checked as you type:
+
+```yaml
+# yaml-language-server: $schema=./node_modules/@wxxb789/anc/schema/publish-config.schema.json
+title: My Notes
+origin: https://notes.example.org/
+```
+
+The loader remains the authority: the schema carries the shape it can express, and the
+settings that need a URL parser or a cross-field comparison (a bare origin, the `r2.dev`
+refusal, two distinct credential variables) are still refused at build time with the same
+messages.
+
 To try an unreleased commit, run from a checkout against your notes elsewhere, or install the
 tarball the repository builds:
 
@@ -676,6 +693,28 @@ named by `scripts/scan-secrets.ts` on `PATH`. It scans raw output plus explicitl
 with findings redacted. It qualifies a build for deployment; it does not deploy anything. The
 Linux Action installs a checksum-pinned scanner before reading notes, always uses release mode,
 and has no switch that disables either gate.
+
+## Machine-readable copies (opt-in)
+
+An assistant asked to read your site gets HTML. If you want it to read the same content the
+pages publish — and nothing else — set one key in `publish.config.yaml`:
+
+```yaml
+llms: true
+```
+
+The build then writes `/llms.txt`, an index of every published note in the
+[llms.txt](https://llmstxt.org/) shape, and one `/notes/<slug>.md` per published note. It is
+off by default: with the key absent or `false`, neither file exists, and a stray one fails the
+build's output inventory rather than shipping.
+
+The copies are projected from the published content, not copied from your repository. A copy
+carries the note's public title, description or excerpt, canonical URL, dates, collection,
+language, tags, and aliases — never your frontmatter, never a withheld note's title or body,
+never a local path. Its body is the resolved Markdown: wikilinks are already public links,
+links to withheld notes point at `/private/`, images point at their published `_assets/` URL
+(or your configured media domain), and raw HTML is reduced to plain text. Both files end up in
+the output inventory, the residue scan, and the secret scan like every other published file.
 
 ## Hosting it
 

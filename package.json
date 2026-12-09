@@ -39,12 +39,14 @@
     "anc": "bin/anc.mjs"
   },
   "exports": {
+    "./schema/publish-config.schema.json": "./schema/publish-config.schema.json",
     "./package.json": "./package.json"
   },
   "files": [
     "astro.config.mjs",
     "bin",
     "public",
+    "schema",
     "scripts",
     "src",
     "tsconfig.json",
@@ -87,6 +89,8 @@
     "dev": "astro dev",
     "validate:content": "node scripts/validate-content.ts",
     "emit:redirects": "node scripts/emit-redirects.ts",
+    "generate:schema": "node scripts/config-schema.ts --write",
+    "check:schema": "node scripts/config-schema.ts --check",
     "check": "astro check",
     "lint": "oxlint",
     "test": "vitest run --maxWorkers=4",

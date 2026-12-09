@@ -15,10 +15,12 @@ import {
   SITE_THEME_VARIABLE,
   type ThemePreset,
 } from '../src/lib/themes.ts';
+import { AGENT_OUTPUT_VARIABLE } from '../src/lib/agent-output.ts';
 import { BuildFailure } from './write-report.ts';
 import type { ExclusionOptions } from './markdown-to-artifact.ts';
 import {
   KNOWN_KEYS,
+  checkBoolean,
   checkExclude,
   checkLanguage,
   checkMap,
@@ -69,6 +71,8 @@ export interface LoadedConfig {
   media: MediaConfig | undefined;
   /** Opt-in tile source for `geojson` and `map` blocks; absent means no tile URL ships. */
   map: MapTilesConfig | undefined;
+  /** Opt-in agent-facing output: `/llms.txt` and one `/notes/<slug>.md` per published note. */
+  llms: boolean;
 }
 
 /** Neutral default title for unconfigured repositories. */
@@ -83,6 +87,7 @@ export const DEFAULTS: LoadedConfig = Object.freeze({
   theme: DEFAULT_THEME_PRESET,
   media: undefined,
   map: undefined,
+  llms: false,
 });
 
 function freshDefaults(): LoadedConfig {
@@ -296,6 +301,7 @@ export function parseConfig(text: string): LoadedConfig {
     const mapMeta = inspectTableNodes(document, 'map', lineCounter);
     map = checkMap(table['map'], lines.get('map'), mapMeta.lines, mapMeta.eatenTags, issues, details);
   }
+  if ('llms' in table) checkBoolean(table['llms'], 'llms', lines.get('llms'), issues, details);
   if ('exclude' in table) {
     const excludeMeta = inspectExcludeNodes(document, lineCounter);
     checkExclude(
@@ -318,6 +324,7 @@ export function parseConfig(text: string): LoadedConfig {
     theme: 'theme' in table ? (table['theme'] as ThemePreset) : DEFAULTS.theme,
     media,
     map,
+    llms: 'llms' in table ? (table['llms'] as boolean) : DEFAULTS.llms,
   };
 }
 
@@ -365,9 +372,16 @@ export function exclusionOptions(config: LoadedConfig): ExclusionOptions {
 /** Environment variable naming the directory holding the user's config for Astro builds. */
 export const CONFIG_DIRECTORY_VARIABLE = 'PUBLISH_CONFIG_DIR';
 
-/** Resolve build configuration from the environment and publish site language/theme env vars. */
-export function configForBuild(): LoadedConfig {
-  const config = loadConfig(process.env[CONFIG_DIRECTORY_VARIABLE] || process.cwd());
+/**
+ * Publish one loaded configuration as the environment every later step reads.
+ *
+ * The page modules, the agent-output emitter, the output inventory, and the
+ * residue phase are separate processes (or separate module graphs), and this is
+ * the channel between them. Every value written here comes from the `config`
+ * argument; an omitted byte is a `delete` rather than a leftover, because an
+ * empty shell variable is how a caller unsets one for a single command.
+ */
+export function applyBuildEnvironment(config: LoadedConfig): void {
   if (config.language === undefined) delete process.env[SITE_LANGUAGE_VARIABLE];
   else process.env[SITE_LANGUAGE_VARIABLE] = config.language;
   process.env[SITE_THEME_VARIABLE] = config.theme;
@@ -378,6 +392,14 @@ export function configForBuild(): LoadedConfig {
     process.env[MAP_TILES_VARIABLE] = config.map.tiles;
     process.env[MAP_ATTRIBUTION_VARIABLE] = config.map.attribution;
   }
+  if (config.llms) process.env[AGENT_OUTPUT_VARIABLE] = '1';
+  else delete process.env[AGENT_OUTPUT_VARIABLE];
+}
+
+/** Resolve build configuration from the environment and publish the build-environment values. */
+export function configForBuild(): LoadedConfig {
+  const config = loadConfig(process.env[CONFIG_DIRECTORY_VARIABLE] || process.cwd());
+  applyBuildEnvironment(config);
   return config;
 }
 

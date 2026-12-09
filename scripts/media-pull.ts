@@ -18,7 +18,7 @@ import {
   readBoundedBytes,
   type MediaPublishLimits,
 } from './media-client.ts';
-import { codeSourceRanges, insideRanges } from './markdown-span-edits.ts';
+import { codeSourceRanges, insideRanges } from '../src/lib/markdown-span-edits.ts';
 import { BuildFailure } from './write-report.ts';
 
 export interface MediaPullOptions {

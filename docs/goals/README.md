@@ -213,7 +213,15 @@ unrelated product requirements are complete. SQLite/WASM remains required for
 
 ## Active goals
 
-No goal is active.
+[0022 — Source-derived configuration schema and opt-in sanitized agent
+output](0022-config-schema-and-agent-output.md) is implemented on branch
+`wxxb789/anc-0022` and awaiting review and merge. It generates
+`schema/publish-config.schema.json` from the configuration validator, gates it
+against byte drift inside `pnpm run verify`, ships and exports it, and adds one
+opt-in switch (`llms: true`) that emits `/llms.txt` and one
+`/notes/<slug>.md` per published note as a projection of the validated compiler
+IR — covered by the output inventory, residue scan, and secret scan in both
+states.
 
 Release authorization, hosting, and npm registry publication remain separate
 owner actions.

@@ -80,7 +80,8 @@
  * is the same defect one layer up: it would carry this repository's absolute
  * paths and its original sources into a stranger's `node_modules`. Declarations
  * are dead weight — nothing consumes this package as a library, which is why
- * `exports` deliberately exposes only `./package.json`.
+ * `exports` exposes only `./package.json` and the configuration schema an
+ * editor reads by path.
  *
  * `erasableSyntaxOnly` is set so that compiling cannot quietly admit a construct
  * the in-repo `node --experimental-strip-types` path would reject. Without it

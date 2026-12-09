@@ -44,6 +44,12 @@ const STEPS: readonly (readonly [string, ...string[]])[] = [
   // corpus exercises the same emission step the packaged build runs.
   ['node', 'scripts/copy-assets.ts'],
   ['node', 'scripts/emit-redirects.ts'],
+  // The opt-in agent output: silent for this fixture, because the repository
+  // root carries no `publish.config.yaml` and the step therefore writes nothing
+  // — the enabled path is exercised end to end by `tests/agent-output.test.ts`
+  // and by the packaged smoke, which do configure it. Present here so the
+  // fixture chain and `pnpm run build` run the same steps.
+  ['node', 'scripts/emit-agent-output.ts'],
   // `scripts/run-pagefind.ts` rather than `pnpm exec pagefind --site dist`,
   // which is what this line used to be. The two are not the same command: the
   // script passes `excludeSelectors: ['.heading-anchor']` and the bare CLI

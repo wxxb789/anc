@@ -1,0 +1,504 @@
+/**
+ * The opt-in agent-facing output: `/llms.txt` and `/notes/<slug>.md`.
+ *
+ * Three properties decide whether this feature is safe to ship, and each is
+ * asserted over the artifact rather than over source text:
+ *
+ * 1. **Off is the default, and off means absent.** A build that did not opt in
+ *    writes neither name, and the output inventory refuses either name if it
+ *    appears anyway.
+ * 2. **The copies are projections, not transcriptions.** The body carries no
+ *    frontmatter, no withheld content, no unresolved wikilink outside code, no
+ *    raw HTML element, and no relative route the reader cannot follow — because
+ *    it is rendered from `ContentEntry`, which the producer already resolved.
+ * 3. **Every gate sees them.** The inventory owns their exact set, the residue
+ *    scan reads `.md` and `.txt` with Markdown's code regions exempted, and the
+ *    secret scan reads them like any other file.
+ */
+
+import { spawnSync } from 'node:child_process';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { get as httpGet } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
+import assert from 'node:assert/strict';
+import { test } from 'vitest';
+
+import type { ContentEntry } from '../src/lib/schema.ts';
+import { loadArtifact } from '../src/lib/artifact-source.ts';
+import {
+  AGENT_OUTPUT_VARIABLE,
+  agentNotePath,
+  agentOutputEnabled,
+  renderAgentNoteMarkdown,
+  renderLlmsIndex,
+  type AgentSite,
+} from '../src/lib/agent-output.ts';
+import { emitAgentOutput } from '../scripts/emit-agent-output.ts';
+import { assertOutputInventory } from '../scripts/verify-output-inventory.ts';
+import { assertNoResidue, scanResidue } from '../scripts/scan-residue.ts';
+import { scanSecrets } from '../scripts/scan-secrets.ts';
+import { BuildFailure } from '../scripts/write-report.ts';
+import { startPreview } from '../scripts/preview-site.ts';
+import { PNG_UNICODE } from './support/media.ts';
+
+const ROOT = fileURLToPath(new URL('../', import.meta.url));
+const DIST = join(ROOT, 'dist');
+const BINARY = join(ROOT, 'bin/anc.mjs');
+const ARTIFACT = loadArtifact();
+
+/** This project's own name, read from the manifest rather than spelled. */
+const MANIFEST = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { name: string };
+const OWN_NAME = MANIFEST.name.replace(/^@[^/]+\//, '');
+const OWN_NAME_TOKEN = new RegExp(
+  `(?:^|[^a-z0-9_])${OWN_NAME.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)}(?:[^a-z0-9_]|$)`,
+  'i',
+);
+
+const SITE: AgentSite = {
+  title: 'Field Notes',
+  description: 'A collection of notes, published as static pages.',
+  origin: 'https://notes.example.org',
+  language: 'en',
+};
+
+function entry(overrides: Partial<ContentEntry> & Pick<ContentEntry, 'slug' | 'title'>): ContentEntry {
+  return { excerpt: '', markdown: '', outgoing: [], backlinks: [], ...overrides };
+}
+
+/** A temporary directory removed however the callback returns. */
+function scratch<T>(prefix: string, body: (directory: string) => T): T {
+  const directory = mkdtempSync(join(tmpdir(), prefix));
+  try {
+    return body(directory);
+  } finally {
+    rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+}
+
+/** Copy the built site so a case can add or remove one member without touching `dist/`. */
+function copyDist(): string {
+  const root = mkdtempSync(join(tmpdir(), 'agent-output-dist-'));
+  cpSync(DIST, root, { recursive: true });
+  return root;
+}
+
+function inventoryFailure(root: string, agentOutput: boolean): BuildFailure {
+  try {
+    assertOutputInventory(root, ARTIFACT, undefined, { agentOutput });
+  } catch (error) {
+    assert.ok(error instanceof BuildFailure, 'the inventory failure lost its disclosure-checked type');
+    assert.equal(error.code, 'output-inventory-mismatch');
+    return error;
+  }
+  assert.fail('expected the output inventory to fail');
+}
+
+test('the switch is off unless the build environment says otherwise', () => {
+  assert.equal(agentOutputEnabled({}), false);
+  assert.equal(agentOutputEnabled({ [AGENT_OUTPUT_VARIABLE]: '' }), false);
+  assert.equal(agentOutputEnabled({ [AGENT_OUTPUT_VARIABLE]: 'true' }), false);
+  assert.equal(agentOutputEnabled({ [AGENT_OUTPUT_VARIABLE]: '1' }), true);
+});
+
+test('the index lists published notes, grouped, with absolute percent-encoded links', () => {
+  const entries = [
+    entry({ slug: 'beta', title: 'Beta [draft]', excerpt: 'Second\nnote.', collection: 'journal' }),
+    entry({ slug: '日记-今天', title: '日记 今天', markdown: 'x', collection: 'journal' }),
+    entry({ slug: 'alpha', title: 'Alpha', excerpt: '' }),
+  ];
+  const index = renderLlmsIndex(SITE, entries);
+
+  assert.ok(index.startsWith('# Field Notes\n'), 'the index does not open with the site title');
+  assert.ok(index.includes('> A collection of notes, published as static pages.\n'), 'the blockquote is missing');
+  assert.ok(index.indexOf('## Notes') < index.indexOf('## journal'), 'the ungrouped section is not first');
+  assert.ok(
+    index.includes('- [Alpha](https://notes.example.org/notes/alpha.md)\n'),
+    'an empty excerpt was followed by a colon',
+  );
+  assert.ok(
+    index.includes('- [Beta \\[draft\\]](https://notes.example.org/notes/beta.md): Second note.'),
+    'the entry line is not a link with its excerpt on one line',
+  );
+  assert.ok(
+    index.includes('](https://notes.example.org/notes/%E6%97%A5%E8%AE%B0-%E4%BB%8A%E5%A4%A9.md)'),
+    'a non-ASCII slug was not percent-encoded like the sitemap',
+  );
+  assert.ok(index.endsWith('\n') && !index.includes('\r'), 'the index is not LF text ending in one newline');
+});
+
+test('the index is flat with no collection, and empty for an empty corpus', () => {
+  const flat = renderLlmsIndex(SITE, [entry({ slug: 'only', title: 'Only', markdown: 'x' })]);
+  assert.ok(flat.includes('## Notes\n\n- [Only]'), 'a corpus without collections did not use the flat section');
+  assert.equal(flat.match(/^## /gm)?.length, 1, 'a flat index emitted more than one section');
+  assert.ok(!renderLlmsIndex(SITE, []).includes('## '), 'an empty corpus emitted a section heading');
+
+  const localized = renderLlmsIndex(
+    { ...SITE, language: 'zh-CN' },
+    [entry({ slug: 'only', title: 'Only', markdown: 'x' })],
+  );
+  assert.ok(localized.includes('## 笔记'), 'the section heading did not follow the site language');
+});
+
+test('a note copy carries public fields, resolved routes, and no raw HTML', () => {
+  const markdown = [
+    'A link to [[beta]] and a withheld target [[secret]].',
+    '',
+    'Inline `[[x]]` in code stays as written.',
+    '',
+    '```text',
+    '[[fenced]]',
+    '```',
+    '',
+    '<div class="frame">kept text</div>',
+    '',
+    '<script>window.alert("nope")</script>',
+    '',
+    '![chart](/_assets/abc-chart.png)',
+    '',
+    '[relative](../elsewhere/)',
+    '',
+    '[asset](/_assets/abc-chart.png)',
+  ]
+    .join('\n')
+    .replace('[[beta]]', '[beta](/beta/)')
+    .replace('[[secret]]', '[secret](/private/)');
+  const text = renderAgentNoteMarkdown(
+    SITE,
+    entry({
+      slug: 'alpha',
+      title: 'Alpha',
+      excerpt: 'The first note.',
+      description: 'A description.',
+      created: '2026-01-01',
+      updated: '2026-01-02',
+      collection: 'journal',
+      language: 'en',
+      tags: ['one', 'two'],
+      aliases: ['first'],
+      markdown,
+    }),
+    new Set(['alpha', 'beta']),
+  );
+
+  assert.ok(text.startsWith('# Alpha\n'), 'the copy does not open with the title');
+  assert.ok(text.includes('> A description.\n'), 'the summary prefers the description');
+  assert.ok(text.includes('- Canonical: https://notes.example.org/notes/alpha/'), 'the canonical URL is missing');
+  assert.ok(text.includes('- Created: 2026-01-01') && text.includes('- Updated: 2026-01-02'));
+  assert.ok(text.includes('- Collection: journal') && text.includes('- Language: en'));
+  assert.ok(text.includes('- Tags: one, two') && text.includes('- Aliases: first'));
+
+  assert.ok(text.includes('[beta](https://notes.example.org/notes/beta/)'), 'a published route was not rewritten');
+  assert.ok(text.includes('[secret](https://notes.example.org/private/)'), 'a withheld link lost its route');
+  assert.ok(text.includes('`[[x]]`'), 'an inline code span was rewritten');
+  assert.ok(text.includes('```text\n[[fenced]]\n```'), 'a fenced code block was rewritten');
+  assert.ok(!text.includes('<div'), 'a raw HTML tag survived');
+  assert.ok(text.includes('kept text'), 'a raw HTML block lost its text');
+  assert.ok(!text.includes('<script'), 'a raw script block survived');
+  assert.ok(!text.includes('window.alert'), 'a raw script body survived');
+  assert.ok(
+    text.includes('![chart](https://notes.example.org/_assets/abc-chart.png)'),
+    'a local image was not made absolute',
+  );
+  assert.ok(
+    text.includes('[relative](https://notes.example.org/notes/elsewhere/)'),
+    'a relative destination was not resolved against the note page',
+  );
+  assert.ok(text.includes('[asset](https://notes.example.org/_assets/abc-chart.png)'), 'a link to an asset is not absolute');
+  assert.ok(!text.includes('](/'), 'a root-relative destination survived');
+  assert.ok(text.endsWith('\n') && !text.includes('\r'), 'the copy is not LF text ending in one newline');
+});
+
+test('an image served from a configured media origin uses that origin', () => {
+  const text = renderAgentNoteMarkdown(
+    { ...SITE, mediaOrigin: 'https://media.example.org' },
+    entry({ slug: 'alpha', title: 'Alpha', markdown: '![chart](/_assets/abc-chart.png)\n' }),
+    new Set(['alpha']),
+  );
+  assert.ok(
+    text.includes('](https://media.example.org/_assets/abc-chart.png)'),
+    'the delivered media origin was not used for an image',
+  );
+});
+
+test('raw HTML in published metadata is reduced to text in both files', () => {
+  const raw = entry({
+    slug: 'raw',
+    title: 'Raw <b>bold</b>',
+    excerpt: 'A <script>bad()</script> note.',
+    markdown: 'x',
+  });
+  const index = renderLlmsIndex(SITE, [raw]);
+  assert.ok(!index.includes('<'), 'raw HTML survived into the index');
+  assert.ok(!index.includes('bad()'), 'a script body survived into the index');
+  assert.ok(index.includes('Raw bold'), 'a tag was removed with its text');
+
+  const copy = renderAgentNoteMarkdown(SITE, raw, new Set(['raw']));
+  assert.ok(!copy.includes('<b>'), 'raw HTML survived into the note copy header');
+  assert.ok(!copy.includes('bad()'), 'a script body survived into the note copy header');
+});
+
+test('the inventory refuses a stray agent file when the build did not opt in', () => {
+  const root = copyDist();
+  try {
+    writeFileSync(join(root, 'llms.txt'), '# stray\n', 'utf8');
+    const failure = inventoryFailure(root, false);
+    assert.match(failure.detail, /llms\.txt/, 'the stray index was not named');
+    rmSync(join(root, 'llms.txt'));
+
+    const slug = ARTIFACT.entries[0]!.slug;
+    writeFileSync(join(root, ...agentNotePath(slug).slice(1).split('/')), '# stray\n', 'utf8');
+    const noteFailure = inventoryFailure(root, false);
+    assert.match(noteFailure.detail, new RegExp(agentNotePath(slug).slice(1).replaceAll('/', '\\/')), 'the stray copy was not named');
+    rmSync(join(root, ...agentNotePath(slug).slice(1).split('/')));
+    assert.ok(assertOutputInventory(root, ARTIFACT, undefined, { agentOutput: false }) > 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test('the inventory owns the exact published set when the build opted in', () => {
+  const root = copyDist();
+  try {
+    const emitted = emitAgentOutput(root, { enabled: true });
+    assert.equal(emitted.notes, ARTIFACT.entries.length, 'the emitter did not cover every published note');
+    assert.ok(existsSync(join(root, 'llms.txt')), 'the emitter wrote no index');
+    assert.ok(assertOutputInventory(root, ARTIFACT, undefined, { agentOutput: true }) > 0);
+
+    const slug = ARTIFACT.entries[0]!.slug;
+    const path = join(root, ...agentNotePath(slug).slice(1).split('/'));
+    const bytes = readFileSync(path);
+    rmSync(path);
+    const missing = inventoryFailure(root, true);
+    assert.match(missing.detail, new RegExp(agentNotePath(slug).slice(1).replaceAll('/', '\\/')), 'the missing copy was not named');
+    writeFileSync(path, bytes);
+
+    writeFileSync(join(root, 'notes', 'withheld.md'), '# withheld\n', 'utf8');
+    const extra = inventoryFailure(root, true);
+    assert.match(extra.detail, /notes\\\/withheld\.md|notes\/withheld\.md/, 'an unpublished copy was accepted');
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test('the residue scan reads .txt and .md, and exempts Markdown code regions', () => {
+  scratch('agent-residue-', (directory) => {
+    writeFileSync(join(directory, 'index.html'), '<h1>built</h1>\n', 'utf8');
+    writeFileSync(join(directory, 'llms.txt'), '# Notes\n\n- [Alpha](/notes/alpha.md): the first note.\n', 'utf8');
+    mkdirSync(join(directory, 'notes'));
+    writeFileSync(
+      join(directory, 'notes', 'alpha.md'),
+      '# Alpha\n\nA documented wikilink: `[[not a link]]`.\n\n```text\n[[also not a link]]\n```\n',
+      'utf8',
+    );
+    const clean = scanResidue(directory);
+    assert.deepEqual(clean.findings, [], `a Markdown code region was reported as residue: ${clean.findings.join('; ')}`);
+    assert.ok(clean.scannedCount >= 3, 'the scan did not read the new members');
+
+    writeFileSync(join(directory, 'llms.txt'), '# Notes\n\nSee javascript:alert(1) for the scheme.\n', 'utf8');
+    writeFileSync(join(directory, 'notes', 'beta.md'), '# Beta\n\nA stray [[wikilink]] in prose.\n', 'utf8');
+    const reported = scanResidue(directory);
+    assert.equal(reported.findings.length, 2, `expected the two planted markers, got: ${reported.findings.join('; ')}`);
+    assert.ok(reported.findings.some((finding) => finding.startsWith('llms.txt')), 'the .txt marker was not caught');
+    assert.ok(
+      reported.findings.some((finding) => finding.startsWith('notes/beta.md')),
+      'the .md prose marker was not caught',
+    );
+  });
+});
+
+test('the secret scan reads llms.txt and notes/<slug>.md', () => {
+  scratch('agent-secrets-', (directory) => {
+    const first = 'ghp_4fJ9xQ2mN7vL5sT8yR1cW6kP3dH0bA9eZ7uC';
+    const second = 'ghp_8nR2vD6yK1mQ5sT9xF4cH7bL0pW3aE6jU2zG';
+    writeFileSync(join(directory, 'index.html'), '<h1>built</h1>\n', 'utf8');
+    writeFileSync(join(directory, 'llms.txt'), `- [Alpha](/notes/alpha.md): token=${first}\n`, 'utf8');
+    mkdirSync(join(directory, 'notes'));
+    writeFileSync(join(directory, 'notes', 'alpha.md'), `# Alpha\n\ntoken=${second}\n`, 'utf8');
+    let error: BuildFailure | undefined;
+    try {
+      scanSecrets(directory);
+    } catch (caught) {
+      assert.ok(caught instanceof BuildFailure, 'the secret scan failed without its disclosure-checked type');
+      error = caught;
+    }
+    assert.ok(error !== undefined, 'a secret planted in the agent output was not caught');
+    assert.equal(error.code, 'secret-scan-findings');
+    assert.match(error.detail, /llms\.txt/, 'the scan did not read the index');
+    assert.match(error.detail, /notes[\\/]alpha\.md/, 'the scan did not read the note copy');
+    assert.ok(!error.detail.includes(first) && !error.detail.includes(second), 'the scan echoed a secret value');
+  });
+});
+
+/**
+ * The end-to-end build: the shipped binary, a foreign corpus, and `llms: true`.
+ *
+ * The corpus carries every shape the projection must survive — a published
+ * wikilink, a withheld target, a local image, a fenced wikilink, raw HTML, and a
+ * custom frontmatter key — because each one is a byte that could reach a public
+ * file by being copied instead of projected.
+ */
+test('a real build emits the projection for published notes only, and preview serves it', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'agent-output-build-'));
+  try {
+    const content = join(directory, 'notes');
+    mkdirSync(content, { recursive: true });
+    writeFileSync(
+      join(content, 'publish.config.yaml'),
+      [
+        'title: Foreign Notes',
+        'origin: https://notes.example.org/',
+        'llms: true',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    writeFileSync(
+      join(content, 'alpha.md'),
+      [
+        '---',
+        'publish: true',
+        'private-note: must-not-appear',
+        '---',
+        '# Alpha',
+        '',
+        'Links to [[beta]] and to [[withheld]].',
+        '',
+        'A documented wikilink lives in code: `[[not a link]]`.',
+        '',
+        '![chart](chart.png)',
+        '',
+        '<div class="frame">kept text</div>',
+        '',
+        '<script>window.alert("nope")</script>',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    writeFileSync(join(content, 'beta.md'), '# Beta\n\nThe second note.\n', 'utf8');
+    writeFileSync(
+      join(content, 'withheld.md'),
+      '---\npublish: false\n---\n# Withheld\n\nWITHHELD-BODY-MUST-NOT-SHIP\n',
+      'utf8',
+    );
+    writeFileSync(join(content, 'chart.png'), PNG_UNICODE);
+
+    // The output is the default `<content>/dist`, so the second build below sees
+    // its own previous output exactly as a real repository would.
+    const build = spawnSync(process.execPath, [BINARY, 'build'], { cwd: content, encoding: 'utf8' });
+    assert.equal(build.status, 0, `the build failed:\n${build.stdout}\n${build.stderr}`);
+
+    const dist = join(content, 'dist');
+    const index = readFileSync(join(dist, 'llms.txt'), 'utf8');
+    assert.ok(index.startsWith('# Foreign Notes\n'), 'the index does not open with the configured title');
+    assert.ok(index.includes('](https://notes.example.org/notes/alpha.md)'), 'the published note is not indexed');
+    assert.ok(index.includes('](https://notes.example.org/notes/beta.md)'), 'the second note is not indexed');
+    assert.ok(!index.includes('/notes/withheld.md'), 'a withheld note reached the index');
+    assert.ok(!index.includes('WITHHELD-BODY-MUST-NOT-SHIP'), 'withheld content reached the index');
+    assert.ok(!index.includes('[['), 'an unresolved wikilink reached the index');
+    assert.ok(!index.includes('<div') && !index.includes('<script'), 'raw HTML reached the index');
+    assert.ok(!index.includes('window.alert'), 'a raw script body reached the index');
+
+    const alpha = readFileSync(join(dist, 'notes', 'alpha.md'), 'utf8');
+    assert.ok(alpha.startsWith('# Alpha\n'), 'the note copy does not open with its title');
+    assert.ok(alpha.includes('- Canonical: https://notes.example.org/notes/alpha/'));
+    assert.ok(alpha.includes('[beta](https://notes.example.org/notes/beta/)'), 'an internal route was not rewritten');
+    assert.ok(alpha.includes('[withheld](https://notes.example.org/private/)'), 'a withheld link lost its route');
+    assert.ok(alpha.includes('`[[not a link]]`'), 'a documented wikilink in code was rewritten');
+    assert.ok(
+      /!\[chart\]\(https:\/\/notes\.example\.org\/_assets\/[0-9a-f]{64}-chart\.(?:webp|png)\)/.test(alpha),
+      'the image URL is not the published asset',
+    );
+    assert.ok(!alpha.includes('private-note'), 'a custom frontmatter key reached the copy');
+    assert.ok(!alpha.includes('publish:'), 'frontmatter reached the copy');
+    assert.ok(!alpha.includes('<div') && !alpha.includes('<script'), 'raw HTML reached the copy');
+    assert.ok(alpha.includes('kept text'), 'a raw HTML block lost its text');
+    assert.ok(!alpha.includes('WITHHELD'), 'withheld content reached a published note');
+    assert.ok(!existsSync(join(dist, 'notes', 'withheld.md')), 'a withheld note got a copy');
+    assert.ok(!readdirSync(join(dist, 'notes')).includes('withheld.md'));
+
+    assert.ok(assertNoResidue(dist) > 0, 'the built site carried residue');
+
+    // Pagefind indexes HTML only. The `.md` header's canonical line exists in
+    // no page, so its absence from every inflated fragment is the measurement.
+    const fragments = readdirSync(join(dist, 'pagefind'), { recursive: true, encoding: 'utf8' })
+      .filter((name) => name.endsWith('.pf_fragment'))
+      .map((name) => gunzipSync(readFileSync(join(dist, 'pagefind', name))).toString('utf8'))
+      .join('\n');
+    assert.ok(fragments.length > 0, 'Pagefind wrote no fragment, so this check would be vacuous');
+    assert.ok(
+      !fragments.includes('Canonical: https://notes.example.org'),
+      'Pagefind indexed an agent note copy',
+    );
+
+    for (const file of [join(dist, 'llms.txt'), join(dist, 'notes', 'alpha.md'), join(dist, 'notes', 'beta.md')]) {
+      assert.ok(!OWN_NAME_TOKEN.test(readFileSync(file, 'utf8')), `${file} carries this project's name`);
+    }
+
+    const server = await startPreview(dist, 0, ROOT);
+    try {
+      const llms = await fetchPath(server.port, '/llms.txt');
+      assert.equal(llms.status, 200, 'preview did not serve /llms.txt');
+      assert.match(llms.type, /^text\/plain/, `preview did not serve the index as plain text: ${llms.type}`);
+      assert.ok(llms.body.startsWith('# Foreign Notes'), 'preview served a different index');
+
+      const note = await fetchPath(server.port, '/notes/alpha.md');
+      assert.equal(note.status, 200, 'preview did not serve /notes/alpha.md');
+      assert.match(note.type, /^text\/markdown/, `preview did not serve the copy as Markdown: ${note.type}`);
+      assert.ok(note.body.startsWith('# Alpha'), 'preview served a different copy');
+
+      const withheldNote = await fetchPath(server.port, '/notes/withheld.md');
+      assert.equal(withheldNote.status, 404, 'preview served a withheld note copy');
+    } finally {
+      await server.stop();
+    }
+
+    // A second build must not read its own output. The `.md` copies live inside
+    // the content directory when `--out` is the default, so discovery has to
+    // recognise the previous build by its snapshot marker and skip it.
+    const rebuild = spawnSync(process.execPath, [BINARY, 'build'], { cwd: content, encoding: 'utf8' });
+    assert.equal(rebuild.status, 0, `the second build failed:\n${rebuild.stdout}\n${rebuild.stderr}`);
+    const rebuiltIndex = readFileSync(join(dist, 'llms.txt'), 'utf8');
+    assert.equal(
+      rebuiltIndex.match(/^- \[/gm)?.length,
+      2,
+      'the second build discovered its own copies as notes',
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+}, 300_000);
+
+/** One GET over loopback, with the status, content type, and body. */
+function fetchPath(
+  port: number,
+  path: string,
+): Promise<{ status: number | undefined; type: string; body: string }> {
+  const { promise, resolve } = Promise.withResolvers<{ status: number | undefined; type: string; body: string }>();
+  const request = httpGet(`http://127.0.0.1:${port}${path}`, { timeout: 8000 }, (response) => {
+    let body = '';
+    response.on('data', (chunk: Buffer) => {
+      body += chunk.toString('utf8');
+    });
+    response.on('end', () =>
+      resolve({ status: response.statusCode, type: response.headers['content-type'] ?? '', body }),
+    );
+  });
+  request.on('timeout', () => {
+    request.destroy();
+    resolve({ status: undefined, type: 'TIMEOUT', body: '' });
+  });
+  request.on('error', (error) => resolve({ status: undefined, type: `ERR ${error.message}`, body: '' }));
+  return promise;
+}

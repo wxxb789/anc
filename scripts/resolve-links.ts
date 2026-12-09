@@ -5,7 +5,7 @@
  * Each `link`, `image`, `linkReference`, and `imageReference` is resolved
  * exactly once, producing both the rewritten body text and (for published
  * notes) its `outgoing` edge so page hrefs and DB edges cannot drift. Edits
- * are applied by source span via `./markdown-span-edits.ts` rather than
+ * are applied by source span via `../src/lib/markdown-span-edits.ts` rather than
  * re-serializing the mdast tree, leaving untouched bytes intact and keeping
  * fenced/inline code naturally excluded.
  */
@@ -34,7 +34,7 @@ import {
   serializeText,
   spanOf,
   type SpanEdit,
-} from './markdown-span-edits.ts';
+} from '../src/lib/markdown-span-edits.ts';
 import type { LinkFindingRow } from './write-report.ts';
 
 /**
