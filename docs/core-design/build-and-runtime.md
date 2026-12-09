@@ -14,6 +14,10 @@
    no separate relation reconstruction and no generated TypeScript module.
 5. Render HTML using the IR for page content and SQLite queries for relationship
    surfaces. Generate Pagefind from that HTML, plus existing feeds/routes/headers.
+   When the configuration opts in, also emit the agent-facing projection —
+   `llms.txt` and one `notes/<slug>.md` per published entry — from the validated
+   artifact, after the HTML and before the scanners. The step writes nothing at
+   all when the switch is absent or false.
 6. Copy the exact hashed DB into the output after Astro's output cleanup, and
    include the bundled Worker and WASM in the output inventory.
 7. Run complete inventory, DB, rendered-output, residue, and applicable release
@@ -44,6 +48,35 @@ Keep private `content.json` serialization while the real CLI/Astro process bound
 needs it. Pass the selected IR and finalized DB through the same build workspace;
 do not let default fixture paths accidentally select another corpus. Local build,
 packaged CLI, fixture build, and Action must use equivalent gates.
+
+## Configuration schema and drift
+
+`schema/publish-config.schema.json` is a build artifact of the *validator*, not a
+document anyone edits. `scripts/config-schema.ts` imports the accepted key lists,
+enums, patterns, and bounds from `scripts/config-validators.ts`,
+`src/lib/themes.ts`, `src/lib/schema.ts`, and `src/lib/map-tiles.ts`, and renders
+Draft 2020-12 JSON. A key the loader accepts with no schema entry fails
+generation; a property the schema describes that the loader does not accept fails
+it too. The file is committed, shipped in `files`, exported as
+`./schema/publish-config.schema.json` for editor `$schema` use, and compared
+byte-for-byte by `tests/config-schema.test.ts` inside `pnpm run test`, so
+`pnpm run verify` fails on one byte of drift. `pnpm run generate:schema` and
+`pnpm run check:schema` run the same generator by hand.
+
+The schema states what JSON Schema can state: types, keys, enums, patterns,
+bounds, `required`, `additionalProperties: false` at each level, and the two
+conditional requirements (`media.provider: s3` needs `region`; `map` needs both
+members). Predicates that need a URL parser or a cross-field comparison — a bare
+origin, the `r2.dev` refusal, `addressing: virtual` against an IP endpoint, two
+distinct credential variables, duplicate patterns, exactly one tile
+placeholder — stay in the loader, and the parity gate drives both over one matrix
+so neither can drift quietly.
+
+An origin pattern therefore admits the spellings `new URL()` normalizes rather
+than a canonical spelling only: an uppercase scheme, and an empty query or
+fragment tail after the authority, both of which the loader accepts. Every
+spelling whose *path* normalizes (`.`, `..`) stays a loader-only case, because a
+regular expression cannot follow it.
 
 ## Why there is no manifest
 

@@ -394,6 +394,33 @@ export async function checkShippedPreview(binary: string, scratch: string): Prom
     const withheld = await fetch(`http://127.0.0.1:${port}/private/`);
     assertSmoke(withheld.status === 200, 'the shipped preview did not serve the withheld-note page');
     await withheld.body?.cancel();
+
+    const index = await fetch(`http://127.0.0.1:${port}/llms.txt`);
+    assertSmoke(index.status === 200, 'the shipped preview did not serve the agent index');
+    const indexType = index.headers.get('content-type') ?? '';
+    assertSmoke(
+      indexType.startsWith('text/plain'),
+      'the shipped preview served the agent index as ' + indexType,
+    );
+    assertSmoke(
+      (await index.text()).startsWith('# Foreign Garden'),
+      'the shipped preview served an agent index without the configured title',
+    );
+
+    const copy = await fetch(`http://127.0.0.1:${port}/notes/welcome.md`);
+    assertSmoke(copy.status === 200, 'the shipped preview did not serve a note copy');
+    const copyType = copy.headers.get('content-type') ?? '';
+    assertSmoke(copyType.startsWith('text/markdown'), 'the shipped preview served a note copy as ' + copyType);
+    const copyBody = await copy.text();
+    assertSmoke(copyBody.startsWith('# Welcome'), 'the shipped preview served a note copy without its title');
+    assertSmoke(
+      copyBody.includes('https://notes.example.org/notes/welcome/'),
+      'the shipped preview served a note copy with no canonical URL',
+    );
+
+    const withheldCopy = await fetch(`http://127.0.0.1:${port}/notes/private.md`);
+    assertSmoke(withheldCopy.status === 404, 'the shipped preview served a withheld note copy');
+    await withheldCopy.body?.cancel();
   } finally {
     if (preview.exitCode === null && preview.signalCode === null) {
       preview.kill('SIGINT');

@@ -471,6 +471,23 @@ test('the manifest declares what npm needs to install and run this package', () 
   );
 });
 
+test('the configuration schema ships in the tarball and is exported for editors', () => {
+  // The schema's value is that an editor can point at the *installed* file:
+  // `# yaml-language-server: $schema=./node_modules/@scope/name/schema/...`.
+  // A `files` entry without an export (or the reverse) ships the bytes and
+  // still leaves that instruction unresolvable, so both are asserted.
+  assert.ok(MANIFEST.files.includes('schema'), 'package.json "files" does not carry the schema directory');
+  assert.equal(
+    MANIFEST.exports['./schema/publish-config.schema.json'],
+    './schema/publish-config.schema.json',
+    'package.json "exports" does not expose the configuration schema',
+  );
+  assert.ok(
+    existsSync(join(ROOT, 'schema', 'publish-config.schema.json')),
+    'the exported schema file does not exist',
+  );
+});
+
 test('the tarball carries what the build reads and none of this owner\'s content', () => {
   // `files` is an allowlist, so the failure mode is a build that resolves here
   // and 404s at a stranger's. Every entry point and every traced file must be
@@ -710,7 +727,8 @@ test('the tarball ships compiled JavaScript and no TypeScript, source maps, or d
   //   already treats a `sourceMappingURL` in *built output* as fatal residue;
   //   shipping maps from the package is the same defect one layer up.
   // - `.d.ts` — dead weight. Nothing consumes this package as a library, which
-  //   is why `exports` deliberately exposes only `./package.json`.
+  //   is why `exports` exposes only `./package.json` and the configuration
+  //   schema an editor reads by path.
   const staging = mkdtempSync(join(tmpdir(), 'anc-pack-'));
   try {
     const { compiled } = compilePackage(staging);

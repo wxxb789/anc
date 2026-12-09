@@ -107,12 +107,11 @@ export const CONFIG_TEMPLATE = `# ${CONFIG_FILENAME} — every key is optional, 
 # A pattern matching no files fails the build, with no override: a mistyped
 # exclusion publishes what it was meant to withhold.
 #
-# Do not add "dist/**". Every file in a build's output is already dropped as
-# not-markdown before exclusion is consulted, so the pattern changes a file's
-# reason for being dropped rather than whether it is walked — measured, the
-# discovered count goes up by one, not down, because the config file itself is
-# then discovered too. Keep build output out of git with .gitignore, which
-# this command seeds; exclude is for notes you wrote and do not want published.
+# Do not add "dist/**". A build's output is recognised by its own snapshot and
+# skipped on the next run, so the pattern changes a file's reason for being
+# dropped rather than whether it is walked. Keep build output out of git with
+# .gitignore, which this command seeds; exclude is for notes you wrote and do
+# not want published.
 # exclude:
 #   - "drafts/**"
 #   - "private/**"
@@ -163,6 +162,16 @@ export const CONFIG_TEMPLATE = `# ${CONFIG_FILENAME} — every key is optional, 
 #   public_base_url: https://media.example.org
 #   access_key_id_env: R2_ACCESS_KEY_ID
 #   secret_access_key_env: R2_SECRET_ACCESS_KEY
+
+# Opt in to agent-friendly copies of the published site. Off by default: with
+# this absent or false, the build emits no "/llms.txt" and no "/notes/<slug>.md"
+# at all. Set it to true and every published note also gets a plain Markdown
+# copy at "/notes/<slug>.md", plus an "/llms.txt" index of them, so an assistant
+# can read the site without parsing HTML. The copies are projected from the
+# published content only — a withheld note never appears in the index and never
+# gets a copy — and frontmatter, local paths, and link syntax are already
+# resolved before they are written.
+# llms: true
 
 # A single note can also withhold itself, which no glob can re-include:
 #

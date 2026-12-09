@@ -64,10 +64,19 @@ Do not serialize those batches into a new public JSON file or corpus-sized JS ob
 | Sitemap, feed, CSP and caching headers | Static emitters/host | Distinct discovery and hosting protocols |
 | Visual theme presets and polarity | `src/styles/tokens.css`, `src/lib/themes.ts`, `Layout.astro`, `theme-init.js`, `preferences.ts` | Seven closed built-in presets behind orthogonal `data-theme` / `data-scheme` in one same-origin stylesheet; publisher default from `publish.config.yaml` (`theme:`) rendered statically for no-JS readers; zero webfonts or external theme fetches |
 | Corpus listing pages (home, recent, tag, collection) | Astro with `src/lib/routes.ts` | One bounded pagination derivation feeds the pages, head links, sitemap, and exact output inventory; no client runtime is needed to reach a note |
+| Configuration schema (`schema/publish-config.schema.json`) | `scripts/config-schema.ts`, generated from `scripts/config-validators.ts` and the shared constants | One machine-readable description of the accepted file, derived from the module that enforces it; shipped and exported, never hand-maintained |
+| Agent-facing projection (`/llms.txt`, `/notes/<slug>.md`) | Producer IR, then a post-build emitter (`scripts/emit-agent-output.ts`) | Opt-in; every byte comes from the validated artifact, and the exact file set is owned by the output inventory like every other generated namespace |
 
 The phrase “one public structured read model” refers to relational and preview
 data. It does not forbid a feed, sitemap, Pagefind's own metadata, or a host config.
 It does forbid a second corpus index with the same lookup or adjacency facts.
+
+The agent-facing projection is deliberately not a second read model. It is a
+linear copy of each published entry in a second syntax, written once at build
+time and reaching no browser: there is no lookup, no adjacency, no query
+surface, and no client consumer. Its only authority is the same private IR the
+renderer reads, which is what makes "the Markdown copy and the page say the same
+thing" a structural property rather than a promise to keep two paths in step.
 
 ## Technology boundaries
 

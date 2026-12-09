@@ -15,10 +15,10 @@ export const MAP_TILES_VARIABLE = 'PUBLISH_MAP_TILES';
 export const MAP_ATTRIBUTION_VARIABLE = 'PUBLISH_MAP_ATTRIBUTION';
 
 /** Longest accepted tile template, in UTF-16 units. */
-const MAX_TEMPLATE_LENGTH = 2048;
+export const MAX_TEMPLATE_LENGTH = 2048;
 
 /** Longest accepted attribution, in UTF-16 units. */
-const MAX_ATTRIBUTION_LENGTH = 300;
+export const MAX_ATTRIBUTION_LENGTH = 300;
 
 /** One validated tile source. */
 export interface MapTilesConfig {

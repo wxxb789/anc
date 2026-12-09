@@ -10,6 +10,15 @@ configuration exclusions apply next; `publish: true` cannot override exclusion.
 Malformed configuration and zero-match exclusion patterns fail. Existing built-in
 exclusions remain in force.
 
+A directory carrying this tool's own finalized snapshot
+(`data/site.<64 hex>.sqlite`) is skipped by discovery as build output, never
+read as input — the same exclusivity marker preview recognition uses. That is
+what keeps a rebuild stable now that an opted-in build writes Markdown copies
+into its own output: without the prune, the second build would discover
+`dist/notes/<slug>.md` as notes, duplicating every slug and changing the publish
+set. A directory without the marker owns its ordinary meaning, so a stranger's
+`data/` or `dist/` is unaffected.
+
 Goal 0009 shipped the referenced-only image contract in
 [media design](media-pipeline.md). A local image is published **because a
 published note references it**, never because a file exists: the walk records
@@ -329,6 +338,60 @@ the graticule and features, and a failed tile leaves the vector map readable.
   `language:` was indexed by Pagefind as English, one token per sentence.
   *Ablation:* remove the fallback and such a note renders `<html lang="en">` and
   lands in the `en` index (`tests/unicode-slugs.test.ts`).
+
+## Agent-facing projection (opt-in)
+
+`publish.config.yaml` may opt in with `llms: true`. The build then serves
+`/llms.txt` — an index in the [llms.txt](https://llmstxt.org/) shape — and one
+`/notes/<slug>.md` per **published** entry. Absent or false, the build emits
+neither, and the output inventory refuses either name if it appears; the default
+file set is unchanged, which is the point of the switch.
+
+Both files are projections of the validated compiler IR, never of the author's
+source files. A copy's header carries only published fields — title, description
+or excerpt, canonical URL, `created`, `updated`, collection, language, tags, and
+aliases — and its body is `entry.markdown`, which the producer already stripped
+of frontmatter, resolved every wikilink in, and rewrote every published image
+into. Frontmatter keys, withheld titles, withheld bodies, and source paths
+cannot reach a copy because nothing outside the artifact is read.
+
+The body is rewritten for a reader with no site around it:
+
+- A single-segment `/<slug>/` href is the renderer's route shape for a published
+  note, so it becomes `/notes/<slug>/` — the same substitution the HTML
+  sanitizer performs — and is then made absolute against the site origin.
+- A withheld link keeps `/private/`; it is the only destination a link to a
+  withheld note may name, and it is not a note route.
+- A published `/_assets/` path becomes the delivered media URL when a managed
+  host is configured, and the site origin otherwise.
+- Every other root-relative or relative destination becomes an absolute URL,
+  resolved exactly as a browser would resolve it from the note's page.
+- Raw HTML is reduced to its text, and an element the HTML policy treats as
+  non-text is dropped with its body — `script`, `style`, `textarea`, `option`,
+  `noscript`, `template`, `iframe`, `object`, `embed`, `form`, `svg`, `math`,
+  `title`, plus the void `link`, `meta`, and `base` — whether it spans a block
+  or sits inline in a paragraph, where the parser hands the opening tag, its
+  literal body, and its closing tag over as siblings. The void `embed` and a
+  self-closing foreign-content `<svg />` or `<math />` end at their own node,
+  keeping the prose around them, while `<script/>` still opens a raw-text
+  element as it does in HTML5; a tag boundary follows CommonMark's single-tag
+  grammar, so a `<` inside a quoted attribute value does not hide the element.
+  There is no sanitizer later in a `.md` reader's pipeline. A comment goes with
+  its content, and the text a tag leaves behind is escaped: an HTML block's body
+  is literal on the page, so `[gone](/x/)` written inside one must stay literal
+  here rather than become a destination nothing rewrote.
+
+Ordering is deterministic: collection sections follow the route model's own
+collection keys, members are sorted by title then slug, and the files end with
+one newline. The index lists exactly the artifact's entries, so it cannot
+mention a withheld note, and it carries no product name.
+
+*Consumers:* the output inventory (exact set in both opt-in states), the residue
+scan (`.md` and `.txt` read as text, with Markdown's fenced and inline code
+regions exempted from the one wikilink rule that a code region legitimately
+contains), and the pinned secret scan (every regular file, as for any other
+output). *Ablation:* clearing `llms` removes every byte of this surface and
+changes no other public file.
 
 ## Corpus listings and bounded pagination
 

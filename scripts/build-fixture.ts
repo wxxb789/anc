@@ -44,6 +44,9 @@ const STEPS: readonly (readonly [string, ...string[]])[] = [
   // corpus exercises the same emission step the packaged build runs.
   ['node', 'scripts/copy-assets.ts'],
   ['node', 'scripts/emit-redirects.ts'],
+  // Silent: this fixture configures no `llms: true`; the enabled path is
+  // exercised by `tests/agent-output.test.ts` and the packaged smoke.
+  ['node', 'scripts/emit-agent-output.ts'],
   // `scripts/run-pagefind.ts` rather than `pnpm exec pagefind --site dist`,
   // which is what this line used to be. The two are not the same command: the
   // script passes `excludeSelectors: ['.heading-anchor']` and the bare CLI

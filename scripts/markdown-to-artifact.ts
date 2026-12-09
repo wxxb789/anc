@@ -7,11 +7,13 @@
  * without platform-specific parsers or image codecs.
  */
 
+import type { Dirent } from 'node:fs';
 import { mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, matchesGlob, relative } from 'node:path';
 import { RESERVED_SLUGS, validateArtifact } from '../src/lib/schema.ts';
 import { indexCorpus, type CorpusFile } from '../src/lib/link-resolution.ts';
 import { compareSlugs } from '../src/lib/route-path.ts';
+import { SNAPSHOT_DIRECTORY, SNAPSHOT_FILE_PATTERN } from '../src/lib/snapshot.ts';
 import {
   BuildFailure,
   bySourceThenLine,
@@ -91,11 +93,26 @@ export type RouteForSlug = (slug: string) => string;
 const defaultRouteForSlug: RouteForSlug = (slug) => `/${slug}/`;
 const resolved = new WeakSet<Discovery>();
 
-/** Depth-first sorted directory walk pruning dotfiles and `node_modules`, flagging escaping symlinks. */
+/**
+ * Whether a directory is this tool's own build output, marked by its
+ * digest-named SQLite snapshot under `data/`. Such output is not input: an
+ * opted-in build writes `notes/<slug>.md`, and without this prune a second
+ * build would discover its own copies as notes. Only the marker is skipped, so
+ * a stranger's ordinary `dist/` or `data/` keeps its own meaning.
+ */
+async function isBuiltOutput(directory: string, entries: readonly Dirent[]): Promise<boolean> {
+  if (!entries.some((entry) => entry.name === SNAPSHOT_DIRECTORY && entry.isDirectory())) return false;
+  const members = await readdir(`${directory}/${SNAPSHOT_DIRECTORY}`).catch(() => []);
+  return members.some((name) => SNAPSHOT_FILE_PATTERN.test(name));
+}
+
+/** Depth-first sorted directory walk pruning dotfiles, `node_modules`, and this tool's build output. */
 async function walk(root: string, escaped: Set<string>, prefix = ''): Promise<string[]> {
-  const entries = (await readdir(prefix === '' ? root : `${root}/${prefix}`, { withFileTypes: true })).sort(
+  const directory = prefix === '' ? root : `${root}/${prefix}`;
+  const entries = (await readdir(directory, { withFileTypes: true })).sort(
     (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
   );
+  if (prefix !== '' && (await isBuiltOutput(directory, entries))) return [];
 
   const found: string[] = [];
   for (const entry of entries) {

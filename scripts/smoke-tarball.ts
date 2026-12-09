@@ -203,6 +203,48 @@ function verifyBuiltArtifact(
     assert(!outputText.includes(forbidden), 'foreign artifact contains forbidden marker ' + forbidden);
   }
 
+  // --- Opt-in agent output (`llms: true` in the installed repository) ---
+  const index = readFileSync(join(dist, 'llms.txt'), 'utf8');
+  assert(index.startsWith('# Foreign Garden\n'), 'the packaged agent index does not open with the configured title');
+  assert(
+    index.includes('](https://notes.example.org/notes/welcome.md)') &&
+      index.includes('](https://notes.example.org/notes/second.md)'),
+    'the packaged agent index does not link both published notes',
+  );
+  for (const withheld of ['notes/private.md', 'notes/roadmap.md', 'PRIVATE-BODY-MUST-NOT-SHIP', 'DRAFT-BODY-MUST-NOT-SHIP']) {
+    assert(!index.includes(withheld), 'a withheld note reached the packaged agent index: ' + withheld);
+  }
+
+  const welcomeCopy = readFileSync(join(dist, 'notes', 'welcome.md'), 'utf8');
+  assert(welcomeCopy.startsWith('# Welcome\n'), 'the packaged note copy does not open with its title');
+  assert(
+    welcomeCopy.includes('- Canonical: https://notes.example.org/notes/welcome/'),
+    'the packaged note copy has no canonical URL',
+  );
+  assert(
+    welcomeCopy.includes('[private](https://notes.example.org/private/)'),
+    'the packaged note copy did not keep the withheld link route',
+  );
+  assert(
+    /!\[[^\]]*\]\(https:\/\/notes\.example\.org\/_assets\/[0-9a-f]{64}-/.test(welcomeCopy),
+    'the packaged note copy does not name a delivered asset URL',
+  );
+  assert(!welcomeCopy.includes('tags:'), 'frontmatter reached the packaged note copy');
+  assert(!welcomeCopy.includes('PRIVATE-BODY-MUST-NOT-SHIP'), 'withheld content reached a published copy');
+  for (const absent of ['notes/private.md', 'notes/roadmap.md']) {
+    assert(!existsSync(join(dist, ...absent.split('/'))), 'a withheld note got a copy: ' + absent);
+  }
+
+  // The schema ships in the installed package, exported by name.
+  const installedSchema = join(scratch, 'node_modules', ...MANIFEST.name.split('/'), 'schema', 'publish-config.schema.json');
+  assert(existsSync(installedSchema), 'the tarball does not ship the configuration schema');
+  const schema = JSON.parse(readFileSync(installedSchema, 'utf8')) as {
+    $schema?: string;
+    properties?: Record<string, { type?: string }>;
+  };
+  assert(schema.$schema?.includes('2020-12'), 'the shipped schema is not the published draft');
+  assert(schema.properties?.['llms']?.type === 'boolean', 'the shipped schema does not describe the agent-output switch');
+
   const snapshots = snapshotMembers(dist);
   assert(snapshots.length === 1, 'foreign artifact does not carry exactly one snapshot');
   const database = openSnapshot(dist);
@@ -536,7 +578,7 @@ async function main(): Promise<number> {
 
     writeFileSync(
       join(scratch, 'publish.config.yaml'),
-      'title: Foreign Garden\norigin: https://notes.example.org/\nexclude:\n  - "drafts/**"\n',
+      'title: Foreign Garden\norigin: https://notes.example.org/\nexclude:\n  - "drafts/**"\nllms: true\n',
       'utf8',
     );
     const reviewOutput = run(process.execPath, [binary, 'review'], scratch);

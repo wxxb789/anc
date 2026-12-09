@@ -110,10 +110,10 @@ export function isSlug(value: string): boolean {
 /** ISO 8601 calendar date, optionally with a time and explicit offset. */
 const DATE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/;
 /** BCP 47 shape, e.g. `en`, `zh-CN`, `zh-Hans-CN`. */
-const LANGUAGE = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
+export const LANGUAGE_PATTERN = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
 
 export function isLanguageTag(value: string): boolean {
-  return LANGUAGE.test(value);
+  return LANGUAGE_PATTERN.test(value);
 }
 
 /** Joins emoji sequences into one glyph, so it is allowed inside a tag or alias. */

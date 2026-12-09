@@ -27,6 +27,7 @@
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { lockDist } from './dist-lock.ts';
+import { configForBuild } from './load-config.ts';
 
 /**
  * Set by a caller that already holds the lock, so this does not wait on itself.
@@ -54,6 +55,9 @@ const STEPS: readonly Step[] = [
   // the artifact for its published URL list — see `scripts/copy-assets.ts`.
   ['node', 'scripts/copy-assets.ts'],
   ['node', 'scripts/emit-redirects.ts'],
+  // Before Pagefind, which must not index the new `.md` members; before the
+  // inventory and both scanners, which own them. Silent when not opted in.
+  ['node', 'scripts/emit-agent-output.ts'],
   ['node', 'scripts/run-pagefind.ts'],
   ['node', 'scripts/verify-output-inventory.ts'],
   ['node', 'scripts/scan-residue.ts'],
@@ -89,6 +93,19 @@ async function main(): Promise<number> {
     return 1;
   }
   const includeSecrets = arguments_.includes('--scan-secrets');
+  // Loaded in the parent so every step process inherits the same build
+  // environment, including the agent-output switch `astro.config.mjs` cannot
+  // set for them. The message omits its cause: this output is public.
+  try {
+    configForBuild();
+  } catch (error) {
+    console.error(
+      error instanceof Error && error.name === 'BuildFailure'
+        ? error.message
+        : 'the configuration file could not be read',
+    );
+    return 1;
+  }
   if (process.env[LOCK_HELD_VARIABLE] === '1') return runSteps(includeSecrets);
   const release = await lockDist(includeSecrets ? 'pnpm run verify (building)' : 'pnpm run build');
   try {

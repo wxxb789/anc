@@ -1,0 +1,161 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "publish.config.yaml",
+  "description": "Configuration for a site built from Markdown. Every key is optional; omitted keys use the documented default.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "pattern": "^(?!\\s)(?![\\s\\S]*\\s$)[^\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F]+$",
+      "default": "Notes",
+      "description": "The site’s name, used in the browser tab, page metadata, the feed, and the agent index."
+    },
+    "origin": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^\\s/?#@]+/?(?:\\??#?)?$",
+      "description": "The public address the site is served from: a bare http(s) origin with no path. Without it every canonical URL points at a loopback preview origin."
+    },
+    "exclude": {
+      "type": "array",
+      "description": "Gitignore-style paths not to publish; `!` re-includes. Quote every pattern in YAML, and note that one matching no files fails the build.",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^(?!\\s)(?![\\s\\S]*\\s$)[^\\\\]+$"
+      }
+    },
+    "language": {
+      "type": "string",
+      "pattern": "^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$",
+      "maxLength": 35,
+      "description": "BCP 47 site language, applied to every note that declares none and to the site navigation."
+    },
+    "theme": {
+      "type": "string",
+      "enum": [
+        "garden",
+        "songban",
+        "cyanotype",
+        "zettel",
+        "marginalia",
+        "instrument",
+        "interchange"
+      ],
+      "default": "garden",
+      "description": "Built-in visual theme preset. Readers can still switch presets and light/dark independently."
+    },
+    "media": {
+      "type": "object",
+      "description": "Opt-in S3-compatible image hosting, read only by a release build and the media commands.",
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "bucket",
+        "endpoint",
+        "public_base_url",
+        "access_key_id_env",
+        "secret_access_key_env"
+      ],
+      "properties": {
+        "provider": {
+          "type": "string",
+          "enum": [
+            "r2",
+            "s3"
+          ],
+          "description": "Storage provider; `r2` and `s3` share one S3-compatible pipeline."
+        },
+        "region": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "description": "Lowercase region slug such as `auto`, `us-east-1`, or `ap-southeast-1`. Defaults to `auto`; required when `provider` is `s3`."
+        },
+        "addressing": {
+          "type": "string",
+          "enum": [
+            "path",
+            "virtual"
+          ],
+          "description": "Object-URL layout. `path` (`endpoint/bucket/key`) or `virtual` (`bucket.endpoint/key`); defaults to `path`."
+        },
+        "bucket": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$",
+          "description": "Bucket name: 3–63 lowercase letters, digits, or hyphens."
+        },
+        "endpoint": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^[Hh][Tt][Tt][Pp][Ss]://[^\\s/?#@]+/?(?:\\??#?)?$",
+          "description": "Bare HTTPS origin of the S3-compatible API, with no path, query, or credentials."
+        },
+        "public_base_url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^[Hh][Tt][Tt][Pp][Ss]://[^\\s/?#@]+/?(?:\\??#?)?$",
+          "description": "Bare HTTPS origin readers fetch objects from; `r2.dev` is refused."
+        },
+        "access_key_id_env": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+          "maxLength": 128,
+          "description": "Name of the environment variable holding this credential. Never the value itself."
+        },
+        "secret_access_key_env": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+          "maxLength": 128,
+          "description": "Name of the environment variable holding this credential. Never the value itself."
+        }
+      },
+      "if": {
+        "properties": {
+          "provider": {
+            "const": "s3"
+          }
+        },
+        "required": [
+          "provider"
+        ]
+      },
+      "then": {
+        "required": [
+          "region"
+        ]
+      }
+    },
+    "map": {
+      "type": "object",
+      "description": "Opt-in slippy-map tile background; without it maps build as offline vector SVG.",
+      "additionalProperties": false,
+      "required": [
+        "tiles",
+        "attribution"
+      ],
+      "properties": {
+        "tiles": {
+          "type": "string",
+          "pattern": "^[Hh][Tt][Tt][Pp][Ss]://[^\\u0000-\\u0020\\u007F/?#@{}]+/(?=[^\\u0000-\\u0020\\u007F?#@]*\\{z\\})(?=[^\\u0000-\\u0020\\u007F?#@]*\\{x\\})(?=[^\\u0000-\\u0020\\u007F?#@]*\\{y\\})[^\\u0000-\\u0020\\u007F?#@]+$",
+          "maxLength": 2048,
+          "description": "HTTPS tile template carrying each of `{z}`, `{x}`, and `{y}` once. A `map` block opts in separately."
+        },
+        "attribution": {
+          "type": "string",
+          "pattern": "^(?!\\s)(?![\\s\\S]*\\s$)[^\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F]+$",
+          "maxLength": 300,
+          "description": "The tile provider’s required attribution, shown beside every map that requests tiles."
+        }
+      }
+    },
+    "llms": {
+      "type": "boolean",
+      "default": false,
+      "description": "Opt in to agent-facing output: `/llms.txt` and one `/notes/<slug>.md` per published note, projected from the published content only."
+    }
+  }
+}

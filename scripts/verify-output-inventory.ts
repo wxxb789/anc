@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from '../src/lib/sqlite.ts';
 
 import { loadArtifact } from '../src/lib/artifact-source.ts';
+import { LLMS_PATH, agentNoteFile, agentOutputEnabled } from '../src/lib/agent-output.ts';
 import { noteRoute, WITHHELD_ROUTE } from '../src/lib/route-path.ts';
 import {
   COLLECTIONS_SEGMENT,
@@ -110,6 +111,16 @@ function expectedHtml(artifact: ContentArtifact): Set<string> {
     continuation(base, facet.entries.length);
   }
   return new Set([...routes].map(htmlFile));
+}
+
+/**
+ * The opt-in agent-facing files. Only `artifact.entries` are named, so a `.md`
+ * for a withheld or excluded note is unexpected rather than merely unowned.
+ */
+function agentOutputFiles(artifact: ContentArtifact): Set<string> {
+  const files = new Set<string>([LLMS_PATH.slice(1)]);
+  for (const entry of artifact.entries) files.add(agentNoteFile(entry.slug));
+  return files;
 }
 
 function inflateIfGzip(bytes: Buffer): Buffer {
@@ -377,8 +388,19 @@ function pagefindFiles(root: string, actual: readonly string[]): Set<string> {
   return allowed;
 }
 
+/** Options a caller already knows, rather than reading from the build environment. */
+export interface InventoryOptions {
+  /** Whether the build opted into `/llms.txt` and `/notes/<slug>.md`; defaults to the environment switch. */
+  readonly agentOutput?: boolean;
+}
+
 /** Assert every final file belongs to one public route or one generated namespace. */
-export function assertOutputInventory(root: string, artifact: ContentArtifact, workspace?: string): number {
+export function assertOutputInventory(
+  root: string,
+  artifact: ContentArtifact,
+  workspace?: string,
+  options: InventoryOptions = {},
+): number {
   let actual: string[];
   try {
     actual = filesUnder(root);
@@ -409,11 +431,13 @@ export function assertOutputInventory(root: string, artifact: ContentArtifact, w
   }
 
   const html = expectedHtml(artifact);
+  const agentOutput = options.agentOutput ?? agentOutputEnabled();
   const exact = new Set<string>([
     ...html,
     ...staticPublic,
     ...GENERATED_FILES,
     ...PAGEFIND_RUNTIME,
+    ...(agentOutput ? agentOutputFiles(artifact) : []),
     ...snapshotOutput(root, workspace),
     ...wasmOutput(root, workspace),
     ...assetOutput(root, artifact),

@@ -64,6 +64,7 @@ from the rendered body.
 | Exact output inventory: routes, package assets, `/_assets/` image bytes, Astro/Pagefind namespaces | yes | yes | yes | yes |
 | Pinned Gitleaks over raw and inflated output | yes | — | yes | `build --release` |
 | Residue scan over the output — markers, paths, schemes, source maps, the search index | yes | yes | yes | yes |
+| Configuration schema drift (byte comparison with the generator) | yes (inside the test suite) | — | yes | — |
 | Configuration parse: unknown key, wrong type, malformed YAML | — | — | — | yes |
 | Exclusion: `publish: false`, globs, zero-match refusal | — | — | — | yes |
 | Release qualification: public origin + committed exact publish set | — | — | — | `build --release` |
@@ -113,6 +114,12 @@ and to no secret or deployment step.
   assets are byte-bound to `public/`; Astro owns only flat hashed JS/CSS;
   Pagefind has an exact runtime allowlist and metadata-bound content-addressed
   index members.
+- **Configuration schema and agent output (goal 0022)**: the committed
+  `schema/publish-config.schema.json` is byte-identical to the generator, which
+  imports every key, enum, pattern, and bound from the validator; the schema is
+  shipped and exported. `/llms.txt` and `/notes/<slug>.md` exist exactly when
+  `llms: true`, are projected from the validated artifact only, are owned by the
+  output inventory in both states, and are read by the residue and secret scans.
 - **Bounded listings and atomic output (goal 0015)**: every corpus listing is
   paginated from one derivation (`LIST_PAGE_SIZE`), the output inventory and
   sitemap enumerate exactly the emitted continuation routes, and the head

@@ -464,7 +464,7 @@ async function buildInto(contentDirectory, outDirectory, report, release, media)
     const staging = join(workspace, 'dist');
 
     const { discover, resolveCorpusLinks, writeArtifact } = await import('../scripts/markdown-to-artifact.ts');
-    const { exclusionOptions, isLoopbackOrigin, loadConfig, CONFIG_DIRECTORY_VARIABLE } = await import('../scripts/load-config.ts');
+    const { exclusionOptions, isLoopbackOrigin, loadConfig, applyBuildEnvironment, CONFIG_DIRECTORY_VARIABLE } = await import('../scripts/load-config.ts');
     const artifact = join(workspace, 'content.json');
 
     // Read from the *content* directory, not from cwd: `--content` may name a
@@ -505,6 +505,8 @@ async function buildInto(contentDirectory, outDirectory, report, release, media)
       }
       process.env[MEDIA_BASE_URL_VARIABLE] = config.media.publicBaseUrl;
     }
+
+    applyBuildEnvironment(config);
 
     // Tell `astro.config.mjs` where to read the same file from, and this line is
     // the difference between a configured site and a silently ignored
@@ -634,6 +636,9 @@ async function buildInto(contentDirectory, outDirectory, report, release, media)
 
     const { emitRedirects } = await import('../scripts/emit-redirects.ts');
     emitRedirects(staging);
+
+    const { emitAgentOutput } = await import('../scripts/emit-agent-output.ts');
+    emitAgentOutput(staging);
 
     const { indexWithPagefind } = await import('../scripts/run-pagefind.ts');
     await indexWithPagefind(staging);

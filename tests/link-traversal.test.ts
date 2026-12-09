@@ -1560,7 +1560,7 @@ test('the traversal imports no package absent from the manifest', async () => {
 
   const files = [
     fileURLToPath(new URL('../scripts/resolve-links.ts', import.meta.url)),
-    fileURLToPath(new URL('../scripts/markdown-span-edits.ts', import.meta.url)),
+    fileURLToPath(new URL('../src/lib/markdown-span-edits.ts', import.meta.url)),
   ];
   const imports: string[] = [];
   let resolveLinksRuntimeImportsSatteri = false;
