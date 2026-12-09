@@ -184,6 +184,9 @@ export interface Translation {
   formulaCopy: string;
   formulaCopied: string;
   formulaCopyFailed: string;
+  noteCardBacklinks: (count: number) => string;
+  noteCardExternal: string;
+  noteCardPrivate: string;
   outgoingHeading: string;
   outgoingEmpty: string;
   backlinksHeading: string;
@@ -240,6 +243,21 @@ export interface Translation {
   graphExpandLabel: string;
   graphEmpty: string;
   graphSiteEmpty: string;
+  graphInlineDerivation: string;
+  graphInlineEmpty: string;
+
+  // Maps
+  mapCaption: (count: number) => string;
+  mapTableCaption: string;
+  mapColumnName: string;
+  mapColumnGeometry: string;
+  mapColumnCoordinates: string;
+  mapColumnDescription: string;
+  mapZoomIn: string;
+  mapZoomOut: string;
+  mapReset: string;
+  mapFeatureStatus: string;
+  mapEmpty: string;
 
   // 404
   notFoundTitle: string;
@@ -401,6 +419,9 @@ const EN = {
   formulaCopy: 'Copy TeX',
   formulaCopied: 'Copied',
   formulaCopyFailed: 'Copy failed',
+  noteCardBacklinks: (count) => `${count} ${count === 1 ? 'backlink' : 'backlinks'}`,
+  noteCardExternal: 'External link',
+  noteCardPrivate: 'This note is not published.',
   outgoingHeading: 'Links to',
   outgoingEmpty: 'This note links to no other published note.',
   backlinksHeading: 'Linked from',
@@ -471,6 +492,20 @@ const EN = {
   graphSiteEmpty:
     'No two published notes link to each other yet, so there is no graph to draw. This page fills ' +
     'in as more notes link to each other.',
+  graphInlineDerivation: 'Drawn from the published notes and the links between them.',
+  graphInlineEmpty: 'Nothing is published to draw here.',
+
+  mapCaption: (count) => `Map of ${count} ${count === 1 ? 'feature' : 'features'}`,
+  mapTableCaption: 'The same map features, as a table',
+  mapColumnName: 'Name',
+  mapColumnGeometry: 'Geometry',
+  mapColumnCoordinates: 'Coordinates (lat, lon)',
+  mapColumnDescription: 'Description',
+  mapZoomIn: 'Zoom in',
+  mapZoomOut: 'Zoom out',
+  mapReset: 'Reset map',
+  mapFeatureStatus: '{name} ({kind})',
+  mapEmpty: 'This map has no features to draw.',
 
   notFoundTitle: 'Page not found',
   notFoundDescription: 'That page is not part of this site.',
@@ -650,6 +685,9 @@ const ZH_CN = {
   formulaCopy: '复制 TeX',
   formulaCopied: '已复制',
   formulaCopyFailed: '复制失败',
+  noteCardBacklinks: (count) => `${count} 条反向链接`,
+  noteCardExternal: '外部链接',
+  noteCardPrivate: '这篇笔记未发布。',
   outgoingHeading: '链出笔记',
   outgoingEmpty: '这篇笔记没有链接到其他公开笔记。',
   backlinksHeading: '链入笔记',
@@ -710,6 +748,20 @@ const ZH_CN = {
   graphExpandLabel: '查看全部公开笔记，包括本图未画出的部分',
   graphEmpty: '没有公开笔记链接到这篇，这篇也没有链接到其他笔记，因此没有可绘制的相邻关系。',
   graphSiteEmpty: '目前还没有两篇公开笔记互相链接，因此没有可绘制的关系图。随着笔记之间的链接增多，本页会逐步充实。',
+  graphInlineDerivation: '依据公开笔记及其相互链接绘制。',
+  graphInlineEmpty: '这里没有可绘制的公开笔记。',
+
+  mapCaption: (count) => `含 ${count} 个要素的地图`,
+  mapTableCaption: '同一批地图要素的表格',
+  mapColumnName: '名称',
+  mapColumnGeometry: '几何类型',
+  mapColumnCoordinates: '坐标（纬度，经度）',
+  mapColumnDescription: '说明',
+  mapZoomIn: '放大',
+  mapZoomOut: '缩小',
+  mapReset: '重置地图',
+  mapFeatureStatus: '要素 {name}（{kind}）',
+  mapEmpty: '这张地图没有可绘制的要素。',
 
   notFoundTitle: '页面未找到',
   notFoundDescription: '该页面不属于本站。',

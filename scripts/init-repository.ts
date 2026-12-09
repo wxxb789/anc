@@ -130,6 +130,17 @@ export const CONFIG_TEMPLATE = `# ${CONFIG_FILENAME} — every key is optional, 
 # instrument, interchange.
 # theme: garden
 
+# Optional map tile background (M2). Maps build as offline vector SVG with no
+# external request by default. Configure an HTTPS tile template and the
+# provider's required attribution only if you explicitly want a slippy-map
+# background; a "map" block then still opts in with "tiles: true". The template
+# must carry one each of {z}, {x}, and {y}, and must not contain a query,
+# fragment, credentials, or a loopback host. With this table set, readers'
+# browsers request images from that origin.
+# map:
+#   tiles: "https://tile.example.org/{z}/{x}/{y}.png"
+#   attribution: "© Example Map Contributors"
+
 # Optional managed image hosting (Cloudflare R2). This table is read only by
 # the installed command's "build --release --media r2"; every ordinary build
 # and preview stays offline even when this table and the credentials exist. Images publish under

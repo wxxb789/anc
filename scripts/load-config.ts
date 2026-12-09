@@ -21,6 +21,7 @@ import {
   KNOWN_KEYS,
   checkExclude,
   checkLanguage,
+  checkMap,
   checkMedia,
   checkOrigin,
   checkTheme,
@@ -31,8 +32,13 @@ import {
   typeName,
   type MediaConfig,
 } from './config-validators.ts';
+import {
+  MAP_ATTRIBUTION_VARIABLE,
+  MAP_TILES_VARIABLE,
+  type MapTilesConfig,
+} from '../src/lib/map-tiles.ts';
 
-export { isLoopbackOrigin, type MediaConfig };
+export { isLoopbackOrigin, type MapTilesConfig, type MediaConfig };
 
 /** The one accepted configuration filename, anchored at the content directory root. */
 export const CONFIG_FILENAME = 'publish.config.yaml';
@@ -61,6 +67,8 @@ export interface LoadedConfig {
   theme: ThemePreset;
   /** Opt-in Cloudflare R2 configuration; only read under `anc build --release --media r2`. */
   media: MediaConfig | undefined;
+  /** Opt-in tile source for `geojson` and `map` blocks; absent means no tile URL ships. */
+  map: MapTilesConfig | undefined;
 }
 
 /** Neutral default title for unconfigured repositories. */
@@ -74,6 +82,7 @@ export const DEFAULTS: LoadedConfig = Object.freeze({
   language: undefined,
   theme: DEFAULT_THEME_PRESET,
   media: undefined,
+  map: undefined,
 });
 
 function freshDefaults(): LoadedConfig {
@@ -126,14 +135,15 @@ function nodeItems(node: unknown): unknown[] | undefined {
   return Array.isArray(items) ? items : undefined;
 }
 
-/** Inspect nested `media:` YAML nodes for per-member 1-indexed lines and eaten `!` tags. */
-function inspectMediaNodes(
+/** Inspect a nested config table's YAML nodes for per-member lines and eaten `!` tags. */
+function inspectTableNodes(
   document: YamlDocLike,
+  key: string,
   lineCounter: LineCounter,
 ): { lines: ReadonlyMap<string, number>; eatenTags: ReadonlySet<string> } {
   const lines = new Map<string, number>();
   const eatenTags = new Set<string>();
-  const items = nodeItems(document.get('media', true));
+  const items = nodeItems(document.get(key, true));
   if (items === undefined) return { lines, eatenTags };
   for (const item of items) {
     if (item === null || typeof item !== 'object' || !('key' in item)) continue;
@@ -169,6 +179,7 @@ export function parseConfig(text: string): LoadedConfig {
   const issues: string[] = [];
   const details: string[] = [];
   let media: MediaConfig | undefined;
+  let map: MapTilesConfig | undefined;
 
   // Strip Notepad UTF-8 BOM; leave CRLF to `yaml` which preserves exact line numbers and scalars.
   const source = text.replace(/^\uFEFF/, '');
@@ -271,7 +282,7 @@ export function parseConfig(text: string): LoadedConfig {
   if ('language' in table) checkLanguage(table['language'], lines.get('language'), issues, details);
   if ('theme' in table) checkTheme(table['theme'], lines.get('theme'), issues, details);
   if ('media' in table) {
-    const mediaMeta = inspectMediaNodes(document, lineCounter);
+    const mediaMeta = inspectTableNodes(document, 'media', lineCounter);
     media = checkMedia(
       table['media'],
       lines.get('media'),
@@ -280,6 +291,10 @@ export function parseConfig(text: string): LoadedConfig {
       issues,
       details,
     );
+  }
+  if ('map' in table) {
+    const mapMeta = inspectTableNodes(document, 'map', lineCounter);
+    map = checkMap(table['map'], lines.get('map'), mapMeta.lines, mapMeta.eatenTags, issues, details);
   }
   if ('exclude' in table) {
     const excludeMeta = inspectExcludeNodes(document, lineCounter);
@@ -302,6 +317,7 @@ export function parseConfig(text: string): LoadedConfig {
     language: 'language' in table ? (table['language'] as string) : DEFAULTS.language,
     theme: 'theme' in table ? (table['theme'] as ThemePreset) : DEFAULTS.theme,
     media,
+    map,
   };
 }
 
@@ -355,6 +371,13 @@ export function configForBuild(): LoadedConfig {
   if (config.language === undefined) delete process.env[SITE_LANGUAGE_VARIABLE];
   else process.env[SITE_LANGUAGE_VARIABLE] = config.language;
   process.env[SITE_THEME_VARIABLE] = config.theme;
+  if (config.map === undefined) {
+    delete process.env[MAP_TILES_VARIABLE];
+    delete process.env[MAP_ATTRIBUTION_VARIABLE];
+  } else {
+    process.env[MAP_TILES_VARIABLE] = config.map.tiles;
+    process.env[MAP_ATTRIBUTION_VARIABLE] = config.map.attribution;
+  }
   return config;
 }
 

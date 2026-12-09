@@ -34,6 +34,8 @@ import NoteGraph from '../../components/NoteGraph.astro';
 import TableOfContents from '../../components/TableOfContents.astro';
 import { assetDimensions, entries, getEntry, publishedAssets, tagFacets, tagRouteForLabel } from '../../lib/content.ts';
 import { hasDrawableGraph, localGraph } from '../../lib/graph.ts';
+import type { EmbedContext } from '../../lib/embed-targets.ts';
+import { configuredMapTiles } from '../../lib/map-tiles.ts';
 import { renderMarkdown } from '../../lib/markdown.ts';
 import {
   collectionNeighbours,
@@ -56,6 +58,8 @@ import zoomStylesheet from '../../styles/zoom.css?url';
 import tableStylesheet from '../../styles/table.css?url';
 import timelineStylesheet from '../../styles/timeline.css?url';
 import formulaStylesheet from '../../styles/formula.css?url';
+import cardsStylesheet from '../../styles/cards.css?url';
+import mapStylesheet from '../../styles/map.css?url';
 
 export function getStaticPaths() {
   return entries.map((entry) => ({ params: { slug: entry.slug }, props: { entry } }));
@@ -97,6 +101,16 @@ const lang = entry.language ?? NAV_LANGUAGE;
 // drops that one duplicate rather than the page rendering it twice. A body that
 // keeps some *other* `h1` is left alone and fails the "exactly one h1" gate,
 // which is the honest outcome — see `RenderOptions.pageTitle`.
+const facets = tagFacets();
+const embeds: EmbedContext = {
+  entries,
+  facets,
+  current: entry,
+  lang,
+  t,
+  mapTiles: configuredMapTiles(),
+};
+
 const {
   html,
   toc,
@@ -107,6 +121,9 @@ const {
   hasTimeline,
   hasZoomableImage,
   hasFormulaCard,
+  hasCards,
+  hasInlineGraph,
+  hasMap,
 } = await renderMarkdown(entry.markdown, {
   pageTitle: entry.title,
   routeForSlug: (slug) => (getEntry(slug) ? noteRoute(slug) : undefined),
@@ -119,6 +136,7 @@ const {
   // layout space before its bytes arrive. Absent for an asset whose header did
   // not yield a size; the renderer then omits the attributes rather than guess.
   assetDimensions,
+  embeds,
   // The two strings the renderer writes into the article that are this
   // repository's words rather than the author's: a heading anchor's accessible
   // name and an untitled diagram's caption. They are chrome, so they follow the
@@ -201,7 +219,6 @@ const canonicalRoute = noteRoute(entry.slug);
  */
 const outgoing = notesForSlugs(entry.outgoing, getEntry);
 const backlinks = notesForSlugs(entry.backlinks, getEntry);
-const facets = tagFacets();
 const related = relatedNotes(entry, entries, facets);
 
 /**
@@ -279,12 +296,16 @@ const graph = localGraph(entry, getEntry);
   {hasTable && <link slot="head" rel="stylesheet" href={tableStylesheet} />}
   {hasTimeline && <link slot="head" rel="stylesheet" href={timelineStylesheet} />}
   {hasFormulaCard && <link slot="head" rel="stylesheet" href={formulaStylesheet} />}
+  {hasCards && <link slot="head" rel="stylesheet" href={cardsStylesheet} />}
+  {hasMap && <link slot="head" rel="stylesheet" href={mapStylesheet} />}
   {/* The graph sheet reaches only a note that actually draws one — a note with
       no neighbourhood renders a sentence and requests nothing. The published
       corpus's single note is exactly that case. `hasDrawableGraph` is the same
       predicate the component branches on, so the stylesheet and the figure
       cannot disagree about whether there is a graph. */}
-  {hasDrawableGraph(graph) && <link slot="head" rel="stylesheet" href={graphStylesheet} />}
+  {(hasDrawableGraph(graph) || hasInlineGraph) && (
+    <link slot="head" rel="stylesheet" href={graphStylesheet} />
+  )}
   <header class="note-header">
     {/* § 9.2.3 — the trail. Public fields only; never a private folder name. */}
     <nav class="breadcrumbs" aria-label={t.breadcrumbLabel}>

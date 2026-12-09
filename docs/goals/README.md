@@ -183,6 +183,18 @@ render with per-page capability gating, zero inline style and no CSP
 violations; non-Pagefind CSS totals 12,248 B gzip (< 40 KB), and the final gate
 counts are in the file.
 
+On 2026-12-09, [0020](archive/0020-note-cards-inline-graph-and-m2-maps.md)
+completed on branch `wxxb789/anc-0020` off `50fc85d`: `cards` projects published
+notes and external links at build time with no client code, `graph` renders a
+bounded induced subgraph as static SVG plus an equivalent table and shares the
+existing lazy snapshot Worker with the page graph only after an explicit
+"Explore interactively" action, and `geojson`/`map` render offline vector SVG
+with an accessible feature table and a geometry-only pan/zoom viewer. A withheld
+or unresolved reference links to `/private/` with only the authored label or
+stays out of the figure and table, no tile request or header byte changes
+unless `map.tiles` is configured, and non-Pagefind CSS totals 13,492 B gzip
+(< 40 KB). The final gate counts are in the file.
+
 This goal set covers the accepted query-model initiative and its first-release
 acceptance. It is not a rewrite of every historical requirement or a promise that
 unrelated product requirements are complete. SQLite/WASM remains required for
@@ -253,6 +265,7 @@ adoption docs now describe the 0009–0011 implemented contracts rather than a t
 | [0015 — Linear large-corpus build and atomic output](archive/0015-linear-large-corpus-build-and-atomic-output.md) | 2026-12-08 | Corpus-keyed indexes remove per-page full-corpus re-sorting, every corpus listing is bounded and statically paginated with `prev`/`next`/self-canonical head links, output promotion is a same-device rename swap that restores the previous site on failure, a read-only package root builds from a temporary workspace, and `gitDatesFor` streams instead of capping at 64 MiB — the before/after 1,000/10,000-note table, the script-free Chromium crawl and the gate results are in the file. |
 | [0018 — Exact related-note ranking and zero-schema pagination tuning](archive/0018-exact-related-notes-and-wasm-sqlite-tuning.md) | 2026-12-09 | Branch `wxxb789/anc-0018` off `02b11e8`; `relatedNotes` returns the pre-change top five in identical order at linear cost (the 9,612-note corpus, two adversarial corpora and 120 randomized corpora) at 128.3 ms cold / 36.7 ms warm against 25.0–26.0 s, the six paginated statements and the cursor boundary plan with zero `USE TEMP B-TREE`, and the producer emits a byte-identical snapshot (`sha256:d0b05f79…`) under an unchanged schema; `pnpm run verify` 108 files / 1,442 passed / 38 skipped, `pnpm run build:fixture` 108 files / 1,475 passed / 5 skipped, `pnpm run smoke:tarball` passed. |
 | [0019 — Markdown longevity and the reading components](archive/0019-markdown-longevity-and-reading-components.md) | 2026-12-09 | Branch `wxxb789/anc-0019` off `0451b93`; collapsible callouts, a capability-gated native image dialog, RFC 4180 `csv`/`tsv` tables with an expand/sort/filter reader, a semantic `timeline` fence, mhchem chemistry and formula cards render from permanent Markdown syntax with readable JavaScript-disabled fallbacks, per-page capability gating, zero inline style and no CSP violations; non-Pagefind CSS gzip totals 12,248 B (< 40 KB); `pnpm run verify` 110 files / 1,482 passed / 38 skipped, `pnpm run build:fixture` 110 files / 1,515 passed / 5 skipped, `pnpm run smoke:tarball` passed. |
+| [0020 — Built-in note cards, inline graph embeds, and M2 maps](archive/0020-note-cards-inline-graph-and-m2-maps.md) | 2026-12-09 | Branch `wxxb789/anc-0020` off `50fc85d`; `cards`, `graph`, `geojson` and `map` fences render build-time reading surfaces from plain Markdown — semantic card grids with a `/private/` fail-closed reference, static SVG plus an equivalent table for a bounded induced subgraph whose explorer shares one Worker with the page graph only after an explicit action, and offline vector maps with a geometry-only pan/zoom viewer and an opt-in configured tile layer; withheld references never enter a figure or card metadata, no tile request or header byte changes unless `map.tiles` is set, non-Pagefind CSS gzip totals 13,492 B (< 40 KB); `pnpm run verify` 112 files / 1,525 passed / 38 skipped, `pnpm run build:fixture` 112 files / 1,558 passed / 5 skipped, `pnpm run smoke:tarball` passed. |
 
 Schema creation, query-module code, Worker setup, and individual test files are
 means within these outcomes, not separate goals. Functional completion and

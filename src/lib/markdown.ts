@@ -27,6 +27,10 @@ import {
   type Heading,
   type MathRequest,
 } from './markdown-plugins.ts';
+import { cardsPlugin } from './note-cards.ts';
+import { INLINE_GRAPH_TOKEN_PREFIX, inlineGraphPlugin } from './inline-graph.ts';
+import { GEO_MAP_TOKEN_PREFIX, geoMapPlugin } from './geo-map.ts';
+import type { EmbedContext } from './embed-targets.ts';
 import {
   sanitizeRenderedHtml,
 } from './markdown-sanitize.ts';
@@ -52,6 +56,9 @@ export interface RenderedNote {
   hasTimeline: boolean;
   hasZoomableImage: boolean;
   hasFormulaCard: boolean;
+  hasCards: boolean;
+  hasInlineGraph: boolean;
+  hasMap: boolean;
 }
 
 /** The localized chrome strings this renderer emits inside article HTML. */
@@ -76,6 +83,8 @@ export interface RenderOptions {
   publishedAssets?: ReadonlySet<string>;
   /** Intrinsic pixel dimensions keyed by published asset URL. */
   assetDimensions?: ReadonlyMap<string, ImageDimensions>;
+  /** Published corpus and chrome for `cards`, `graph`, `geojson`, and `map` fences. */
+  embeds?: EmbedContext;
 }
 
 /** Default route shape when callers do not inject a custom slug mapper. */
@@ -130,7 +139,9 @@ function substituteRendered(
     result = parts.join(markup);
   }
 
-  const residue = new RegExp(`${DIAGRAM_TOKEN_PREFIX}|${MATH_TOKEN_PREFIX}`).exec(result);
+  const residue = new RegExp(
+    `${DIAGRAM_TOKEN_PREFIX}|${MATH_TOKEN_PREFIX}|${INLINE_GRAPH_TOKEN_PREFIX}|${GEO_MAP_TOKEN_PREFIX}`,
+  ).exec(result);
   if (residue !== null) {
     throw new Error(
       `a rendering placeholder survived substitution: "${residue[0]}". A note body that ` +
@@ -168,9 +179,21 @@ export async function renderMarkdown(markdown: string, options: RenderOptions = 
     hasTimeline: false,
     hasZoomableImage: false,
     hasFormulaCard: false,
+    hasCards: false,
+    hasInlineGraph: false,
+    hasMap: false,
   };
   const diagrams: DiagramRequest[] = [];
   const maths: MathRequest[] = [];
+  const embeds: { token: string; markup: string }[] = [];
+  const embedPlugins =
+    options.embeds === undefined
+      ? []
+      : [
+          cardsPlugin(options.embeds, collected),
+          inlineGraphPlugin(options.embeds, collected, embeds),
+          geoMapPlugin(options.embeds, collected, embeds),
+        ];
 
   const { html } = await markdownToHtml(markdown, {
     features: featuresFor(chrome),
@@ -178,6 +201,7 @@ export async function renderMarkdown(markdown: string, options: RenderOptions = 
       headingPlugin(collected, options.pageTitle, chrome.headingAnchorLabel),
       calloutPlugin(chrome.calloutTitle),
       mathPlugin(collected, maths),
+      ...embedPlugins,
       codePlugin(collected, diagrams, chrome.diagramCaption),
       imageFigurePlugin(),
       taskListPlugin(),
@@ -211,6 +235,7 @@ export async function renderMarkdown(markdown: string, options: RenderOptions = 
         ),
       })),
     )),
+    ...embeds,
   ];
 
   return {
@@ -224,5 +249,8 @@ export async function renderMarkdown(markdown: string, options: RenderOptions = 
     hasTimeline: collected.hasTimeline,
     hasZoomableImage: collected.hasZoomableImage,
     hasFormulaCard: collected.hasFormulaCard,
+    hasCards: collected.hasCards,
+    hasInlineGraph: collected.hasInlineGraph,
+    hasMap: collected.hasMap,
   };
 }

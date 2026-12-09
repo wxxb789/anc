@@ -14,6 +14,7 @@ import sanitizeHtml from 'sanitize-html';
 import { slugFromSegment } from './route-path.ts';
 import { classifyImageSource, type ImageDimensions } from './media.ts';
 import { deliveredMediaUrl, mediaDeliveryOrigin } from './media-delivery.ts';
+import { isLanguageTag } from './schema.ts';
 
 const TASK_LABEL_LIMIT = 120;
 
@@ -46,14 +47,14 @@ const POLICY: sanitizeHtml.IOptions = {
     'abbr', 'small', 'span', 'q', 'cite', 'kbd', 'samp', 'var', 'time',
     'bdi', 'bdo', 'wbr', 'ruby', 'rt', 'rp', 'dfn',
     'ul', 'ol', 'li', 'dl', 'dt', 'dd',
-    'blockquote', 'pre', 'code', 'figure', 'figcaption', 'section', 'div',
+    'blockquote', 'pre', 'code', 'figure', 'figcaption', 'section', 'div', 'article',
     'details', 'summary',
     'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption', 'colgroup', 'col',
     'a', 'img', 'input',
   ],
   allowedAttributes: {
     a: [
-      'href', 'title', 'class', 'rel', 'aria-label', 'aria-describedby',
+      'href', 'title', 'class', 'rel', 'lang', 'aria-label', 'aria-describedby',
       'data-footnote-ref', 'data-footnote-backref', 'id',
     ],
     img: ['src', 'alt', 'title', 'width', 'height', 'loading', 'decoding'],
@@ -70,10 +71,13 @@ const POLICY: sanitizeHtml.IOptions = {
     ul: ['class'],
     ol: ['class', 'start'],
     section: ['class', 'data-footnotes'],
+    article: ['class', 'lang'],
+    p: ['class', 'lang'],
     blockquote: ['class', 'cite', 'data-callout'],
     figure: ['class', 'data-code-language', 'data-diagram', 'data-formula-kind', 'data-formula-tex'],
     figcaption: ['class'],
     div: ['class', 'tabindex', 'role', 'aria-label'],
+    caption: ['class'],
     details: ['class', 'open', 'data-callout'],
     summary: ['class'],
     input: ['type', 'checked', 'disabled', 'aria-label'],
@@ -88,24 +92,39 @@ const POLICY: sanitizeHtml.IOptions = {
     q: ['cite'],
   },
   allowedClasses: {
-    a: ['heading-anchor', 'data-footnote-backref'],
+    a: ['heading-anchor', 'data-footnote-backref', 'note-card-link'],
     code: ['language-*'],
     h2: ['sr-only'],
-    ul: ['contains-task-list'],
-    section: ['footnotes'],
+    ul: ['contains-task-list', 'note-cards', 'note-card-tags', 'graph-joined'],
+    section: ['footnotes', 'note-cards-grid'],
     blockquote: ['callout', 'callout-*'],
-    details: ['callout', 'callout-*'],
+    details: ['callout', 'callout-*', 'graph-table', 'map-features'],
     summary: ['callout-title'],
-    figure: ['code-block', 'diagram', 'image-figure', 'formula-card'],
+    figure: ['code-block', 'diagram', 'image-figure', 'formula-card', 'inline-graph', 'geo-map'],
     figcaption: ['formula-card-header'],
-    div: ['diagram-canvas', 'table-scroll', 'formula-card-body'],
+    div: [
+      'diagram-canvas', 'table-scroll', 'formula-card-body', 'graph-canvas', 'map-canvas',
+      'graph-table-scroll', 'map-table-scroll',
+    ],
+    caption: ['sr-only'],
     pre: [],
     strong: ['callout-title', 'vertical-timeline-title'],
     ol: ['vertical-timeline'],
     li: ['task-list-item', 'vertical-timeline-item'],
     time: ['vertical-timeline-date'],
-    span: ['token', 'token-*', 'math-inline', 'math-display', 'vertical-timeline-tag', 'formula-card-label'],
-    p: ['vertical-timeline-body'],
+    span: [
+      'token', 'token-*', 'math-inline', 'math-display', 'vertical-timeline-tag', 'formula-card-label',
+      'note-card-badge', 'graph-none',
+    ],
+    article: ['note-card', 'note-card-private', 'note-card-external'],
+    p: [
+      'vertical-timeline-body',
+      'note-card-title',
+      'note-card-excerpt',
+      'note-card-backlinks',
+      'note-card-badges',
+      'empty-state',
+    ],
   },
   allowedSchemes: ['http', 'https', 'mailto'],
   allowedSchemesByTag: { img: ['http', 'https', 'data'] },
@@ -194,21 +213,24 @@ export function sanitizeRenderedHtml(
     },
     transformTags: {
       '*': (tagName, attribs) => {
-        const id = attribs['id'];
+        const { lang, ...rest } = attribs;
+        const language: sanitizeHtml.Attributes =
+          lang !== undefined && isLanguageTag(lang) ? { lang } : {};
+        const id = rest['id'];
         if (id !== undefined && ID_BEARING_TAGS.has(tagName)) {
           const owed = denials.get(id) ?? 0;
           if (owed > 0) denials.set(id, owed - 1);
           else {
-            if (unusedIds.delete(id)) return { tagName, attribs };
+            if (unusedIds.delete(id)) return { tagName, attribs: { ...rest, ...language } };
             if (FOOTNOTE_ID.test(id) && !usedFootnoteIds.has(id)) {
               usedFootnoteIds.add(id);
-              return { tagName, attribs };
+              return { tagName, attribs: { ...rest, ...language } };
             }
           }
-          const { id: _dropped, ...rest } = attribs;
-          return { tagName, attribs: rest };
+          const { id: _dropped, ...withoutId } = rest;
+          return { tagName, attribs: { ...withoutId, ...language } };
         }
-        return { tagName, attribs };
+        return { tagName, attribs: { ...rest, ...language } };
       },
       a: (tagName, attribs) => {
         const match = INTERNAL_HREF.exec(attribs['href'] ?? '');
@@ -332,7 +354,13 @@ export function sanitizeRenderedHtml(
         const classes = (attribs['class'] ?? '').split(/\s+/);
         const isTableRegion = classes.includes('table-scroll');
         const isScrollable =
-          isTableRegion || classes.includes('diagram-canvas') || classes.includes('formula-card-body');
+          isTableRegion ||
+          classes.includes('diagram-canvas') ||
+          classes.includes('formula-card-body') ||
+          classes.includes('graph-canvas') ||
+          classes.includes('map-canvas') ||
+          classes.includes('graph-table-scroll') ||
+          classes.includes('map-table-scroll');
         const name = typeof label === 'string' ? boundLabel(label) : '';
         return {
           tagName,

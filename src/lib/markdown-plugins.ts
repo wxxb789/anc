@@ -46,6 +46,9 @@ export interface CollectedNoteMetadata {
   hasTimeline: boolean;
   hasZoomableImage: boolean;
   hasFormulaCard: boolean;
+  hasCards: boolean;
+  hasInlineGraph: boolean;
+  hasMap: boolean;
 }
 
 /**
@@ -174,12 +177,14 @@ export function diagramCaption(source: string, caption: Translation['diagramCapt
   return caption(DIAGRAM_KIND_NAMES[kind.toLowerCase()] ?? kind);
 }
 
-function asClassList(value: unknown): string[] {
+/** A `className` property as a list, whether the renderer wrote a string or an array. */
+export function asClassList(value: unknown): string[] {
   if (Array.isArray(value)) return value.filter((item): item is string => typeof item === 'string');
   return typeof value === 'string' ? value.split(/\s+/) : [];
 }
 
-function fenceLanguage(data: unknown): string | undefined {
+/** The info-string language a fenced code node carries. */
+export function fenceLanguage(data: unknown): string | undefined {
   if (typeof data !== 'object' || data === null) return undefined;
   const lang = (data as Record<string, unknown>)['lang'];
   return typeof lang === 'string' ? lang : undefined;
@@ -815,6 +820,16 @@ export function tablePlugin(
       visit(node, ctx) {
         if (node.tagName === 'table') {
           if (wrapped.has(node)) return;
+          // An inline graph or map's equivalent table already has its own
+          // scroll region: wrapping it again would claim the prose-table
+          // capability and hand its live rows to `table-enhance.ts`.
+          const parent = ctx.parent(node);
+          if (parent?.type === 'element') {
+            const parentClass = asClassList(parent.properties?.['className']);
+            if (parentClass.includes('graph-table-scroll') || parentClass.includes('map-table-scroll')) {
+              return;
+            }
+          }
           wrapped.add(node);
           collected.hasTable = true;
           index += 1;

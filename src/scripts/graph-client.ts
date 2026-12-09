@@ -33,8 +33,8 @@ type Scope = 'local' | 'global';
 /** The page's graph elements and templates, resolved once at install. */
 interface GraphView {
   region: HTMLElement;
-  scope: Scope;
   chooser: HTMLSelectElement | null;
+  allowGlobalRecenter: boolean;
   status: HTMLElement | null;
   canvas: HTMLElement | null;
   tableBody: HTMLElement | null;
@@ -43,8 +43,12 @@ interface GraphView {
 
 /** The mutable selection the controls drive. */
 interface GraphState {
+  scope: Scope;
   center: string | null;
   tag: string | null;
+  readonly initialScope: Scope;
+  readonly initialCenter: string | null;
+  readonly initialTag: string | null;
   /** Increments per request; a reply whose number is no longer current is stale. */
   sequence: number;
   /**
@@ -61,26 +65,48 @@ interface GraphState {
   live: boolean;
 }
 
-const region = document.querySelector<HTMLElement>('[data-graph-region]');
-const controls = document.querySelector<HTMLElement>('[data-graph-controls]');
-if (region && controls) install(region, controls);
+for (const controls of document.querySelectorAll<HTMLElement>('[data-graph-controls]')) {
+  const region =
+    controls.closest<HTMLElement>('[data-graph-region]') ??
+    controls.closest<HTMLElement>('figure.inline-graph');
+  if (region !== null) install(region, controls);
+}
 
 function install(region: HTMLElement, controls: HTMLElement): void {
   const data = controls.dataset;
   const origin = data['graphCenter'] || noteSlugFromPath(location.pathname) || null;
   const resetButton = controls.querySelector<HTMLButtonElement>('[data-graph-reset-control]');
+  const initialScope = (data['graphScope'] as Scope) ?? 'local';
+  const initialTag = data['graphInitialTag'] || null;
+  const allowGlobalRecenter = data['graphInline'] === 'true';
   const view: GraphView = {
     region,
-    scope: (data['graphScope'] as Scope) ?? 'local',
     chooser: controls.querySelector<HTMLSelectElement>('[data-graph-tag]'),
-    status: region.querySelector<HTMLElement>('[data-graph-status]'),
-    canvas: region.querySelector<HTMLElement>('[data-graph-canvas]'),
-    tableBody: region.querySelector<HTMLElement>('[data-graph-body]'),
+    allowGlobalRecenter,
+    status:
+      region.querySelector<HTMLElement>('[data-graph-status]') ??
+      region.querySelector<HTMLElement>('.graph-status'),
+    canvas:
+      region.querySelector<HTMLElement>('[data-graph-canvas]') ??
+      region.querySelector<HTMLElement>('.graph-canvas'),
+    tableBody:
+      region.querySelector<HTMLElement>('[data-graph-body]') ??
+      region.querySelector<HTMLElement>('.graph-table tbody'),
     template: (name) => data[name] ?? '',
   };
   const { chooser, status, template } = view;
-  const state: GraphState = { center: origin, tag: data['graphInitialTag'] || null, sequence: 0, live: false };
+  const state: GraphState = {
+    scope: initialScope,
+    center: origin,
+    tag: initialTag,
+    initialScope,
+    initialCenter: origin,
+    initialTag,
+    sequence: 0,
+    live: false,
+  };
   const recenter = (slug: string): void => {
+    state.scope = 'local';
     state.center = slug;
     void refresh();
   };
@@ -89,9 +115,10 @@ function install(region: HTMLElement, controls: HTMLElement): void {
 
   controls.querySelector('[data-graph-activate]')?.addEventListener('click', () => void refresh());
   resetButton?.addEventListener('click', () => {
-    state.center = origin;
-    state.tag = null;
-    if (chooser) chooser.value = '';
+    state.scope = state.initialScope;
+    state.center = state.initialCenter;
+    state.tag = state.initialTag;
+    if (chooser) chooser.value = state.initialTag ?? '';
     void refresh();
   });
   chooser?.addEventListener('change', () => {
@@ -108,7 +135,7 @@ function install(region: HTMLElement, controls: HTMLElement): void {
     if (status) status.textContent = template('graphLoading');
     let answer: SelectionAnswer;
     try {
-      answer = await load(view.scope, state.center, state.tag);
+      answer = await load(state.scope, state.center, state.tag);
     } catch {
       if (mine !== state.sequence) return;
       controls.removeAttribute('aria-busy');
@@ -133,7 +160,8 @@ async function load(scope: Scope, center: string | null, tag: string | null): Pr
 }
 
 function render(view: GraphView, state: GraphState, answer: SelectionAnswer, recenter: (slug: string) => void): void {
-  const { scope, status, canvas, tableBody, template } = view;
+  const { status, canvas, tableBody, template, allowGlobalRecenter } = view;
+  const { scope } = state;
   const { tag } = state;
   if (answer.center === null && scope === 'local') {
     // A reply with no center is a successful no-match, not a runtime failure:
@@ -174,7 +202,9 @@ function render(view: GraphView, state: GraphState, answer: SelectionAnswer, rec
       : layoutGlobal({ nodes: answer.nodes, edges: answer.edges, omitted: answer.omitted });
 
   if (canvas) drawFigure(canvas, graph, template);
-  if (tableBody) drawTable(tableBody, graph, template, scope === 'local' ? recenter : undefined);
+  if (tableBody) {
+    drawTable(tableBody, graph, template, scope === 'local' || allowGlobalRecenter ? recenter : undefined);
+  }
   if (focused !== null) {
     tableBody?.querySelector<HTMLElement>(`[data-graph-recenter="${CSS.escape(focused)}"]`)?.focus();
   }
