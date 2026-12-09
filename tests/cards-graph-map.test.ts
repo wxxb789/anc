@@ -18,7 +18,7 @@ import { scanResidue } from '../scripts/scan-residue.ts';
 import type { ContentEntry } from '../src/lib/schema.ts';
 import { tagFacets } from '../src/lib/routes.ts';
 import { translate } from '../src/lib/translations.ts';
-import { renderMarkdown } from '../src/lib/markdown.ts';
+import { renderMarkdown, type RenderedNote } from '../src/lib/markdown.ts';
 import type { EmbedContext } from '../src/lib/embed-targets.ts';
 import { needsLongitudeShift, projectPosition } from '../src/lib/geo-projection.ts';
 import { MAX_TILES, planTileCoverage } from '../src/lib/tile-grid.ts';
@@ -59,6 +59,37 @@ const GAMMA: ContentEntry = {
 };
 const ENTRIES: ContentEntry[] = [ALPHA, BETA, GAMMA];
 
+const RUNBOOK: ContentEntry = {
+  slug: 'ops-runbook',
+  title: 'Ops Runbook',
+  excerpt: 'Runbook excerpt',
+  markdown: '',
+  outgoing: ['sre-notes'],
+  backlinks: ['sre-notes'],
+  tags: ['Ops & SRE'],
+  language: 'en',
+};
+const SRE: ContentEntry = {
+  slug: 'sre-notes',
+  title: 'SRE Notes',
+  excerpt: 'SRE excerpt',
+  markdown: '',
+  outgoing: ['ops-runbook'],
+  backlinks: ['ops-runbook'],
+  tags: ['ops & sre'],
+  language: 'en',
+};
+const CAFE: ContentEntry = {
+  slug: 'cafe-note',
+  title: 'Cafe Note',
+  excerpt: 'Cafe excerpt',
+  markdown: '',
+  outgoing: [],
+  backlinks: [],
+  tags: ['Café'],
+  language: 'en',
+};
+
 function context(mapTiles?: MapTilesConfig): EmbedContext {
   return {
     entries: ENTRIES,
@@ -70,13 +101,30 @@ function context(mapTiles?: MapTilesConfig): EmbedContext {
   };
 }
 
+/** A corpus whose tag spellings differ from the surviving facet label. */
+function facetContext(): EmbedContext {
+  const entries = [RUNBOOK, SRE, CAFE];
+  return {
+    entries,
+    facets: tagFacets(entries),
+    current: RUNBOOK,
+    lang: 'en',
+    t: translate('en'),
+    mapTiles: undefined,
+  };
+}
+
 const TILES: MapTilesConfig = {
   tiles: 'https://tile.example.test/{z}/{x}/{y}.png',
   attribution: '© Example Map Contributors',
 };
 
-function render(markdown: string, mapTiles?: MapTilesConfig): ReturnType<typeof renderMarkdown> {
+function render(markdown: string, mapTiles?: MapTilesConfig): Promise<RenderedNote> {
   return renderMarkdown(markdown, { pageTitle: 'Page', embeds: context(mapTiles), chrome: translate('en') });
+}
+
+function renderWith(markdown: string, embeds: EmbedContext): Promise<RenderedNote> {
+  return renderMarkdown(markdown, { pageTitle: 'Page', embeds, chrome: translate('en') });
 }
 
 // --- Cards ------------------------------------------------------------------
@@ -95,6 +143,32 @@ test('a published card carries its title, excerpt, tags and exact backlink count
     'the English backlink sentence is not marked as page language inside a zh-CN card',
   );
   assert.match(html, /<ul class="note-card-tags"><li><a href="\/tags\/shared\/">shared<\/a><\/li><\/ul>/);
+});
+
+test('a published card shows the wikilink written label while a bare target keeps its title', async () => {
+  const { html } = await render(
+    '```cards\n' +
+      '- [[alpha|Custom label]]\n' +
+      '- [[alpha]]\n' +
+      '- note: "[[beta|Pipe label]]"\n' +
+      '  label: Explicit label\n' +
+      '- [[beta|Custom beta]]\n' +
+      '```\n',
+  );
+  const titles = [...html.matchAll(/<a class="note-card-link" href="\/notes\/([^/]+)\/">([^<]*)<\/a>/g)].map(
+    (match) => `${match[1]}:${match[2]}`,
+  );
+  assert.deepEqual(titles, [
+    'alpha:Custom label',
+    'alpha:Alpha Note',
+    'beta:Explicit label',
+    'beta:Custom beta',
+  ]);
+  assert.equal(
+    [...html.matchAll(/<article class="note-card" lang="zh-CN">/g)].length,
+    2,
+    'a written label dropped the note language',
+  );
 });
 
 test('an unresolved card fails closed with only the authored label and /private/', async () => {
@@ -180,6 +254,28 @@ test('tag and notes graphs are induced over published entries only', async () =>
   assert.match(named.html, /href="\/notes\/beta\/"/);
   assert.doesNotMatch(named.html, /withheld-note/);
   assert.doesNotMatch(named.html, /\[\[/);
+});
+
+test('a tag reference folds case and NFC through the canonical tag key', async () => {
+  const caseVariant = await renderWith('```graph\ntag: ops & sre\n```\n', facetContext());
+  assert.match(caseVariant.html, /<figure class="inline-graph">/);
+  assert.match(caseVariant.html, /data-graph-initial-tag="ops-sre"/);
+  for (const slug of ['ops-runbook', 'sre-notes']) {
+    assert.match(caseVariant.html, new RegExp(`href="/notes/${slug}/"`));
+  }
+
+  const composed = await renderWith('```graph\ntag: Café\n```\n', facetContext());
+  const decomposed = await renderWith('```graph\ntag: cafe\u0301\n```\n', facetContext());
+  const keyOf = (html: string): string | undefined => /data-graph-initial-tag="([^"]+)"/.exec(html)?.[1];
+  assert.ok(keyOf(composed.html) !== undefined, 'the composed tag render carried no tag key');
+  assert.equal(keyOf(decomposed.html), keyOf(composed.html), 'an NFC variant chose a different facet');
+  assert.match(decomposed.html, /href="\/notes\/cafe-note\/"/);
+
+  const card = await renderWith('```cards\n- sre-notes\n```\n', facetContext());
+  assert.match(
+    card.html,
+    /<ul class="note-card-tags"><li><a href="\/tags\/ops-sre\/">ops &amp; sre<\/a><\/li><\/ul>/,
+  );
 });
 
 test('a notes graph stays the curated static set with no explorer controls', async () => {

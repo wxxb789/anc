@@ -5,8 +5,9 @@
  * Obsidian. Each item is a note reference (`slug`, `[[Note]]`, `[[Note|Label]]`,
  * or an object with `note:`/`slug:`) or an external HTTP(S) link. Cards are
  * projected at build time from the published artifact and the snapshot-hydrated
- * entry: title, excerpt, tags, and the published backlink count. No client code
- * is involved.
+ * entry: title (an explicit `label:`/`title:`, else the wikilink's written
+ * label, else the target's title), excerpt, tags, and the published backlink
+ * count. No client code is involved.
  *
  * Fail-closed: a reference that does not resolve to a published note renders a
  * `/private/` card carrying only the author's written label and a generic
@@ -217,7 +218,7 @@ function paragraph(className: string, children: ElementNode['children'], languag
 
 function noteCard(entry: ContentEntry, item: Extract<CardItem, { kind: 'note' }>, context: EmbedContext): ElementNode {
   const language = noteLanguage(entry, context.lang);
-  const title = item.label ?? entry.title;
+  const title = item.label ?? noteReference(item.reference).label ?? entry.title;
   const description = item.description ?? entry.excerpt;
   const tags = entry.tags ?? [];
   const children: ElementNode['children'] = [
@@ -262,7 +263,7 @@ function noteCard(entry: ContentEntry, item: Extract<CardItem, { kind: 'note' }>
 
 function privateCard(item: Extract<CardItem, { kind: 'note' }>, context: EmbedContext): ElementNode {
   const reference = noteReference(item.reference);
-  const written = item.label ?? (reference.label === '' ? context.t.withheldTitle : reference.label);
+  const written = item.label ?? reference.label ?? reference.target;
   const label = boundLabel(written);
   return element('article', { className: ['note-card', 'note-card-private'] }, [
     paragraph('note-card-title', [

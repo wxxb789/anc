@@ -217,25 +217,26 @@ opened, on the completion record this file carries.
 
 Linux x64 (WSL Ubuntu 24.04 on ext4), Node v24.18.1, pnpm 11.18.0.
 
-- `pnpm run verify`: **112 files / 1,522 passed / 38 skipped**, exit 0.
+- `pnpm run verify`: **112 files / 1,525 passed / 38 skipped**, exit 0.
   `oxlint` reported 0 warnings and 0 errors over 297 files; `astro check`
   reported 0 errors, 0 warnings and 2 hints over 298 files; the published build
   wrote `search index ok: 10 pages indexed`, `output inventory ok: 60 files`,
   `secret scan ok: 60 files, 0 findings` and `residue scan ok: 40 files, 0
   findings`.
-- `pnpm run build:fixture`: **112 files / 1,555 passed / 5 skipped**, exit 0.
+- `pnpm run build:fixture`: **112 files / 1,558 passed / 5 skipped**, exit 0.
   The fixture build reported `search index ok: 56 pages indexed`, `output
   inventory ok: 146 files`, `secret scan ok: 146 files, 0 findings` and
   `fixture build ok`; the published build was then restored (10 pages, 60
   files, residue 40 files / 0 findings).
 - `pnpm run smoke:tarball`: passed — `tarball adoption smoke ok: 2 published
   notes, 2 withheld notes, 8 images`, `wxxb789-anc-0.0.5.tgz`.
-- `tests/cards-graph-map.test.ts`: 27 tests; `tests/cards-graph-map-browser.test.ts`:
-  13 tests, including the JS-disabled path, zero SQLite bytes before intent,
+- `tests/cards-graph-map.test.ts`: 29 tests; `tests/cards-graph-map-browser.test.ts`:
+  14 tests, including the JS-disabled path, zero SQLite bytes before intent,
   one shared Worker across two graphs, tag-graph activation/re-center/reset
   beside a curated `notes:` graph, no table sheet on an embed page, zero
   external requests when unconfigured, configured tiles beneath the vectors,
-  and failed-tile fallback.
+  failed-tile fallback, a real marker click that keeps focus and announces its
+  description, and a thresholded pointer drag that still pans.
 
 ### CSS budget
 
@@ -370,6 +371,40 @@ Gates after Stage 4: `pnpm run verify` — 112 files / 1,522 passed / 38 skipped
 exit 0; `pnpm run build:fixture` — 112 files / 1,555 passed / 5 skipped, exit 0;
 `pnpm run smoke:tarball` — passed. `tests/cards-graph-map.test.ts` has 27 tests
 and `tests/cards-graph-map-browser.test.ts` has 13.
+
+### Stage 5b review (`REQUEST_CHANGES` on `7dd3c14`): three P2 fixes
+
+An independent Codex re-review of PR #83 reported three real P2 findings; each
+fix carries a regression test.
+
+- `src/scripts/map-viewer.ts` captured the pointer and cancelled `pointerdown`,
+  which retargeted `pointerup`/`click` to the `<svg>` and blocked click-to-focus,
+  so clicking a marker, line, or polygon announced nothing. A press now only
+  records a pending drag; a pan starts — capture, `is-panning`, `viewBox` — once
+  the pointer moves more than 4 px. The browser gate clicks a feature's marker
+  and requires its description in `.map-status` and focus on the feature, and it
+  requires a 2 px move to neither pan nor claim the canvas while a 40 px drag
+  still pans and releases.
+- `src/lib/embed-targets.ts` indexed tag facets by exact label, so a `tag:`
+  graph or card tag in a case/NFC variant of the surviving label resolved to
+  nothing. Facets are now looked up by exact key and then by `routeKey`, the
+  same NFC plus case folding that groups tag facets, so `ops & sre` reaches the
+  `Ops & SRE` facet. The unit gate resolves the case variant and a
+  decomposed-NFC tag, requires both to draw the same induced subgraph, and
+  requires the card tag link to point at `/tags/ops-sre/`.
+- `src/lib/note-cards.ts` dropped an authored `[[alpha|Custom label]]` text when
+  `alpha` was published, because `noteReference` returned the target as the
+  label when no bar was written. `NoteReference.label` is now absent without a
+  bar, and a published card's title is the explicit YAML label, then the written
+  pipe label, then the entry title. The unit gate requires
+  `[[alpha|Custom label]]` to render "Custom label", bare `[[alpha]]` to render
+  `Alpha Note`, an explicit `label:` to win over a pipe label, and both
+  foreign-language cards to keep `lang="zh-CN"`.
+
+Gates after Stage 5b: `pnpm run verify` — 112 files / 1,525 passed / 38 skipped,
+exit 0; `pnpm run build:fixture` — 112 files / 1,558 passed / 5 skipped, exit 0;
+`pnpm run smoke:tarball` — passed. `tests/cards-graph-map.test.ts` has 29 tests
+and `tests/cards-graph-map-browser.test.ts` has 14.
 
 ### Limitations
 

@@ -167,12 +167,14 @@ literal `[[`, so a malformed block cannot print brackets that would fail the
 residue scan only at the end of the build.
 
 A published reference is projected from the finalized artifact and the
-snapshot-hydrated entry: title (or the authored label), excerpt (or the authored
-description), tag links through the facet index, and the published backlink
-count from the entry's snapshot-hydrated reverse edges. A reference resolves by
-exact slug, then author-ordered alias, then title; matching is exact and then
-case-folded, and the first entry in artifact order wins a duplicate. This is an
-embed-resolution table, not a new prose-link tier.
+snapshot-hydrated entry: title (an explicit `label:`/`title:`, else the
+wikilink's written `|label`, else the target's title, so a bare `[[slug]]`
+never prints the slug), excerpt (or the authored description), tag links through
+the facet index, and the published backlink count from the entry's
+snapshot-hydrated reverse edges. A reference resolves by exact slug, then
+author-ordered alias, then title; matching is exact and then case-folded, and
+the first entry in artifact order wins a duplicate. This is an embed-resolution
+table, not a new prose-link tier.
 
 An unresolved reference fails closed as `<article class="note-card
 note-card-private">` linking to `/private/`: the author's written label and a
@@ -184,10 +186,11 @@ sequence does too.
 ### Inline graphs
 
 A ` ```graph ` fence is a YAML mapping with one of `center:`/`note:` (a note
-reference; the current note when absent), `tag:` (a published tag key or
-display label), or `notes:` (a sequence of note references). Optional `title:`
-or `caption:` names the figure and `limit:` is bounded by `GLOBAL_NODE_LIMIT`
-(60). At most one selection mode is accepted.
+reference; the current note when absent), `tag:` (a published tag key or any
+case/NFC spelling of its display label, resolved through the canonical route
+key), or `notes:` (a sequence of note references). Optional `title:` or
+`caption:` names the figure and `limit:` is bounded by `GLOBAL_NODE_LIMIT` (60).
+At most one selection mode is accepted.
 
 The selection runs over published entries and their snapshot-hydrated
 `outgoing` edges. A withheld, missing, or ambiguous reference is omitted before
@@ -237,7 +240,9 @@ focusable feature groups; a native `<details>` holds the feature table (name,
 geometry, coordinates, description) inside its own `map-table-scroll` region.
 The map is complete with scripting disabled and carries no `style` attribute.
 `src/scripts/map-viewer.ts` only changes `viewBox` and SVG geometry attributes
-for local pan/zoom/reset and feature inspection.
+for local pan/zoom/reset and feature inspection. A press becomes a pan only
+after the pointer moves past a small threshold, so an ordinary click keeps its
+feature as the event target, focuses it and announces it.
 
 `map.tiles` in `publish.config.yaml` is the only way a map emits an external
 tile URL. Its HTTPS template must contain exactly one each of `{z}`, `{x}`, and

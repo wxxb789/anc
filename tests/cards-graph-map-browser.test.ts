@@ -44,6 +44,7 @@ const MAP_BLOCK = [
   '  - name: One',
   '    lat: 10',
   '    lon: 20',
+  '    description: Stream gauge',
   'lines:',
   '  - name: Road',
   '    points: [[0, 0], [5, 5]]',
@@ -354,18 +355,55 @@ test('map pan, zoom, reset and feature inspection use geometry attributes only',
   assert.ok(box !== null, 'the map canvas has no layout box');
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
-  assert.equal(await canvas.evaluate((element) => element.classList.contains('is-panning')), true);
+  assert.equal(
+    await canvas.evaluate((element) => element.classList.contains('is-panning')),
+    false,
+    'pointerdown started a pan before the pointer moved',
+  );
+  await page.mouse.move(box.x + box.width / 2 + 2, box.y + box.height / 2 + 2);
+  assert.equal(await svg.getAttribute('viewBox'), panned, 'a sub-threshold move panned the map');
   await page.mouse.move(box.x + box.width / 2 + 40, box.y + box.height / 2 + 20);
+  assert.equal(
+    await canvas.evaluate((element) => element.classList.contains('is-panning')),
+    true,
+    'crossing the drag threshold did not start a pan',
+  );
   const dragged = await svg.getAttribute('viewBox');
   assert.notEqual(dragged, panned, 'a pointer drag did not pan the map');
   await page.mouse.up();
-  assert.equal(await canvas.evaluate((element) => element.classList.contains('is-panning')), false);
+  assert.equal(
+    await canvas.evaluate((element) => element.classList.contains('is-panning')),
+    false,
+    'pointerup did not end the pan',
+  );
   await page.locator('figure.geo-map').first().locator('.map-control-reset').click();
   assert.equal(await svg.getAttribute('viewBox'), initial, 'reset did not restore the initial framing');
 
   await page.locator('figure.geo-map').first().locator('.map-feature').first().focus();
   const status = await page.locator('figure.geo-map').first().locator('.map-status').textContent();
   assert.ok((status ?? '').trim() !== '', 'focusing a feature announced nothing');
+  assert.equal(await page.evaluate(() => document.querySelectorAll('[style]').length), 0);
+  assert.deepEqual(await violations(page), []);
+  await page.close();
+});
+
+test('a map feature click keeps its target, takes focus, and announces its description', async () => {
+  const page = await context.newPage();
+  await prepare(page, plainServer.origin, '/notes/maps/');
+  const figure = page.locator('figure.geo-map').nth(1);
+  const status = figure.locator('.map-status');
+  assert.equal((await status.textContent()) ?? '', '');
+  await figure.locator('.map-feature circle').first().click();
+  const announced = (await status.textContent()) ?? '';
+  assert.match(announced, /One/, 'the clicked feature was not announced');
+  assert.match(announced, /Stream gauge/, 'the feature description was not announced');
+  assert.equal(
+    await page.evaluate(
+      () => document.activeElement instanceof Element && document.activeElement.closest('.map-feature') !== null,
+    ),
+    true,
+    'the click did not move focus to the feature',
+  );
   assert.equal(await page.evaluate(() => document.querySelectorAll('[style]').length), 0);
   assert.deepEqual(await violations(page), []);
   await page.close();

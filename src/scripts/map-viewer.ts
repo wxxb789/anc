@@ -10,6 +10,10 @@
  * block sets `tiles: true`. When either is absent this module creates no
  * `<image>` element and requests nothing external. A tile that fails to load is
  * removed; the vector figure beneath the layer stays legible.
+ *
+ * A press becomes a pan only once the pointer moves past `DRAG_THRESHOLD`, so
+ * an ordinary click keeps its `.map-feature` target, moves focus to it and
+ * announces it; panning still follows the whole gesture once it starts.
  */
 
 import { planTileCoverage } from '../lib/tile-grid.ts';
@@ -34,6 +38,7 @@ interface ViewBox {
 
 const MIN_SPAN = 4;
 const MAX_SPAN = 20_000;
+const DRAG_THRESHOLD = 4;
 
 function numberAttribute(dataset: DOMStringMap, name: string): number {
   const value = Number(dataset[name]);
@@ -117,36 +122,60 @@ function install(controls: HTMLElement): void {
   controls.replaceChildren(zoomIn, zoomOut, resetButton);
   controls.hidden = false;
 
-  let dragging: { pointerId: number; clientX: number; clientY: number; box: ViewBox } | undefined;
+  let drag:
+    | { pointerId: number; startX: number; startY: number; box: ViewBox; active: boolean }
+    | undefined;
 
   svg.addEventListener('pointerdown', (event) => {
     if (event.button !== 0) return;
-    dragging = { pointerId: event.pointerId, clientX: event.clientX, clientY: event.clientY, box: readViewBox(svg) };
-    svg.setPointerCapture(event.pointerId);
-    canvas.classList.add('is-panning');
-    event.preventDefault();
+    drag = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      box: readViewBox(svg),
+      active: false,
+    };
   });
   svg.addEventListener('pointermove', (event) => {
-    if (dragging === undefined || dragging.pointerId !== event.pointerId) return;
-    const perPixel = dragging.box.width / Math.max(1, svg.clientWidth);
+    if (drag === undefined || drag.pointerId !== event.pointerId) return;
+    if (event.buttons === 0) {
+      // The release happened where this page could not see it: drop the
+      // pending press instead of panning on the next hover.
+      if (drag.active) {
+        canvas.classList.remove('is-panning');
+        refreshTiles();
+      }
+      drag = undefined;
+      return;
+    }
+    const deltaX = event.clientX - drag.startX;
+    const deltaY = event.clientY - drag.startY;
+    if (!drag.active) {
+      if (Math.hypot(deltaX, deltaY) <= DRAG_THRESHOLD) return;
+      drag.active = true;
+      canvas.classList.add('is-panning');
+      svg.setPointerCapture(event.pointerId);
+    }
+    const perPixel = drag.box.width / Math.max(1, svg.clientWidth);
     writeViewBox(svg, {
-      x: dragging.box.x - (event.clientX - dragging.clientX) * perPixel,
-      y: dragging.box.y - (event.clientY - dragging.clientY) * perPixel,
-      width: dragging.box.width,
-      height: dragging.box.height,
+      x: drag.box.x - deltaX * perPixel,
+      y: drag.box.y - deltaY * perPixel,
+      width: drag.box.width,
+      height: drag.box.height,
     });
     event.preventDefault();
   });
   const endDrag = (event: PointerEvent): void => {
-    if (dragging === undefined) return;
-    if (svg.hasPointerCapture(dragging.pointerId)) svg.releasePointerCapture(dragging.pointerId);
-    dragging = undefined;
+    if (drag === undefined || drag.pointerId !== event.pointerId) return;
+    const active = drag.active;
+    drag = undefined;
+    if (!active) return;
+    if (svg.hasPointerCapture(event.pointerId)) svg.releasePointerCapture(event.pointerId);
     canvas.classList.remove('is-panning');
     refreshTiles();
-    event.preventDefault();
   };
-  svg.addEventListener('pointerup', endDrag);
-  svg.addEventListener('pointercancel', endDrag);
+  window.addEventListener('pointerup', endDrag);
+  window.addEventListener('pointercancel', endDrag);
 
   canvas.addEventListener('keydown', (event) => {
     const box = readViewBox(svg);

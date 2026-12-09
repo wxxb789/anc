@@ -17,7 +17,7 @@ import type { HastNode } from 'satteri';
 import { partLanguage, type Translation } from './translations.ts';
 import type { MapTilesConfig } from './map-tiles.ts';
 import type { ContentEntry } from './schema.ts';
-import { tagRoute, type Facet } from './routes.ts';
+import { routeKey, tagRoute, type Facet } from './routes.ts';
 
 /** Everything an embedded surface may read about the published corpus. */
 export interface EmbedContext {
@@ -29,10 +29,10 @@ export interface EmbedContext {
   readonly mapTiles: MapTilesConfig | undefined;
 }
 
-/** A wikilink's path half and its optional written label. */
+/** A wikilink's path half and the `|label` half when the author wrote one. */
 export interface NoteReference {
   readonly target: string;
-  readonly label: string;
+  readonly label: string | undefined;
 }
 
 interface Index {
@@ -40,7 +40,6 @@ interface Index {
   readonly byAlias: ReadonlyMap<string, ContentEntry>;
   readonly byTitle: ReadonlyMap<string, ContentEntry>;
   readonly facetsByKey: ReadonlyMap<string, Facet>;
-  readonly facetsByLabel: ReadonlyMap<string, Facet>;
 }
 
 const indexes = new WeakMap<EmbedContext, Index>();
@@ -65,8 +64,7 @@ function indexFor(context: EmbedContext): Index {
     }
   }
   const facetsByKey = new Map(context.facets.map((facet) => [facet.key, facet]));
-  const facetsByLabel = new Map(context.facets.map((facet) => [facet.label, facet]));
-  const index = { bySlug, byAlias, byTitle, facetsByKey, facetsByLabel };
+  const index = { bySlug, byAlias, byTitle, facetsByKey };
   indexes.set(context, index);
   return index;
 }
@@ -74,20 +72,21 @@ function indexFor(context: EmbedContext): Index {
 /**
  * Split `[[path|label]]` into its target and written label.
  *
- * A non-wikilink string is its own target and label, so `- my-slug` and
- * `note: my-slug` are the same reference. The written label is what a withheld
- * card may show; a published target's own title replaces it unless the author
- * overrode the label.
+ * A non-wikilink string is its own target, so `- my-slug` and `note: my-slug`
+ * are the same reference. `label` is present only for `[[target|label]]`: a
+ * published card then shows it instead of the target's title, and a withheld
+ * card always shows the written label or, without one, the written target.
  */
 export function noteReference(raw: string): NoteReference {
   const trimmed = raw.trim();
   const wikilink = /^\[\[([\s\S]*)\]\]$/.exec(trimmed);
-  if (wikilink === null) return { target: trimmed, label: trimmed };
+  if (wikilink === null) return { target: trimmed, label: undefined };
   const inner = wikilink[1] ?? '';
   const bar = inner.indexOf('|');
   const target = (bar === -1 ? inner : inner.slice(0, bar)).trim();
-  const label = (bar === -1 ? inner : inner.slice(bar + 1)).trim();
-  return { target, label: label === '' ? target : label };
+  if (bar === -1) return { target, label: undefined };
+  const label = inner.slice(bar + 1).trim();
+  return { target, label: label === '' ? undefined : label };
 }
 
 /**
@@ -144,11 +143,17 @@ export function publishedEntry(context: EmbedContext, slug: string): ContentEntr
   return indexFor(context).bySlug.get(slug);
 }
 
-/** The published tag facet a reference names, by key or display label. */
+/**
+ * The published tag facet a reference names.
+ *
+ * Facets are grouped by canonical route key, which folds case and NFC, so an
+ * author may name a tag in any spelling of its label (`ops & sre` for
+ * `Ops & SRE`) and reach the same facet; the exact key is tried first.
+ */
 export function resolveFacet(context: EmbedContext, raw: string): Facet | undefined {
   const text = noteReference(raw).target;
-  const index = indexFor(context);
-  return index.facetsByKey.get(text) ?? index.facetsByLabel.get(text) ?? index.facetsByLabel.get(text.toLowerCase());
+  const facetsByKey = indexFor(context).facetsByKey;
+  return facetsByKey.get(text) ?? facetsByKey.get(routeKey(text));
 }
 
 /** The published backlink count, from the snapshot-hydrated entry. */
