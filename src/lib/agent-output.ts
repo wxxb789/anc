@@ -84,9 +84,12 @@ const HTML_DOCUMENT_HOST = new RegExp(`<(?:${[...NON_TEXT_TAGS, 'link', 'meta', 
  * A raw HTML node that is exactly one tag, and nothing else, as the parser
  * emits each half of an inline element; a whole block that opens and closes an
  * element is one node and is left to `neutralizedHtml`. A `>` inside a quoted
- * attribute value is part of the tag, so only a second `<` can end it.
+ * attribute value is part of the tag, while a bare `<` ends the tag name scan;
+ * every attribute alternative is disjoint on its first character, so the scan
+ * stays linear. A `/` directly before `>` is never taken as an attribute byte,
+ * which is what leaves the self-closing marker in group 3.
  */
-const HTML_TAG_EDGE = /^<\s*(\/?)\s*([A-Za-z][A-Za-z0-9-]*)[^<]*>$/;
+const HTML_TAG_EDGE = /^<\s*(\/?)\s*([A-Za-z][A-Za-z0-9-]*)(?:\s+(?:(?:[^<>"'/]|\/(?!\s*>))|"[^"]*"|'[^']*')*)?\s*(\/?)>$/;
 
 /** What `sanitize-html` escapes in text, read back as the characters it stood for. */
 const ESCAPED_ENTITY: Readonly<Record<string, string>> = { '&amp;': '&', '&lt;': '<', '&gt;': '>' };
@@ -258,18 +261,22 @@ function addDestinationEdit(
   const span = spanOf(node);
   if (span === undefined) return;
   const raw = source.slice(span.start, span.end);
-  const delimiter = raw.lastIndexOf('](');
-  if (delimiter === -1) return;
   // A destination carrying a space is percent-encoded in the artifact and may
   // arrive from the parser either way; both spellings name the same bytes.
-  const slot = destinationSlot(raw, delimiter, [url, encodeURI(url)]);
-  if (slot === undefined) return;
-  const start = span.start + slot.at;
-  const end = start + slot.written.length;
-  if (insideSpan(dropped, start, end)) return;
-  const destination = projectDestination(url, projection);
-  if (destination === url) return;
-  edits.push({ start, end, text: destination });
+  // A title may repeat both the URL and the delimiter, so every `](` is tried
+  // in source order and the first whose destination slot holds this spelling is
+  // the label's own.
+  for (let delimiter = raw.indexOf(']('); delimiter !== -1; delimiter = raw.indexOf('](', delimiter + 1)) {
+    const slot = destinationSlot(raw, delimiter, [url, encodeURI(url)]);
+    if (slot === undefined) continue;
+    const start = span.start + slot.at;
+    const end = start + slot.written.length;
+    if (insideSpan(dropped, start, end)) return;
+    const destination = projectDestination(url, projection);
+    if (destination === url) return;
+    edits.push({ start, end, text: destination });
+    return;
+  }
 }
 
 /** One source range whose bytes are dropped whole. */
@@ -284,10 +291,24 @@ function insideSpan(spans: readonly DroppedSpan[], start: number, end: number): 
 }
 
 /** The element one raw HTML node opens or closes, if it names one. */
-function htmlTagEdge(value: string): { name: string; closing: boolean } | undefined {
+function htmlTagEdge(value: string): { name: string; closing: boolean; solo: boolean } | undefined {
   const match = HTML_TAG_EDGE.exec(value);
   if (match === null) return undefined;
-  return { name: (match[2] ?? '').toLowerCase(), closing: match[1] === '/' };
+  const name = (match[2] ?? '').toLowerCase();
+  const closing = match[1] === '/';
+  const solo = !closing && wholeElement(name, match[3] === '/');
+  return { name, closing, solo };
+}
+
+/**
+ * Whether one raw node holds a whole element: the void `<embed>` never has an
+ * end tag, and foreign content (`svg`, `math`) accepts the XML self-closing
+ * form. A raw-text element does not — `<script/>` still opens one in HTML5 —
+ * so its node only ever carries the opening tag.
+ */
+function wholeElement(name: string, selfClosing: boolean): boolean {
+  if (name === 'embed') return true;
+  return selfClosing && (name === 'svg' || name === 'math');
 }
 
 /**
@@ -305,7 +326,9 @@ function documentHostSpans(root: MdastNode): DroppedSpan[] {
       const edge = child.type === 'html' ? htmlTagEdge(child.value) : undefined;
       const span = edge === undefined ? undefined : spanOf(child);
       if (edge !== undefined && span !== undefined && NON_TEXT_TAGS.includes(edge.name)) {
-        if (!edge.closing) {
+        if (edge.solo) {
+          spans.push({ start: span.start, end: span.end });
+        } else if (!edge.closing) {
           open.push({ name: edge.name, start: span.start });
         } else {
           let match = -1;

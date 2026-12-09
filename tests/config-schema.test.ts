@@ -212,6 +212,7 @@ const INVALID: Readonly<Record<string, string>> = {
   'a C0 control character in the tile template': 'map:\n  tiles: "https://tile.example.org/{z}/{x}/{y}.png\\u0001"\n  attribution: "© Example"\n',
   'a DEL character in the tile template': 'map:\n  tiles: "https://tile.example.org/{z}/{x}/{y}.png\\u007f"\n  attribution: "© Example"\n',
   'a tile placeholder in the host': 'map:\n  tiles: "https://{z}.tile.example.org/{x}/{y}.png"\n  attribution: "© Example"\n',
+  'an empty tile authority': 'map:\n  tiles: "https:///{z}/{x}/{y}.png"\n  attribution: "© Example"\n',
   'an unknown map key': 'map:\n  tiles: "https://tile.example.org/{z}/{x}/{y}.png"\n  attribution: "© Example"\n  extra: value\n',
   'a string agent-output switch': 'llms: "true"\n',
   'a numeric agent-output switch': 'llms: 1\n',

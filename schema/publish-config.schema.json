@@ -140,7 +140,7 @@
       "properties": {
         "tiles": {
           "type": "string",
-          "pattern": "^[Hh][Tt][Tt][Pp][Ss]://[^\\u0000-\\u0020\\u007F/?#@{}]*/(?=[^\\u0000-\\u0020\\u007F?#@]*\\{z\\})(?=[^\\u0000-\\u0020\\u007F?#@]*\\{x\\})(?=[^\\u0000-\\u0020\\u007F?#@]*\\{y\\})[^\\u0000-\\u0020\\u007F?#@]+$",
+          "pattern": "^[Hh][Tt][Tt][Pp][Ss]://[^\\u0000-\\u0020\\u007F/?#@{}]+/(?=[^\\u0000-\\u0020\\u007F?#@]*\\{z\\})(?=[^\\u0000-\\u0020\\u007F?#@]*\\{x\\})(?=[^\\u0000-\\u0020\\u007F?#@]*\\{y\\})[^\\u0000-\\u0020\\u007F?#@]+$",
           "maxLength": 2048,
           "description": "HTTPS tile template carrying each of `{z}`, `{x}`, and `{y}` once. A `map` block opts in separately."
         },

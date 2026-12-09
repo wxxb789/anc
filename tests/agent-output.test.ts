@@ -304,6 +304,48 @@ test('an inline document-context element drops its body with the page', () => {
   assert.ok(text.includes('Quoted') && text.includes('end.'), 'a quoted `>` hid an inline element from the walk');
 });
 
+test('a void or self-closing element drops its own node and nothing after it', () => {
+  const markdown = [
+    'Hello <embed src="https://example.org/x"> world.',
+    '',
+    'Hello <svg /> world.',
+    '',
+    'Hello <math /> world.',
+    '',
+    '<embed src="https://example.org/x">',
+    '',
+    'Important note body.',
+    '',
+    'Kept <script/>after-script',
+  ].join('\n');
+  const text = renderAgentNoteMarkdown(SITE, entry({ slug: 'alpha', title: 'Alpha', markdown }), new Set(['alpha']));
+
+  assert.ok(!text.includes('example.org/x'), 'a void element survived into the copy');
+  assert.ok(!text.includes('<svg') && !text.includes('<math'), 'a self-closing element survived into the copy');
+  assert.equal(
+    text.match(/world\./g)?.length,
+    3,
+    'a void or self-closing element deleted the prose that follows it on its line',
+  );
+  assert.ok(text.includes('Important note body.'), 'a block-level void element deleted the rest of the note');
+  assert.ok(text.includes('Kept'), 'a raw-text element deleted the prose before it');
+  assert.ok(!text.includes('after-script'), 'a self-closing raw-text element was read as a whole element');
+});
+
+test('a quoted `<` in an inline document-context tag does not hide its body', () => {
+  const markdown = [
+    'Hello <script data-x="a < b">alert(1)</script> world.',
+    '',
+    'Hello <iframe title="a < b">frame-leak</iframe> world.',
+  ].join('\n');
+  const text = renderAgentNoteMarkdown(SITE, entry({ slug: 'alpha', title: 'Alpha', markdown }), new Set(['alpha']));
+
+  assert.ok(!text.includes('alert(1)'), 'a quoted `<` hid an inline script body from the walk');
+  assert.ok(!text.includes('frame-leak'), 'a quoted `<` hid an inline iframe body from the walk');
+  assert.ok(!text.includes('<script') && !text.includes('<iframe'), 'a quoted `<` kept an element tag in the copy');
+  assert.equal(text.match(/world\./g)?.length, 2, 'a quoted `<` deleted the prose around a dropped element');
+});
+
 test('a destination is rewritten in its own slot, never in the label or title', () => {
   const text = renderAgentNoteMarkdown(
     SITE,
@@ -325,6 +367,19 @@ test('a destination is rewritten in its own slot, never in the label or title', 
   );
   assert.ok(!text.includes('</beta/>') && !text.includes(' /tags/foo/ '), 'a destination was left root-relative');
   assert.ok(text.includes('"/beta/"') && text.includes('"/tags/foo/"'), 'a title that repeats the URL was mutated');
+});
+
+test('a destination is found past a title that repeats the delimiter', () => {
+  const text = renderAgentNoteMarkdown(
+    SITE,
+    entry({ slug: 'alpha', title: 'Alpha', markdown: '[note](/beta/ "see ](x)")' }),
+    new Set(['alpha', 'beta']),
+  );
+
+  assert.ok(
+    text.includes('[note](https://notes.example.org/notes/beta/ "see ](x)")'),
+    'a `](` inside the title hid the destination slot',
+  );
 });
 
 test('HTML comments, quoted angle brackets, and loose comparisons stay accurate text', () => {

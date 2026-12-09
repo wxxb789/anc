@@ -371,11 +371,15 @@ The body is rewritten for a reader with no site around it:
   `noscript`, `template`, `iframe`, `object`, `embed`, `form`, `svg`, `math`,
   `title`, plus the void `link`, `meta`, and `base` — whether it spans a block
   or sits inline in a paragraph, where the parser hands the opening tag, its
-  literal body, and its closing tag over as siblings. There is no sanitizer
-  later in a `.md` reader's pipeline. A comment goes with its content, and the
-  text a tag leaves behind is escaped: an HTML block's body is literal on the
-  page, so `[gone](/x/)` written inside one must stay literal here rather than
-  become a destination nothing rewrote.
+  literal body, and its closing tag over as siblings. The void `embed` and a
+  self-closing foreign-content `<svg />` or `<math />` end at their own node,
+  keeping the prose around them, while `<script/>` still opens a raw-text
+  element as it does in HTML5; a tag boundary follows CommonMark's single-tag
+  grammar, so a `<` inside a quoted attribute value does not hide the element.
+  There is no sanitizer later in a `.md` reader's pipeline. A comment goes with
+  its content, and the text a tag leaves behind is escaped: an HTML block's body
+  is literal on the page, so `[gone](/x/)` written inside one must stay literal
+  here rather than become a destination nothing rewrote.
 
 Ordering is deterministic: collection sections follow the route model's own
 collection keys, members are sorted by title then slug, and the files end with

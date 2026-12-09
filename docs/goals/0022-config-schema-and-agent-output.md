@@ -511,3 +511,88 @@ against the same tree.
   below the 40 KB budget.
 - `git ls-files --eol` reports `i/lf` for every text file in the committed
   snapshot (`CLAUDE.md` is the pre-existing symlink entry).
+
+## Review record (Stage 4 Fix Round 2)
+
+Fix round only: `VERDICT: REQUEST_CHANGES` on `cbcbdf9` (0 P0, 0 P1, 2 P2,
+2 P3), one local commit
+(`fix(0022): handle void/self-closing tags and quoted attributes in agent
+output`) on `wxxb789/anc-0022`. No push, no pull request, no merge; this goal
+stays active outside `archive/`.
+
+1. **A void `<embed>` and a self-closing `<svg />` or `<math />` deleted the
+   prose after them.** `HTML_TAG_EDGE` saw no `/>`, so `documentHostSpans()`
+   pushed an unclosable entry onto its stack and emitted a drop span to the end
+   of the container — at block level, to the end of the document. `htmlTagEdge()`
+   now reports whether one raw node is a whole element: the void `embed`
+   always, and the foreign-content `svg`/`math` only in self-closing form. A
+   raw-text element such as `<script/>` still opens one, which is what
+   `sanitize-html` does with the same `nonTextTags` list, so its body stays
+   dropped. Inline `Hello <embed src=…> world.` and `Hello <svg /> world.` keep
+   `world.`, and a block-level `<embed>` keeps every paragraph after it.
+2. **A quoted `<` inside an inline attribute hid the element's body.**
+   `HTML_TAG_EDGE`'s `[^<]*` never matched `<script data-x="a < b">`, so the
+   walk opened no dropped span and `alert(1)` / `frame-leak` reached the copy.
+   The tag pattern is now CommonMark's single-tag grammar, where `<` and `>`
+   are literal only inside quotes; the attribute alternatives are disjoint on
+   their first character, so the scan stays linear.
+3. **A `](` inside a link title hid the destination slot.**
+   `addDestinationEdit()` used `raw.lastIndexOf('](')`, which found the
+   delimiter inside the title. It now tries every `](` in source order and
+   splices the first whose destination slot holds the link's spelling, so
+   `[note](/beta/ "see ](x)")` rewrites `/beta/` and leaves the title alone.
+4. **The tile pattern admitted an empty authority.** `TILES_PATTERN`'s
+   authority class went from `*` to `+`, matching `ORIGIN_PATTERN`,
+   `MEDIA_ORIGIN_PATTERN`, and the loader's own empty-host refusal. The schema
+   was regenerated from the generator, and `https:///{z}/{x}/{y}.png` was added
+   to the invalid matrix.
+
+`docs/core-design/content-semantics.md` records the two tag-boundary rules the
+projection now relies on: a node that is a whole element drops only itself, and
+a `<` inside a quoted attribute does not end the tag.
+
+### Verification in the final tree
+
+Linux x64 (WSL Ubuntu 24.04 on ext4), Node v24.18.1, pnpm 11.18.0, Gitleaks
+8.30.1. The WSL copy is a committed snapshot so `git ls-files`-based gates run
+against the same tree.
+
+- `pnpm run check:schema`: `schema ok: schema/publish-config.schema.json`.
+- `pnpm run verify`: **115 files / 1,576 passed / 38 skipped (1,614)**, exit 0.
+  `oxlint` reported 0 warnings and 0 errors over 308 files; `astro check`
+  reported 0 errors, 0 warnings and 2 hints over 309 files; the published build
+  wrote `search index ok: 10 pages indexed`, `output inventory ok: 60 files`,
+  `secret scan ok: 60 files, 0 findings`, `residue scan ok: 40 files, 0
+  findings` — the same 60-file inventory as the baseline, so the default build
+  is unchanged.
+- `pnpm run build:fixture`: **115 files / 1,609 passed / 5 skipped (1,614)**,
+  exit 0. The fixture build reported `content ok: version=1 entries=32`,
+  `search index ok: 56 pages indexed`, `output inventory ok: 146 files`,
+  `secret scan ok: 146 files, 0 findings`, and `fixture build ok`, then
+  restored the published build (10 pages, 60 files, residue 40 files / 0
+  findings).
+- `pnpm run smoke:tarball`: exit 0 — `tarball adoption smoke ok: 2 published
+  notes, 2 withheld notes, 8 images`, tarball `wxxb789-anc-0.0.5.tgz`. The
+  installed package shipped and parsed `schema/publish-config.schema.json`,
+  emitted `llms.txt` and `notes/welcome.md` for the two published notes, served
+  `/llms.txt` as `text/plain` and `/notes/welcome.md` as `text/markdown` from
+  the shipped preview (`404` for `/notes/private.md`), and completed the second
+  build in the same repository with the publish set unchanged.
+- Controls: the pre-fix module (`cbcbdf9`'s `src/lib/agent-output.ts`) run over
+  the new fixtures reproduced every defect — `Hello <embed …> world.` and
+  `Hello <svg /> world.` ended at `Hello`, the block-level `<embed>` left an
+  empty body, `alert(1)` and `frame-leak` leaked through the quoted attribute,
+  and `[note](/beta/ "see ](x)")` stayed root-relative. The three new
+  `tests/agent-output.test.ts` cases assert exactly those outputs, so each
+  fails on the pre-fix bytes.
+- Focused gates: `tests/config-schema.test.ts` 7 tests and
+  `tests/agent-output.test.ts` 18 tests, green.
+- Hand-written LOC: `src/lib/agent-output.ts` 444, `scripts/config-schema.ts`
+  267, `tests/agent-output.test.ts` 666, and every other touched file below
+  1,000 (`bin/anc.mjs` 966, `scripts/scan-residue.ts` 879,
+  `scripts/markdown-to-artifact.ts` 415, `src/lib/markdown-span-edits.ts` 280,
+  `scripts/code-regions.ts` 62, `scripts/emit-agent-output.ts` 109).
+- Non-Pagefind CSS: **13,492 B gzip** across 11 built sheets, unchanged and
+  below the 40 KB budget.
+- `git ls-files --eol` reports `i/lf` for every text file in the committed
+  snapshot (`CLAUDE.md` is the pre-existing symlink entry).
