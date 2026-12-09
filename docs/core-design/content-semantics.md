@@ -205,7 +205,9 @@ element; longitude is bounded to −180…180 and latitude to −90…90. Polygo
 must be closed. Source bytes, feature count, total positions, and
 `GeometryCollection` nesting are bounded, so hostile input fails with a named
 reason rather than exhausting the build. `properties.name`/`title`,
-`description`, and `category`/`group` become bounded text.
+`description`, and `category`/`group` become bounded text. A geometry with no
+positions — an empty `MultiPoint`, `MultiLineString`, `Polygon`, or
+`MultiPolygon` — contributes no feature.
 
 A ` ```map ` fence is a YAML mapping: `title`, `projection` (the closed set is
 `mercator`), `zoom` (0–18), `center` (`[lat, lon]`), `tiles` (boolean), and
@@ -214,7 +216,8 @@ coordinates are `[lat, lon]` — the opposite of GeoJSON — and a polygon ring 
 closed by repeating its first point. Markers carry `name`, numeric `lat` and
 `lon`/`lng`, and optional `description`/`category`; lines and areas carry
 `points`/`coords` and optional `name`/`description`. Unknown fields, missing
-names, out-of-range coordinates, and excess item counts fail the build.
+names, out-of-range coordinates, and excess item counts fail the build; names,
+descriptions, and categories are bounded like GeoJSON properties.
 
 Both syntaxes project through Web Mercator (EPSG:3857, clamped to
 ±85.05112878°) at build time. The SVG carries a background and graticule,

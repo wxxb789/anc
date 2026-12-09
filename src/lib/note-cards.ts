@@ -226,7 +226,11 @@ function noteCard(entry: ContentEntry, item: Extract<CardItem, { kind: 'note' }>
     );
   }
   children.push(
-    paragraph('note-card-backlinks', [text(context.t.noteCardBacklinks(backlinkCount(entry)))], language),
+    paragraph(
+      'note-card-backlinks',
+      [text(context.t.noteCardBacklinks(backlinkCount(entry)))],
+      language === undefined ? undefined : context.lang,
+    ),
   );
   return element(
     'article',

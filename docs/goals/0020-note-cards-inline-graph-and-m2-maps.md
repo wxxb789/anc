@@ -208,21 +208,21 @@ implements and verifies, and does not push, open a PR, merge, or archive.
 
 Linux x64 (WSL Ubuntu 24.04 on ext4), Node v24.18.1, pnpm 11.18.0.
 
-- `pnpm run verify`: **112 files / 1,507 passed / 38 skipped**, exit 0.
-  `oxlint` reported 0 warnings and 0 errors over 296 files; `astro check`
-  reported 0 errors, 0 warnings and 2 hints over 297 files; the published build
+- `pnpm run verify`: **112 files / 1,512 passed / 38 skipped**, exit 0.
+  `oxlint` reported 0 warnings and 0 errors over 297 files; `astro check`
+  reported 0 errors, 0 warnings and 2 hints over 298 files; the published build
   wrote `search index ok: 10 pages indexed`, `output inventory ok: 60 files`,
   `secret scan ok: 60 files, 0 findings` and `residue scan ok: 40 files, 0
   findings`.
-- `pnpm run build:fixture`: **112 files / 1,540 passed / 5 skipped**, exit 0.
+- `pnpm run build:fixture`: **112 files / 1,545 passed / 5 skipped**, exit 0.
   The fixture build reported `search index ok: 56 pages indexed`, `output
   inventory ok: 146 files`, `secret scan ok: 146 files, 0 findings` and
   `fixture build ok`; the published build was then restored (10 pages, 60
   files, residue 40 files / 0 findings).
 - `pnpm run smoke:tarball`: passed — `tarball adoption smoke ok: 2 published
   notes, 2 withheld notes, 8 images`, `wxxb789-anc-0.0.5.tgz`.
-- `tests/cards-graph-map.test.ts`: 15 tests; `tests/cards-graph-map-browser.test.ts`:
-  10 tests, including the JS-disabled path, zero SQLite bytes before intent,
+- `tests/cards-graph-map.test.ts`: 19 tests; `tests/cards-graph-map-browser.test.ts`:
+  11 tests, including the JS-disabled path, zero SQLite bytes before intent,
   one shared Worker across two graphs, zero external requests when unconfigured,
   configured tiles beneath the vectors, and failed-tile fallback.
 
@@ -236,7 +236,7 @@ stylesheets are outside the non-Pagefind budget.
 | `Layout.*.css` (global) | 6,879 |
 | `code.*.css` | 475 |
 | `diagram.*.css` | 558 |
-| `graph.*.css` | 706 |
+| `graph.*.css` | 711 |
 | `math.*.css` | 1,713 |
 | `zoom.*.css` | 422 |
 | `table.*.css` | 699 |
@@ -244,7 +244,7 @@ stylesheets are outside the non-Pagefind budget.
 | `formula.*.css` | 398 |
 | `cards.*.css` | 544 |
 | `map.*.css` | 688 |
-| **Total** | **13,480** |
+| **Total** | **13,485** |
 
 The two new sheets add 1,232 B gzip and are linked only where their construct
 exists. The total is 33% of the 40 KB budget.
@@ -276,6 +276,47 @@ found:
 
 Gates after the pass: `pnpm run verify` — 112 files / 1,507 passed / 38 skipped,
 exit 0; `pnpm run build:fixture` — 112 files / 1,540 passed / 5 skipped, exit 0.
+
+### Stage 3 review (`ce-code-review`) and fixes
+
+An adversarial review of `origin/main..HEAD` reproduced each behavior defect
+below before fixing it. The projection, tile, loopback, card-language and
+panning fixes carry focused regression tests; the remaining changes are
+exercised by the type, lint and browser gates.
+
+- Concise `map` markers validated only the YAML type of `lat`/`lon`, so `.inf`,
+  `.nan`, latitude 95, and longitude 200 reached the projection and emitted
+  `NaN` or out-of-world SVG geometry. Markers now pass the same `pair()` check
+  as every other concise coordinate, and marker text is bounded (300/1000/80)
+  so an accessible name or feature status cannot grow without limit.
+- A `MultiPoint` or `MultiPolygon` with no coordinates was added as a feature
+  with no positions and crashed the projection with a `TypeError`; the empty
+  forms of `MultiLineString` and `Polygon` threw instead of contributing
+  nothing. An empty geometry now contributes no feature, and a document with
+  none renders the translated empty state.
+- `map-viewer.ts` raised the slippy-map level when a viewport held more than 64
+  tiles. Raising the level makes tiles smaller, so zooming out multiplied
+  images and requests—a tall map at level 18 could ask for millions of tile
+  positions. `src/lib/tile-grid.ts` now plans the visible grid and lowers the
+  level until it fits `MAX_TILES` (64).
+- `localhost.` and `*.localhost.` passed the tile loopback check because the
+  trailing dot was not normalized; it now is.
+- A foreign-language card marked its page-language backlink sentence with the
+  card's language. `p lang` is now admitted, the note's title and excerpt keep
+  the note language, and the count sentence carries the page language.
+- Feature status substituted `{name}` and then `{kind}`, so a feature literally
+  named `{kind}` was re-substituted; both now resolve in one pass.
+- The map canvas received `is-panning` on the `<svg>` while `map.css` matched
+  `.map-canvas.is-panning`, and the inline graph figure kept the UA inline
+  margin. Both now match their selectors; the browser gate drags the canvas and
+  checks the panning class.
+- Removed dead surface introduced by the branch: `geo-projection.round`,
+  `MapTilesConfig.origin`/`tileOrigin`, and `RenderedMap.width`/`height` had no
+  consumer.
+
+Gates after the fixes: `pnpm run verify` — 112 files / 1,512 passed / 38
+skipped, exit 0; `pnpm run build:fixture` — 112 files / 1,545 passed / 5
+skipped, exit 0; `pnpm run smoke:tarball` — passed.
 
 ### Limitations
 

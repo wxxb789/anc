@@ -12,6 +12,8 @@
  * removed; the vector figure beneath the layer stays legible.
  */
 
+import { planTileCoverage } from '../lib/tile-grid.ts';
+
 interface MapData {
   readonly scale: number;
   readonly originX: number;
@@ -32,8 +34,6 @@ interface ViewBox {
 
 const MIN_SPAN = 4;
 const MAX_SPAN = 20_000;
-const MAX_TILES = 64;
-const MAX_TILE_ZOOM = 18;
 
 function numberAttribute(dataset: DOMStringMap, name: string): number {
   const value = Number(dataset[name]);
@@ -125,7 +125,7 @@ function install(controls: HTMLElement): void {
     if (event.button !== 0) return;
     dragging = { pointerId: event.pointerId, clientX: event.clientX, clientY: event.clientY, box: readViewBox(svg) };
     svg.setPointerCapture(event.pointerId);
-    svg.classList.add('is-panning');
+    canvas.classList.add('is-panning');
     event.preventDefault();
   });
   svg.addEventListener('pointermove', (event) => {
@@ -143,7 +143,7 @@ function install(controls: HTMLElement): void {
     if (dragging === undefined) return;
     if (svg.hasPointerCapture(dragging.pointerId)) svg.releasePointerCapture(dragging.pointerId);
     dragging = undefined;
-    svg.classList.remove('is-panning');
+    canvas.classList.remove('is-panning');
     refreshTiles();
     event.preventDefault();
   };
@@ -201,33 +201,12 @@ function install(controls: HTMLElement): void {
     { passive: false },
   );
 
-  const tileLevel = (box: ViewBox): number => {
-    const worldSpan = box.width / data.scale;
-    const wanted = Math.round(Math.log2(256 / Math.max(1, worldSpan / 3)));
-    return clamp(wanted, 0, MAX_TILE_ZOOM);
-  };
-
   const refreshTiles = (): void => {
     svg.querySelector('.map-tiles')?.remove();
     if (data.tiles === '') return;
     const box = readViewBox(svg);
-    let level = tileLevel(box);
-    let tileWorld = 256 / 2 ** level;
-    const count = () =>
-      Math.ceil((box.width / data.scale) / tileWorld) + 2 + Math.ceil((box.height / data.scale) / tileWorld) * 2;
-    while (level < MAX_TILE_ZOOM && count() > MAX_TILES) {
-      level += 1;
-      tileWorld = 256 / 2 ** level;
-    }
+    const { level, tileWorld, firstX, lastX, firstY, lastY } = planTileCoverage(data, box);
     const tiles = 2 ** level;
-    const worldLeft = data.originX + box.x / data.scale;
-    const worldTop = data.originY + box.y / data.scale;
-    const worldRight = worldLeft + box.width / data.scale;
-    const worldBottom = worldTop + box.height / data.scale;
-    const firstX = Math.floor(worldLeft / tileWorld);
-    const lastX = Math.floor(worldRight / tileWorld);
-    const firstY = Math.max(0, Math.floor(worldTop / tileWorld));
-    const lastY = Math.min(tiles - 1, Math.floor(worldBottom / tileWorld));
     const layer = document.createElementNS('http://www.w3.org/2000/svg', 'g');
     layer.setAttribute('class', 'map-tiles');
     layer.setAttribute('aria-hidden', 'true');
@@ -264,7 +243,9 @@ function install(controls: HTMLElement): void {
     const heading =
       data.featureStatus === ''
         ? [name, kind].filter((part) => part !== '').join(' ')
-        : data.featureStatus.replace('{name}', name).replace('{kind}', kind);
+        : data.featureStatus.replace(/\{name\}|\{kind\}/g, (placeholder) =>
+            placeholder === '{name}' ? name : kind,
+          );
     status.textContent = [heading, description, category].filter((part) => part !== '').join(' — ');
   };
   svg.addEventListener('focusin', (event) => describe(event.target));
@@ -276,5 +257,3 @@ function install(controls: HTMLElement): void {
 for (const controls of document.querySelectorAll<HTMLElement>('[data-map-controls]')) {
   install(controls);
 }
-
-export {};

@@ -215,7 +215,8 @@ neither. The config loader validates the template and attribution and passes
 them through `PUBLISH_MAP_TILES` / `PUBLISH_MAP_ATTRIBUTION`; a page emits the
 template only when a map asks for tiles. That is an explicit external image
 request disclosed by the provider's attribution beside the map, not a default
-network dependency.
+network dependency. A viewport draws at most 64 tile images; zooming out lowers
+the slippy-map level rather than multiplying requests for the same space.
 
 ## Deployment snapshots and withdrawal
 

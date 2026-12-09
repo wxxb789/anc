@@ -71,6 +71,7 @@ const POLICY: sanitizeHtml.IOptions = {
     ol: ['class', 'start'],
     section: ['class', 'data-footnotes'],
     article: ['class', 'lang'],
+    p: ['class', 'lang'],
     blockquote: ['class', 'cite', 'data-callout'],
     figure: ['class', 'data-code-language', 'data-diagram', 'data-formula-kind', 'data-formula-tex'],
     figcaption: ['class'],

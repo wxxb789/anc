@@ -16,6 +16,7 @@ import { translate } from '../src/lib/translations.ts';
 import { renderMarkdown } from '../src/lib/markdown.ts';
 import type { EmbedContext } from '../src/lib/embed-targets.ts';
 import { needsLongitudeShift, projectPosition } from '../src/lib/geo-projection.ts';
+import { MAX_TILES, planTileCoverage } from '../src/lib/tile-grid.ts';
 import { CardsError } from '../src/lib/note-cards.ts';
 import { InlineGraphError } from '../src/lib/inline-graph.ts';
 import { GeoMapError } from '../src/lib/geo-map.ts';
@@ -67,7 +68,6 @@ function context(mapTiles?: MapTilesConfig): EmbedContext {
 const TILES: MapTilesConfig = {
   tiles: 'https://tile.example.test/{z}/{x}/{y}.png',
   attribution: '© Example Map Contributors',
-  origin: 'https://tile.example.test',
 };
 
 function render(markdown: string, mapTiles?: MapTilesConfig): ReturnType<typeof renderMarkdown> {
@@ -84,7 +84,11 @@ test('a published card carries its title, excerpt, tags and exact backlink count
   assert.match(html, /<p class="note-card-excerpt">Gamma excerpt<\/p>/);
   assert.match(html, /<p class="note-card-backlinks">2 backlinks<\/p>/, 'gamma has two published backlinks');
   assert.match(html, /<article class="note-card" lang="zh-CN">/, 'beta declares another language');
-  assert.match(html, /<p class="note-card-backlinks">1 backlink<\/p>/, 'beta has one published backlink');
+  assert.match(
+    html,
+    /<p class="note-card-backlinks" lang="en">1 backlink<\/p>/,
+    'the English backlink sentence is not marked as page language inside a zh-CN card',
+  );
   assert.match(html, /<ul class="note-card-tags"><li><a href="\/tags\/shared\/">shared<\/a><\/li><\/ul>/);
 });
 
@@ -237,6 +241,63 @@ test('GeoJSON coordinates are bounds-checked and the document is bounded', async
   await assert.rejects(render(`\`\`\`geojson\n{"type":"Point","coordinates":[0,0,0,0]}\n\`\`\`\n`), GeoMapError);
 });
 
+test('concise map markers reject non-finite and out-of-range coordinates', async () => {
+  for (const marker of [
+    ['lat: 95', 'lon: 0'],
+    ['lat: 0', 'lon: 200'],
+    ['lat: .nan', 'lon: 0'],
+    ['lat: 0', 'lon: .inf'],
+  ]) {
+    await assert.rejects(
+      render(`\`\`\`map\nmarkers:\n  - name: Bad\n    ${marker[0]}\n    ${marker[1]}\n\`\`\`\n`),
+      GeoMapError,
+      `accepted ${marker.join(', ')}`,
+    );
+  }
+});
+
+test('concise map text is bounded before it reaches a label or the status line', async () => {
+  const name = 'N'.repeat(400);
+  const description = 'D'.repeat(1200);
+  const { html } = await render(
+    `\`\`\`map\nmarkers:\n  - name: ${name}\n    lat: 0\n    lon: 0\n    description: ${description}\n\`\`\`\n`,
+  );
+  assert.ok(!html.includes(name), 'an unbounded marker name reached the map');
+  assert.ok(!html.includes(description), 'an unbounded marker description reached the map');
+  assert.match(html, /N{300}…/);
+  assert.match(html, /D{1000}…/);
+});
+
+test('empty geometries draw no feature instead of crashing the renderer', async () => {
+  for (const document of [
+    '{"type":"MultiPoint","coordinates":[]}',
+    '{"type":"MultiLineString","coordinates":[]}',
+    '{"type":"Polygon","coordinates":[]}',
+    '{"type":"MultiPolygon","coordinates":[]}',
+  ]) {
+    const empty = await render(`\`\`\`geojson\n${document}\n\`\`\`\n`);
+    assert.ok(!empty.hasMap, `${document} claimed the map capability`);
+    assert.match(empty.html, /<p class="empty-state">This map has no features to draw\.<\/p>/);
+  }
+
+  const mixed = await render(
+    '```geojson\n{"type":"FeatureCollection","features":[' +
+      '{"type":"Feature","properties":{},"geometry":{"type":"MultiPoint","coordinates":[]}},' +
+      '{"type":"Feature","properties":{"name":"Pin"},"geometry":{"type":"Point","coordinates":[1,2]}}]}\n```\n',
+  );
+  assert.ok(mixed.hasMap);
+  assert.equal([...mixed.html.matchAll(/<g class="map-feature"/g)].length, 1);
+  assert.equal([...mixed.html.matchAll(/<tbody><tr>/g)].length, 1);
+});
+
+test('tile coverage lowers the zoom level instead of multiplying requests', () => {
+  const viewport = { originX: 0, originY: 0, scale: 3.6 };
+  const plan = planTileCoverage(viewport, { x: -10_000, y: -10_000, width: 20_000, height: 20_000 });
+  assert.ok(plan.count > 0, 'the zoomed-out view requested no tile');
+  assert.ok(plan.count <= MAX_TILES, `the zoomed-out view requested ${plan.count} tiles`);
+  assert.ok(plan.level < 18, `the zoomed-out view chose level ${plan.level}`);
+});
+
 test('tile configuration is opt-in and passed to the map only when configured', async () => {
   await assert.rejects(
     render('```map\nmarkers:\n  - name: One\n    lat: 1\n    lon: 2\ntiles: true\n```\n'),
@@ -252,6 +313,13 @@ test('tile configuration is opt-in and passed to the map only when configured', 
 
   const geojson = await render('```geojson\n{"type":"Point","coordinates":[0,0]}\n```\n', TILES);
   assert.match(geojson.html, /data-map-tiles=/);
+
+  const optedOut = await render(
+    '```map\nmarkers:\n  - name: One\n    lat: 1\n    lon: 2\ntiles: false\n```\n',
+    TILES,
+  );
+  assert.doesNotMatch(optedOut.html, /data-map-tiles/);
+  assert.doesNotMatch(optedOut.html, /map-attribution/);
 });
 
 // --- Shared properties ------------------------------------------------------
@@ -291,7 +359,6 @@ test('map.tiles accepts only an HTTPS template with placeholders and an attribut
   assert.deepEqual(loaded.map, {
     tiles: 'https://tile.example.test/{z}/{x}/{y}.png',
     attribution: '© Example',
-    origin: 'https://tile.example.test',
   });
 
   for (const text of [
@@ -300,7 +367,11 @@ test('map.tiles accepts only an HTTPS template with placeholders and an attribut
     'map:\n  tiles: "https://tile.example.test/{z}/{x}/{y}.png?key=secret"\n  attribution: "©"\n',
     'map:\n  tiles: "https://user:pass@tile.example.test/{z}/{x}/{y}.png"\n  attribution: "©"\n',
     'map:\n  tiles: "https://localhost/{z}/{x}/{y}.png"\n  attribution: "©"\n',
+    'map:\n  tiles: "https://localhost./{z}/{x}/{y}.png"\n  attribution: "©"\n',
+    'map:\n  tiles: "https://tiles.localhost./{z}/{x}/{y}.png"\n  attribution: "©"\n',
+    'map:\n  tiles: "https://tile.example.test/{z}/{x}/{y}.png "\n  attribution: "©"\n',
     'map:\n  tiles: "https://tile.example.test/{z}/{x}/{y}.png"\n',
+    'map:\n  tiles: "https://tile.example.test/{z}/{x}/{y}.png"\n  attribution: ""\n',
     'map:\n  attribution: "©"\n',
     'map:\n  tiles: "https://tile.example.test/{z}/{x}/{y}.png"\n  attribution: "©"\n  extra: 1\n',
   ]) {

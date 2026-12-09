@@ -29,7 +29,8 @@
  * `light-dark()` with no second palette and no script.
  */
 
-.graph {
+.graph,
+.inline-graph {
   margin-block: var(--space-6);
   /* `figure` carries a user-agent `margin-inline: 40px` that would indent the
      graph relative to the prose around it. */

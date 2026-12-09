@@ -184,6 +184,7 @@ function collectGeometry(
     }
     case 'MultiPoint': {
       if (!Array.isArray(coordinates)) throw new GeoMapError(block, 'MultiPoint needs a positions list');
+      if (coordinates.length === 0) return;
       countPositions(bounds, coordinates.length, block);
       add({ ...properties, type, shape: { kind: 'point', positions: positionArray(coordinates, block) } });
       return;
@@ -196,7 +197,7 @@ function collectGeometry(
     }
     case 'MultiLineString': {
       if (!Array.isArray(coordinates)) throw new GeoMapError(block, 'MultiLineString needs a list of lines');
-      if (coordinates.length === 0) throw new GeoMapError(block, 'MultiLineString must not be empty');
+      if (coordinates.length === 0) return;
       const lines = coordinates.map((line) => {
         if (!Array.isArray(line)) throw new GeoMapError(block, 'MultiLineString needs a list of lines');
         countPositions(bounds, line.length, block);
@@ -212,12 +213,13 @@ function collectGeometry(
         countPositions(bounds, ring.length, block);
         return ringPositions(ring, block);
       });
-      if (rings.length === 0) throw new GeoMapError(block, 'Polygon must carry an exterior ring');
+      if (rings.length === 0) return;
       add({ ...properties, type, shape: { kind: 'polygon', polygons: [rings] } });
       return;
     }
     case 'MultiPolygon': {
       if (!Array.isArray(coordinates)) throw new GeoMapError(block, 'MultiPolygon needs a list of polygons');
+      if (coordinates.length === 0) return;
       const polygons = coordinates.map((polygon) => {
         if (!Array.isArray(polygon) || polygon.length === 0) {
           throw new GeoMapError(block, 'Polygon must carry an exterior ring');
@@ -303,6 +305,11 @@ function scalar(value: unknown, key: string, block: 'geojson' | 'map'): string |
   if (typeof value !== 'string') throw new GeoMapError(block, `"${key}" must be a string`);
   const text = value.trim();
   return text === '' ? undefined : text;
+}
+
+function boundedScalar(value: unknown, key: string, limit: number): string | undefined {
+  const text = scalar(value, key, 'map');
+  return text === undefined ? undefined : boundText(text, limit);
 }
 
 function pair(value: unknown, block: 'geojson' | 'map'): Position {
@@ -395,7 +402,7 @@ export function parseMapBlock(source: string): MapModel | undefined {
     if (item['category'] !== undefined && item['group'] !== undefined) {
       throw new GeoMapError('map', 'an item uses both "category" and "group"; keep one');
     }
-    return scalar(item['category'] ?? item['group'], 'category', 'map');
+    return boundedScalar(item['category'] ?? item['group'], 'category', 80);
   };
 
   const markers = table['markers'] ?? table['points'];
@@ -403,7 +410,7 @@ export function parseMapBlock(source: string): MapModel | undefined {
     for (const raw of listOf(markers, 'markers', MAX_MARKERS, 'map')) {
       const item = mapObject(raw, 'map');
       mapObjectKeys(item, MARKER_KEYS, 'map');
-      const name = scalar(item['name'], 'name', 'map');
+      const name = boundedScalar(item['name'], 'name', 300);
       if (name === undefined) throw new GeoMapError('map', 'a marker needs a "name"');
       if (item['lon'] !== undefined && item['lng'] !== undefined) {
         throw new GeoMapError('map', 'a marker uses both "lon" and "lng"; keep one');
@@ -412,15 +419,16 @@ export function parseMapBlock(source: string): MapModel | undefined {
       if (typeof item['lat'] !== 'number' || typeof lon !== 'number') {
         throw new GeoMapError('map', 'a marker needs numeric "lat" and "lon"');
       }
+      const position = pair([item['lat'], lon], 'map');
       countPositions(bounds, 1, 'map');
-      const description = scalar(item['description'], 'description', 'map');
+      const description = boundedScalar(item['description'], 'description', 1000);
       const category = categoryOf(item);
       push({
         name,
         ...(description === undefined ? {} : { description }),
         ...(category === undefined ? {} : { category }),
         type: 'Point',
-        shape: { kind: 'point', positions: [[lon, item['lat']]] },
+        shape: { kind: 'point', positions: [position] },
       });
     }
   }
@@ -436,8 +444,8 @@ export function parseMapBlock(source: string): MapModel | undefined {
       }
       if (positions.length < 2) throw new GeoMapError('map', 'a line needs at least two points');
       countPositions(bounds, positions.length, 'map');
-      const name = scalar(item['name'], 'name', 'map');
-      const description = scalar(item['description'], 'description', 'map');
+      const name = boundedScalar(item['name'], 'name', 300);
+      const description = boundedScalar(item['description'], 'description', 1000);
       push({
         ...(name === undefined ? {} : { name }),
         ...(description === undefined ? {} : { description }),
@@ -461,8 +469,8 @@ export function parseMapBlock(source: string): MapModel | undefined {
       const last = rawPositions[rawPositions.length - 1]!;
       const ring = first[0] === last[0] && first[1] === last[1] ? rawPositions : [...rawPositions, first];
       countPositions(bounds, ring.length, 'map');
-      const name = scalar(item['name'], 'name', 'map');
-      const description = scalar(item['description'], 'description', 'map');
+      const name = boundedScalar(item['name'], 'name', 300);
+      const description = boundedScalar(item['description'], 'description', 1000);
       const category = categoryOf(item);
       push({
         ...(name === undefined ? {} : { name }),
@@ -541,8 +549,6 @@ export interface RenderedMap {
   readonly scale: number;
   readonly originX: number;
   readonly originY: number;
-  readonly width: number;
-  readonly height: number;
 }
 
 /** Project a parsed map into a deterministic, style-attribute-free SVG. */
@@ -611,7 +617,7 @@ export function renderMapSvg(model: MapModel, label: string): RenderedMap {
     `<g class="map-graticule" aria-hidden="true">${meridians.join('')}${parallels.join('')}</g>` +
     groups.join('') +
     `</svg>`;
-  return { svg, scale, originX: frame.x, originY: frame.y, width, height };
+  return { svg, scale, originX: frame.x, originY: frame.y };
 }
 
 function formatCoordinates(feature: Feature): string {

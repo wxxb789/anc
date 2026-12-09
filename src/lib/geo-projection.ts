@@ -26,12 +26,6 @@ export interface ProjectedPoint {
   readonly y: number;
 }
 
-/** Two decimal places, with negative zero normalized away. */
-export function round(value: number): number {
-  const rounded = Math.round(value * 100) / 100;
-  return rounded === 0 ? 0 : rounded;
-}
-
 function clampLatitude(latitude: number): number {
   return Math.max(-MERCATOR_MAX_LATITUDE, Math.min(MERCATOR_MAX_LATITUDE, latitude));
 }

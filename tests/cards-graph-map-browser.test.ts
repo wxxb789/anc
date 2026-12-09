@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { afterAll, beforeAll, test } from 'vitest';
 import type { Browser, BrowserContext, Page } from 'playwright';
 
+import { MAX_TILES } from '../src/lib/tile-grid.ts';
 import {
   WORKER_CHUNK_PATTERN,
   buildSite,
@@ -130,6 +131,7 @@ const TILED = {
     '',
   ].join('\n'),
   'maps.md': ['# Maps', '', '```map', 'title: Tiled', 'tiles: true', 'markers:', '  - name: One', '    lat: 10', '    lon: 20', '```', ''].join('\n'),
+  'tall.md': ['# Tall', '', '```geojson', '{"type":"LineString","coordinates":[[0,-80],[0,80]]}', '```', ''].join('\n'),
 };
 
 let plainSite: BuiltSite;
@@ -242,6 +244,10 @@ test('tag and notes graphs draw only published notes and never a literal wikilin
   assert.doesNotMatch(second ?? '', /withheld-note/);
   assert.match(second ?? '', /Alpha Note/);
   assert.equal(await page.locator('figure.inline-graph svg').count(), 2);
+  const ids = await page.evaluate(() =>
+    [...document.querySelectorAll('figure.inline-graph [id]')].map((element) => element.id),
+  );
+  assert.equal(new Set(ids).size, ids.length, 'inline graph markers reuse an id');
   await page.close();
 });
 
@@ -276,6 +282,17 @@ test('map pan, zoom, reset and feature inspection use geometry attributes only',
   await page.keyboard.press('ArrowRight');
   const panned = await svg.getAttribute('viewBox');
   assert.notEqual(panned, zoomed, 'a keyboard arrow did not pan the map');
+  const canvas = page.locator('figure.geo-map').first().locator('.map-canvas');
+  const box = await canvas.boundingBox();
+  assert.ok(box !== null, 'the map canvas has no layout box');
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  assert.equal(await canvas.evaluate((element) => element.classList.contains('is-panning')), true);
+  await page.mouse.move(box.x + box.width / 2 + 40, box.y + box.height / 2 + 20);
+  const dragged = await svg.getAttribute('viewBox');
+  assert.notEqual(dragged, panned, 'a pointer drag did not pan the map');
+  await page.mouse.up();
+  assert.equal(await canvas.evaluate((element) => element.classList.contains('is-panning')), false);
   await page.locator('figure.geo-map').first().locator('.map-control-reset').click();
   assert.equal(await svg.getAttribute('viewBox'), initial, 'reset did not restore the initial framing');
 
@@ -302,13 +319,53 @@ test('the configured tile layer sits beneath the vector features with visible at
     const background = svg?.querySelector('.map-background');
     const tiles = svg?.querySelector('.map-tiles');
     const graticule = svg?.querySelector('.map-graticule');
-    if (!background || !tiles || !graticule) return false;
+    const feature = svg?.querySelector('.map-feature');
+    if (!background || !tiles || !graticule || !feature) return false;
     return (
       (background.compareDocumentPosition(tiles) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 &&
-      (tiles.compareDocumentPosition(graticule) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+      (tiles.compareDocumentPosition(graticule) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 &&
+      (tiles.compareDocumentPosition(feature) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
     );
   });
   assert.equal(order, true, 'the tile layer is not beneath the vector features');
+  const painted = await page.evaluate(() => {
+    const images = [...document.querySelectorAll('.map-tiles image')];
+    return images.every((image) => {
+      const rect = image.getBoundingClientRect();
+      return image.namespaceURI === 'http://www.w3.org/2000/svg' && rect.width > 0 && rect.height > 0;
+    });
+  });
+  assert.equal(painted, true, 'a tile was not an SVG image with a drawn box');
+  assert.deepEqual(await violations(page), []);
+  await page.close();
+  await tiledContext.close();
+});
+
+test('a zoomed-out tile layer lowers its level and keeps one bounded layer', async () => {
+  const tiledContext = await browser.newContext();
+  await tiledContext.route('https://tile.example.test/**', (route) =>
+    route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from(PNG_UNICODE) }),
+  );
+  const page = await tiledContext.newPage();
+  await prepare(page, tiledServer.origin, '/notes/tall/');
+  await page.waitForFunction(() => document.querySelectorAll('.map-tiles image').length > 0);
+  for (let index = 0; index < 20; index += 1) {
+    await page.locator('.map-control-zoom-out').click();
+  }
+  await page.waitForFunction(() => document.querySelectorAll('.map-tiles').length === 1);
+  const images = await page.locator('.map-tiles image').count();
+  assert.ok(images > 0, 'zooming out removed every tile');
+  assert.ok(images <= MAX_TILES, `the zoomed-out view kept ${images} tile images`);
+  assert.equal(await page.locator('.map-tiles').count(), 1, 're-tiling leaked a second layer');
+  const painted = await page.evaluate(() => {
+    const images = [...document.querySelectorAll('.map-tiles image')];
+    return images.every((image) => {
+      const rect = image.getBoundingClientRect();
+      return image.namespaceURI === 'http://www.w3.org/2000/svg' && rect.width > 0 && rect.height > 0;
+    });
+  });
+  assert.equal(painted, true, 'a zoomed-out tile was not a drawn SVG image');
+  assert.equal(await page.locator('.map-feature').count(), 1, 'zooming out removed the vector feature');
   assert.deepEqual(await violations(page), []);
   await page.close();
   await tiledContext.close();

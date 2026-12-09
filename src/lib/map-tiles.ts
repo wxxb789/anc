@@ -20,13 +20,11 @@ const MAX_TEMPLATE_LENGTH = 2048;
 /** Longest accepted attribution, in UTF-16 units. */
 const MAX_ATTRIBUTION_LENGTH = 300;
 
-/** One validated tile source, with the origin a CSP check compares against. */
+/** One validated tile source. */
 export interface MapTilesConfig {
   /** The template exactly as configured, still carrying `{z}`, `{x}`, `{y}`. */
   readonly tiles: string;
   readonly attribution: string;
-  /** The template's HTTPS origin, for a host-policy check. */
-  readonly origin: string;
 }
 
 function countPlaceholder(template: string, name: 'z' | 'x' | 'y'): number {
@@ -39,7 +37,7 @@ function countPlaceholder(template: string, name: 'z' | 'x' | 'y'): number {
  * config loader into a module the browser build reads.
  */
 function isLoopbackHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (host === 'localhost' || host.endsWith('.localhost')) return true;
   if (host === '0.0.0.0' || host.startsWith('127.')) return true;
   if (host === '::' || host === '::1') return true;
@@ -100,16 +98,6 @@ export function attributionProblem(value: unknown): string | undefined {
   return undefined;
 }
 
-/** The HTTPS origin a validated template requests from, or `undefined`. */
-export function tileOrigin(value: string): string | undefined {
-  if (tileTemplateProblem(value) !== undefined) return undefined;
-  try {
-    return new URL(value.replace('{z}', '0').replace('{x}', '0').replace('{y}', '0')).origin;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * The site's configured tile source, or `undefined` when it configured none.
  *
@@ -122,7 +110,6 @@ export function configuredMapTiles(): MapTilesConfig | undefined {
   const tiles = environment?.[MAP_TILES_VARIABLE];
   const attribution = environment?.[MAP_ATTRIBUTION_VARIABLE];
   if (tiles === undefined || tiles === '' || attribution === undefined || attribution === '') return undefined;
-  const origin = tileOrigin(tiles);
-  if (origin === undefined || attributionProblem(attribution) !== undefined) return undefined;
-  return { tiles, attribution, origin };
+  if (tileTemplateProblem(tiles) !== undefined || attributionProblem(attribution) !== undefined) return undefined;
+  return { tiles, attribution };
 }
