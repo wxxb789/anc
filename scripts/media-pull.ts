@@ -1,0 +1,370 @@
+/**
+ * Reversible archiving: download this site's hosted `_assets/` images and rewrite
+ * Markdown references to relative local files, so an ordinary offline build
+ * keeps working without the media host.
+ */
+
+import { createHash } from 'node:crypto';
+import { lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { parseAssetUrl } from '../src/lib/media.ts';
+import type { MediaConfig } from './load-config.ts';
+import {
+  MEDIA_PUBLISH_LIMITS,
+  discard,
+  readBoundedBytes,
+  type MediaPublishLimits,
+} from './media-client.ts';
+import { BuildFailure } from './write-report.ts';
+
+export interface MediaPullOptions {
+  readonly contentDirectory: string;
+  readonly assetsDirectory: string;
+  readonly dryRun: boolean;
+}
+
+export interface MediaPullSummary {
+  readonly filesScanned: number;
+  readonly filesRewritten: number;
+  readonly assetsPulled: number;
+  readonly assetsReused: number;
+  readonly referencesRewritten: number;
+  readonly dryRun: boolean;
+}
+
+export interface MediaReference {
+  readonly start: number;
+  readonly end: number;
+  readonly digest: string;
+  readonly fileName: string;
+  readonly assetPath: string;
+}
+
+export interface RewriteResult {
+  readonly text: string;
+  readonly references: number;
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function codeRanges(line: string): [number, number][] {
+  const ranges: [number, number][] = [];
+  let index = 0;
+  while (index < line.length) {
+    if (line[index] !== '`') {
+      index += 1;
+      continue;
+    }
+    let close = index;
+    while (close < line.length && line[close] === '`') close += 1;
+    const run = close - index;
+    let cursor = close;
+    let found = -1;
+    while (cursor < line.length) {
+      if (line[cursor] !== '`') {
+        cursor += 1;
+        continue;
+      }
+      let end = cursor;
+      while (end < line.length && line[end] === '`') end += 1;
+      if (end - cursor === run) {
+        found = end;
+        break;
+      }
+      cursor = end;
+    }
+    if (found === -1) {
+      index = close;
+      continue;
+    }
+    ranges.push([index, found]);
+    index = found;
+  }
+  return ranges;
+}
+
+function scanLine(
+  line: string,
+  lineOffset: number,
+  origin: string,
+  into: MediaReference[],
+): void {
+  const protectedRanges = codeRanges(line);
+  const pattern = new RegExp(
+    `${escapeRegExp(origin)}/_assets/([0-9a-f]{64})-([A-Za-z0-9._~%-]+)`,
+    'g',
+  );
+  let cursor = 0;
+  const scan = (from: number, to: number): void => {
+    const segment = line.slice(from, to);
+    for (const match of segment.matchAll(pattern)) {
+      const digest = match[1]!;
+      const encoded = match[2]!;
+      const assetPath = `/_assets/${digest}-${encoded}`;
+      const parsed = parseAssetUrl(assetPath);
+      if (parsed === undefined) continue;
+      into.push({
+        start: lineOffset + from + match.index!,
+        end: lineOffset + from + match.index! + match[0].length,
+        digest: parsed.digest,
+        fileName: parsed.fileName,
+        assetPath,
+      });
+    }
+  };
+  for (const [start, end] of protectedRanges) {
+    if (start > cursor) scan(cursor, start);
+    cursor = Math.max(cursor, end);
+  }
+  if (cursor < line.length) scan(cursor, line.length);
+}
+
+/** Every canonical hosted asset URL in Markdown outside fenced blocks and code spans. */
+export function scanMediaReferences(text: string, origin: string): MediaReference[] {
+  const found: MediaReference[] = [];
+  let fence: { readonly marker: string; readonly length: number } | undefined;
+  let offset = 0;
+  while (offset <= text.length) {
+    const newline = text.indexOf('\n', offset);
+    const lineEnd = newline === -1 ? text.length : newline;
+    let contentEnd = lineEnd;
+    if (contentEnd > offset && text[contentEnd - 1] === '\r') contentEnd -= 1;
+    const line = text.slice(offset, contentEnd);
+
+    const fenceLine = line.replace(/^(?: {0,3}> ?)+/, '');
+    if (fence !== undefined) {
+      const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(fenceLine)?.[1];
+      if (close !== undefined && close[0] === fence.marker && close.length >= fence.length) {
+        fence = undefined;
+      }
+    } else {
+      const open = /^ {0,3}(`{3,}|~{3,})/.exec(fenceLine)?.[1];
+      if (open !== undefined) {
+        fence = { marker: open[0]!, length: open.length };
+      } else {
+        scanLine(line, offset, origin, found);
+      }
+    }
+
+    if (newline === -1) break;
+    offset = newline + 1;
+  }
+  return found;
+}
+
+/** Replace every scanned reference with the caller's local href. */
+export function rewriteMediaReferences(
+  text: string,
+  origin: string,
+  hrefFor: (reference: MediaReference) => string,
+): RewriteResult {
+  const references = scanMediaReferences(text, origin);
+  if (references.length === 0) return { text, references: 0 };
+  let cursor = 0;
+  let rewritten = '';
+  for (const reference of references) {
+    rewritten += text.slice(cursor, reference.start);
+    rewritten += hrefFor(reference);
+    cursor = reference.end;
+  }
+  rewritten += text.slice(cursor);
+  return { text: rewritten, references: references.length };
+}
+
+async function markdownFiles(root: string): Promise<string[]> {
+  const files: string[] = [];
+  const walk = async (directory: string): Promise<void> => {
+    const entries = await readdir(directory, { withFileTypes: true });
+    for (const entry of entries.sort((left, right) => (left.name < right.name ? -1 : 1))) {
+      if (entry.isSymbolicLink()) continue;
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === '.git' || entry.name === 'node_modules') continue;
+        await walk(path);
+      } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
+        files.push(path);
+      }
+    }
+  };
+  await walk(root);
+  return files;
+}
+
+function encodeSegment(segment: string): string {
+  return encodeURIComponent(segment).replace(
+    /[!'()*]/g,
+    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
+function encodeRelativePath(path: string): string {
+  return path.split('/').map(encodeSegment).join('/');
+}
+
+async function verifyExisting(path: string, digest: string): Promise<boolean> {
+  let info;
+  try {
+    info = await lstat(path);
+  } catch {
+    return false;
+  }
+  if (!info.isFile()) {
+    throw new BuildFailure(
+      'media-pull-target',
+      'a local asset path is occupied by something that is not a regular file',
+      `not a regular file: local asset path`,
+    );
+  }
+  const bytes = await readFile(path);
+  return createHash('sha256').update(bytes).digest('hex') === digest;
+}
+
+async function downloadAsset(
+  reference: MediaReference,
+  config: MediaConfig,
+  limits: MediaPublishLimits,
+): Promise<Buffer> {
+  const url = `${config.publicBaseUrl}${reference.assetPath}`;
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(limits.requestTimeoutMs),
+    });
+  } catch (error) {
+    throw new BuildFailure(
+      'media-pull-unreachable',
+      'a hosted image could not be fetched for archiving',
+      `${url}: ${String((error as Error).message ?? error)}`,
+    );
+  }
+  if (response.status >= 300 && response.status < 400) {
+    await discard(response);
+    throw new BuildFailure(
+      'media-pull-redirect',
+      'a hosted image answered with a redirect, which is refused',
+      `${url}: status ${response.status}`,
+    );
+  }
+  if (response.status !== 200) {
+    await discard(response);
+    throw new BuildFailure(
+      'media-pull-unreachable',
+      'a hosted image did not return a successful response',
+      `${url}: status ${response.status}`,
+    );
+  }
+  const declared = response.headers.get('content-length');
+  if (declared !== null && Number(declared) > limits.maxObjectBytes) {
+    await discard(response);
+    throw new BuildFailure(
+      'media-pull-mismatch',
+      'a hosted image is larger than the validated image size budget',
+      `${url}: content-length ${declared}`,
+    );
+  }
+  const body = await readBoundedBytes(
+    response,
+    limits.maxObjectBytes,
+    (bytes) =>
+      new BuildFailure(
+        'media-pull-mismatch',
+        'a hosted image is larger than the validated image size budget',
+        `${url}: read ${bytes} bytes`,
+      ),
+  );
+  if (body.digest !== reference.digest) {
+    throw new BuildFailure(
+      'media-pull-mismatch',
+      'a hosted image does not hash to the digest its URL names',
+      `${url}: expected ${reference.digest}, found ${body.digest}`,
+    );
+  }
+  return body.body;
+}
+
+/** Download or reuse every referenced asset and rewrite the Markdown references. */
+export async function pullMedia(
+  options: MediaPullOptions,
+  config: MediaConfig,
+  limits: MediaPublishLimits = MEDIA_PUBLISH_LIMITS,
+): Promise<MediaPullSummary> {
+  const content = options.contentDirectory;
+  if (isAbsolute(options.assetsDirectory)) {
+    throw new BuildFailure(
+      'media-pull-target',
+      'the assets directory must be a path relative to the content directory',
+      'assets directory was absolute',
+    );
+  }
+  const assetsRoot = join(content, options.assetsDirectory);
+  const inside = relative(content, assetsRoot);
+  if (isAbsolute(inside) || inside === '..' || inside.startsWith(`..${sep}`)) {
+    throw new BuildFailure(
+      'media-pull-target',
+      'the assets directory must stay inside the content directory',
+      'assets directory escaped the content root',
+    );
+  }
+
+  const assets = new Map<string, Promise<'pulled' | 'reused'>>();
+  const ensure = (reference: MediaReference): Promise<'pulled' | 'reused'> => {
+    const key = `${reference.digest}/${reference.fileName}`;
+    const cached = assets.get(key);
+    if (cached !== undefined) return cached;
+    const task = (async (): Promise<'pulled' | 'reused'> => {
+      const target = join(assetsRoot, `${reference.digest}-${reference.fileName}`);
+      if (await verifyExisting(target, reference.digest)) return 'reused';
+      if (options.dryRun) return 'pulled';
+      const bytes = await downloadAsset(reference, config, limits);
+      await mkdir(assetsRoot, { recursive: true });
+      await writeFile(target, bytes);
+      return 'pulled';
+    })();
+    assets.set(key, task);
+    return task;
+  };
+
+  let filesScanned = 0;
+  let filesRewritten = 0;
+  let referencesRewritten = 0;
+  for (const file of await markdownFiles(content)) {
+    filesScanned += 1;
+    const source = await readFile(file, 'utf8');
+    const references = scanMediaReferences(source, config.publicBaseUrl);
+    if (references.length === 0) continue;
+    for (const reference of references) await ensure(reference);
+    const hrefs = new Map<string, string>();
+    const hrefFor = (reference: MediaReference): string => {
+      const cached = hrefs.get(reference.assetPath);
+      if (cached !== undefined) return cached;
+      const target = join(assetsRoot, `${reference.digest}-${reference.fileName}`);
+      const fromNote = relative(dirname(file), target).split(sep).join('/');
+      const href = encodeRelativePath(fromNote);
+      hrefs.set(reference.assetPath, href);
+      return href;
+    };
+    const rewritten = rewriteMediaReferences(source, config.publicBaseUrl, hrefFor);
+    referencesRewritten += rewritten.references;
+    filesRewritten += 1;
+    if (!options.dryRun) await writeFile(file, rewritten.text);
+  }
+
+  let assetsPulled = 0;
+  let assetsReused = 0;
+  for (const state of await Promise.all(assets.values())) {
+    if (state === 'pulled') assetsPulled += 1;
+    else assetsReused += 1;
+  }
+
+  return {
+    filesScanned,
+    filesRewritten,
+    assetsPulled,
+    assetsReused,
+    referencesRewritten,
+    dryRun: options.dryRun,
+  };
+}

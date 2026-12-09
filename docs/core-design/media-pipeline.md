@@ -1,6 +1,6 @@
 # Media processing and delivery
 
-Status: implemented design for Goals 0009–0014, updated 2026-12-08.
+Status: implemented design for Goals 0009–0014 and 0021, updated 2026-12-09.
 **Goals 0009–0014 are implemented and verified**; their completion
 records ([0009](../goals/archive/0009-zero-config-static-images.md),
 [0010](../goals/archive/0010-readable-image-figures.md),
@@ -10,7 +10,9 @@ records ([0009](../goals/archive/0009-zero-config-static-images.md),
 [0014](../goals/archive/0014-stranger-clean-publication-surface.md)) report their
 own evidence. Every
 section below describes an implemented contract; 0013 shipped in `0.0.3` with its live
-R2/custom-domain round trip recorded as an unverified gap.
+R2/custom-domain round trip recorded as an unverified gap. [0021](../goals/0021-unified-dual-model-image-hosting.md)
+generalizes that one provider onto the S3-compatible pipeline both writing-time
+upload and build-time publication share.
 
 ## Product contract and ownership
 
@@ -602,29 +604,45 @@ published bytes, dependency and tarball delta, and browser transfer — is repor
 with this goal's implementation evidence rather than claimed here. No second
 renderer and no system executable participates.
 
-## 0013 — Opt-in Cloudflare R2 image publishing
+## 0013–0021 — Opt-in S3-compatible image publishing and reversible archiving
 
-### First provider and dependency
+### Provider, dependency, and the unified pipeline
 
-**The first managed provider is Cloudflare R2**, using its S3-compatible
-`HEAD`, `PUT` and `GET` operations. Compatibility with arbitrary S3
-providers, OSS, COS, ImageKit and Cloudinary is **not** implied. They require
-separate product demand and tests. Existing author-supplied HTTPS images
-remain unaffected.
+Goal 0013 shipped **Cloudflare R2** first, using its S3-compatible
+`PUT` and `GET` operations. Goal 0021 generalizes the same contract to
+`provider: r2 | s3`, which covers AWS S3, Alibaba OSS, Tencent COS,
+Backblaze B2, MinIO, Garage, and other SigV4 services. ImageKit and
+Cloudinary remain out of scope; they are not S3-compatible object stores.
+Existing author-supplied HTTPS images remain unaffected.
 
 Use **pinned `aws4fetch` 1.0.20**, a lightweight dependency-free AWS SigV4
 signer supported by Cloudflare's R2 documentation, with Node's built-in
 `fetch` and WebCrypto. This is smaller than adding the AWS SDK v3 client
 tree, safer than inventing SigV4, and requires no installed `wrangler`,
 `rclone`, remote Worker, new server, or browser package. Load the signer
-only in the optional R2 publishing path. The published tarball must include
-the signer; quantify its actual installed footprint. No new dependency is
-added in this design PR.
+only in the optional publishing and preflight paths. The published tarball
+must include the signer. No new dependency is added by 0021.
+
+**One pipeline, two entry points.** Build-time publication
+(`anc build --release --media r2|s3`) and writing-time upload
+(`anc media upload`) both call the same local preparation module for
+container completeness, EXIF/GPS/XMP/IPTC removal, WebP-first encoding,
+safe SVG rasterization, content-addressed naming, and dimensions. They then
+call the same S3 request core for SigV4 signing, conditional upload,
+`412`/`409` reuse verification, and public readback. There is no second
+encoder, naming rule, or verification path.
+
+**Configuration.** Keep `endpoint` a bare HTTPS origin. `addressing: path`
+appends `/<bucket><object-path>`; `addressing: virtual` uses
+`https://<bucket>.<endpoint-host><object-path>`. `region` defaults to
+`auto` for R2 and is required for `provider: s3`; `addressing` defaults to
+`path`. Both layout choices are validated at configuration time, and the
+bucket value remains a single DNS-safe label.
 
 The default `anc build`, `anc preview` and `anc build --release`
 remain **same-origin, offline and unchanged**, even when R2 credentials are
 present. Only a clearly explicit action (proposed CLI:
-`anc build --release --media r2`) authorizes remote writes. Extend the
+`anc build --release --media r2|s3`) authorizes remote writes. Extend the
 existing `publish.config.yaml` only for that opted-in mode, with
 `provider: r2`, bucket, HTTPS account/jurisdiction S3 API endpoint and
 HTTPS R2 **public custom-domain base URL**. Choose one narrow validated
@@ -633,6 +651,30 @@ from named environment variables or CI secrets, never YAML or the published
 site. A production custom domain is required: `r2.dev` is development-only,
 rate-limited and lacks normal CDN caching. Reject userinfo in URLs,
 insecure endpoints and signing-key exposure through redirects.
+
+### 0021 — Preflight check and reversible archiving
+
+`anc media check` is read-only by default. It signs one bucket listing
+(`list-type=2&prefix=_assets/&max-keys=1`) to prove endpoint reachability,
+bucket existence, and SigV4 credentials, then verifies the public
+`public_base_url` readback of an already-listed asset when one exists. It
+never writes a probe object and never requests an absent asset path, so a
+CDN's cached negative response cannot be manufactured by a check. The
+structured result reports provider, region, addressing, bucket, endpoint
+reachability, credential validity, public base URL, and how many existing
+assets were checked; credentials and object names are never printed.
+
+`anc media pull` is the Markdown-longevity guarantee. It scans Markdown
+outside fenced code blocks and inline code spans for canonical
+`<public_base_url>/_assets/<sha256>-<name>.<ext>` references, downloads each
+unique object with `redirect: 'manual'` and bounded reads, refuses bytes
+whose SHA-256 is not the digest in the URL, writes
+`<content>/<assets-dir>/<sha256>-<name>.<ext>` idempotently, and rewrites only
+the matching references to relative local paths. `--dry-run` reports the
+planned work without writing. After a pull, an ordinary offline
+`anc build` serves those same content-addressed files locally. Reversible
+does not mean the remote objects are deleted; they remain available to
+pages already deployed.
 
 ### Media identity and idempotent uploads
 
@@ -646,13 +688,13 @@ basename after the digest is URL decoration, never identity. The configured CDN
 domain serves that key as its public path. No original source *path*, local
 directory, or private report becomes a remote key; the sanitized basename 0009
 already publishes after the digest is decoration, not identity. The already accepted image pipeline
-determines the *only* published representation; R2 cannot transform bytes.
+determines the *only* published representation; the bucket cannot transform bytes.
 
 Issue `PutObject` with `If-None-Match: *`, the correct `Content-Type`,
 immutable caching metadata, and verified request payload integrity.
 R2 explicitly guarantees this condition is atomic: concurrent publishes
-cannot overwrite the same key. A `412` means re-read and verify, not
-overwrite. For existing objects, establish actual byte identity against
+cannot overwrite the same key. AWS S3 and several compatible servers answer
+`412` or `409`; both mean re-read and verify, not overwrite. For existing objects, establish actual byte identity against
 the expected digest: size, MIME or S3 multipart ETag **alone** is not a
 SHA-256 proof; an untrusted metadata claim alone is insufficient. Use
 a trustworthy checksum or read/hash the object. For an ambiguous timeout,
@@ -664,7 +706,7 @@ by the existing validated-image workload.
 ### Publication is ordered, not globally transactional
 
 An ordinary release still builds and qualifies a local, same-origin
-artifact. For **explicit R2 mode**, complete the private asset selection,
+artifact. For **explicit media mode**, complete the private asset selection,
 normal publish-set/security gates and immutable candidate site first.
 Then make *all* referenced objects available and verify their identity
 and actual public custom-domain reachability **before promoting a
@@ -681,13 +723,13 @@ precede a later failure may leave harmless immutable orphans. Do not
 try to delete them during automatic rollback: earlier deployed pages
 could reference those objects. ANC does **not** deploy HTML to GitHub
 Pages/Cloudflare Pages and cannot promise an atomic transaction across
-the CDN and static host. An R2/CDN outage after successful publishing
+the CDN and static host. A storage/CDN outage after successful publishing
 is a separate availability risk willingly accepted by opt-in users.
 Removing a note/asset does not revoke previously cached copies or
 authorize automated remote deletion.
 
 Public HTML uses normal absolute HTTPS `img src` URLs under the existing
-`img-src https:` CSP; images need no browser-side R2 SDK, credentials,
+`img-src https:` CSP; images need no browser-side storage SDK, credentials,
 JavaScript, SQLite, CORS preflight, or public asset index. The storage API
 endpoint is never an image-serving URL; a successful signed `HEAD`
 alone does not prove the public CDN hostname is functional.
@@ -695,7 +737,7 @@ alone does not prove the public CDN hostname is functional.
 Implemented constraints found while building the barrier:
 
 - **The local copy stays.** `dist/_assets/<sha256>-<name>` is still written in
-  R2 mode, because the artifact declares that file and the exact output
+  media mode, because the artifact declares that file and the exact output
   inventory owns the namespace. The remote object is a second copy of one
   identity, not a replacement that would let the artifact and the output
   disagree. The HTML chooses the custom-domain origin; the local file proves the
@@ -708,10 +750,10 @@ Implemented constraints found while building the barrier:
 - **A negative read is never proof of absence.** After an ambiguous conditional
   `PUT`, the retry is another conditional `PUT`; if it answers `412`, the object
   is read and hashed. A `404` on that read fails the run rather than being
-  interpreted as "no object", matching R2's documented consistency rule that an
+  interpreted as "no object", matching the storage API's documented consistency rule that an
   in-flight write may still commit after a negative read.
 - **The delivery origin is an environment seam, not a config read by pages.**
-  `anc build --release --media r2` sets `PUBLISH_MEDIA_BASE_URL` before Astro
+  `anc build --release --media r2|s3` sets `PUBLISH_MEDIA_BASE_URL` before Astro
   renders; every ordinary build clears it. The renderer validates it again as a
   bare HTTPS origin because the image sanitizer's scheme allowlist has already
   run by the time the rewrite happens.
@@ -722,10 +764,11 @@ Demonstrate foreign-repository **packaged** adoption, exactly one
 authorized asset set, stable URLs, fresh/repeated publish costs,
 content-addressed deduplication, and actual browser image display.
 A local protocol fixture/fake is sufficient for repeatable fault
-injection (missing/revoked credentials, 403/404, wrong MIME/digest,
-concurrent conditional writers, uncertain write outcomes, partial
-upload, cached 404, domain misconfiguration and excluded/private
-asset leaks). A **live R2 bucket and public custom-domain round trip**
+injection (missing/revoked credentials, 401/403/404, redirects, wrong
+MIME/digest, concurrent conditional writers answering `412` and `409`,
+uncertain write outcomes, partial upload, cached 404, domain
+misconfiguration, excluded/private asset leaks, tampered pull bytes, and
+`--dry-run` writes). A **live R2 bucket and public custom-domain round trip**
 is necessary before claiming production Cloudflare integration
 verified; if no authorized credentials are available, do not invent
 that evidence. CI secrets are optional for the normal build.
@@ -764,10 +807,10 @@ The selected baseline is grounded in official upstream documents:
 - strict XML parser behavior: https://www.npmjs.com/package/saxes
 - CSS parser behavior (including recoverable `Raw` nodes): https://www.npmjs.com/package/css-tree
 
-The current documents select a technical direction for 0011–0013; they do **not**
-claim completed benchmark evidence, a working SVG security sandbox, tested
-package installations, or shipped support for those three goals. Those belong to
-the goal completion records and real implementation PRs. The 0009 and 0010
-records are the two already written: they claim byte-passthrough images, figure
-and layout reading rules, their negative controls, and their gate evidence, and
-nothing in this document is evidence for the goals after them.
+Goals 0011–0013 and 0021 are implemented; their completion records and real
+implementation PRs own the benchmark evidence, SVG security sandbox results,
+package-installation results, and the live provider round trip. This document
+states the implemented contract, not a substitute for those records. The 0009
+and 0010 records are the two earliest already written: they claim
+byte-passthrough images, figure and layout reading rules, their negative
+controls, and their gate evidence.

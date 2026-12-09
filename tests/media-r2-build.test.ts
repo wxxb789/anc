@@ -47,6 +47,18 @@ media:
   secret_access_key_env: R2_SECRET_ACCESS_KEY
 `;
 
+const S3_CONFIG = `title: Notes
+origin: https://notes.example.org/
+media:
+  provider: s3
+  region: us-east-1
+  bucket: ${BUCKET}
+  endpoint: https://r2.invalid
+  public_base_url: https://media.invalid
+  access_key_id_env: R2_ACCESS_KEY_ID
+  secret_access_key_env: R2_SECRET_ACCESS_KEY
+`;
+
 /** A scratch repository removed however its callback returns. */
 async function scratch<T>(prefix: string, body: (root: string) => Promise<T>): Promise<T> {
   const root = mkdtempSync(join(tmpdir(), prefix));
@@ -428,6 +440,58 @@ test('an excluded asset referenced by a published note fails before any request'
       assert.equal(run.status, 1, run.output);
       assert.equal(fake.requests.length, 0, 'a build that failed its content gate reached the network');
       assert.ok(!existsSync(join(root, 'dist', 'notes', 'alpha', 'index.html')), 'a failed build produced a page');
+    });
+  });
+});
+
+test('--media must match media.provider, and s3 uploads publish only referenced assets', async () => {
+  await scratch('s3-publish-', async (root) => {
+    const external = `https://cdn.example.test/_assets/${'ab'.repeat(32)}-pic.webp`;
+    repository(root, {
+      'alpha.md': [
+        '# Alpha',
+        '',
+        'This is a published note about the first subject, with enough prose for the search index.',
+        '',
+        '![Local](./public.png "Local Caption")',
+        '',
+        `![Remote](${external} "Remote Caption")`,
+        '',
+      ].join('\n'),
+      'public.png': PNG_SCREENSHOT,
+      'drafts/hidden.md': '---\npublish: false\n---\n\n# Hidden\n\n![Secret](secret.png)\n',
+      'secret.png': PNG_SECOND,
+    }, S3_CONFIG);
+
+    await withFake(async (fake) => {
+      const mismatch = await cli(root, ['build', '--release', '--media', 'r2'], {
+        ...mediaEnvironment(fake.base, join(root, 'mismatch.trace')),
+      });
+      assert.equal(mismatch.status, 1, mismatch.output);
+      assert.ok(mismatch.output.includes('does not match media.provider s3'), mismatch.output);
+      assert.equal(fake.requests.length, 0, 'a provider mismatch reached the network');
+
+      const run = await cli(root, ['build', '--release', '--media', 's3'], {
+        ...mediaEnvironment(fake.base, join(root, 's3.trace')),
+      });
+      assert.equal(run.status, 0, run.output);
+      assert.equal(mediaLine(run.output), 'media: 1 referenced, 1 uploaded, 0 already present, 1 verified');
+      assert.equal(fake.objects.size, 1, 'a draft-only or external image was uploaded');
+      const [key] = [...fake.objects.keys()];
+      assert.ok(key?.startsWith('/_assets/'), 'the published object was not content-addressed');
+      assert.ok(!key?.includes('secret'), 'the withheld image reached the bucket');
+
+      const html = noteHtml(root);
+      assert.match(
+        html,
+        /<figure class="image-figure"><img [^>]*alt="Local"[^>]*\/><figcaption>Local Caption<\/figcaption><\/figure>/,
+        html,
+      );
+      assert.ok(
+        html.includes(`<figure class="image-figure"><img src="${external}" alt="Remote"`),
+        'the Model A external image did not keep its absolute URL',
+      );
+      assert.match(html, /<figcaption>Remote Caption<\/figcaption>/, 'the external figure lost its caption');
     });
   });
 });

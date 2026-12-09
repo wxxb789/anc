@@ -52,7 +52,7 @@ Do not serialize those batches into a new public JSON file or corpus-sized JS ob
 | Capability | Owner | Reason |
 | --- | --- | --- |
 | Publication selection and link resolution | Producer | Requires source and exclusion context unavailable to the browser |
-| Referenced local media (shipped in Goals 0009–0014) | Producer and static host | The producer authorizes and emits only referenced publishable bytes, strips camera/location metadata before publication, and the existing host serves them without a storage adapter or client runtime |
+| Referenced local media (shipped in Goals 0009–0014, optional hosting in 0021) | Producer, media CLI, and S3-compatible host | The producer authorizes and emits only referenced publishable bytes, strips camera/location metadata before publication, and the existing host serves them without a client runtime. `anc media` shares one pipeline for optional upload, preflight, and reversible pull; ordinary builds stay offline |
 | Article body, headings, footnotes, page language | IR and Astro | One content rendering path; effective language is also projected for browser labels |
 | Preview title, excerpt, author-ordered aliases and effective note language | SQLite | Shared lookup model including mixed-language accessibility |
 | Outgoing, backlinks, local/global graph | SQLite queries | One edge set and one relationship meaning |
@@ -87,7 +87,10 @@ It does forbid a second corpus index with the same lookup or adjacency facts.
   converted to WebP only after SVG safety controls pass 0012. Goals 0009–0014 shipped the
   referenced-only, same-origin, content-addressed raster path; its caption/layout reading
   rules; the WebP-preferred policy; the SVG rasterizer; opt-in R2 publishing; and
-  container-level EXIF/GPS/XMP/IPTC removal on every published raster. Nothing here
+  container-level EXIF/GPS/XMP/IPTC removal on every published raster. Goal 0021 generalizes
+  the same pipeline to `r2 | s3`, adds read-only `anc media check`, writing-time
+  `anc media upload`, and reversible `anc media pull`; ordinary builds remain offline and
+  the optional host remains a deployment of one content-addressed namespace. Nothing here
   authorizes a resize matrix, an image index, a browser runtime, or a CDN requirement.
 - Ship required JS/WASM within the package and generated site. A built site needs
   same-origin HTTP asset requests, not a CDN library import or runtime data service.

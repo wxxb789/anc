@@ -32,7 +32,7 @@ Requires [0009 — Zero-config static images](0009-zero-config-static-images.md)
 to be accepted. [0011 — WebP-first delivery](0011-webp-first-image-delivery.md)
 may reduce upload/storage cost but does not block R2 publishing correctness.
 
-The [accepted media design](../../core-design/media-pipeline.md#0013--opt-in-cloudflare-r2-image-publishing)
+The [accepted media design](../../core-design/media-pipeline.md#00130021--opt-in-s3-compatible-image-publishing-and-reversible-archiving)
 already selects **Cloudflare R2**, **pinned `aws4fetch` 1.0.20**, S3
 signed operations, production custom-domain delivery, content-addressed
 immutable object keys, environment-only credentials, atomic conditional

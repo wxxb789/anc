@@ -145,6 +145,7 @@ Usage
   anc init [options]
   anc review [options]
   anc build [options]
+  anc media <upload|check|pull> [options]
   anc preview [options]
 
 Options for init and review
@@ -154,9 +155,17 @@ Options for build
   --content <dir>  directory holding the Markdown (default: the working directory)
   --out <dir>      where to write the site (default: <working directory>/dist)
   --release        require a non-loopback origin and committed exact publish-set review
-  --media r2       publish referenced images to the Cloudflare R2 bucket configured
+  --media <r2|s3>  publish referenced images to the S3-compatible bucket configured
                    under the media: table in publish.config.yaml, and point the site
                    at its public custom domain. Requires --release.
+
+Options for media
+  --content <dir>  directory holding publish.config.yaml (default: the working directory)
+  --json           structured JSON output (check, pull, upload)
+  --markdown       print Markdown image syntax instead of bare URLs (upload only)
+  --assets-dir <dir>  pull destination under the content directory (default: _assets)
+  --dry-run        report planned pull work without writing files
+  --help, -h       show this message
 
 Options for preview
   --dist <dir>     the built site to serve (default: <working directory>/dist)
@@ -234,16 +243,10 @@ function parseArguments(argv) {
         `${argument} needs ${key === 'media' ? 'a provider name' : 'a directory'}\n\n${USAGE}`,
       );
     }
-    // **The value is not echoed, even though it looks like a closed set.** A
-    // user who mistypes `--media` and then pastes a path is showing this tool a
-    // withheld name, and the refusal's job is to tell them the one supported
-    // value, not to repeat what they typed. Anything other than the literal
-    // `r2` is refused here so a misspelling cannot silently fall back to a
-    // local build.
-    if (key === 'media' && value !== 'r2') {
+    if (key === 'media' && value !== 'r2' && value !== 's3') {
       throw new BuildFailure(
         'unknown-media-provider',
-        `unrecognised media provider; the only supported value is r2\n\n${USAGE}`,
+        `unrecognised media provider; the supported values are r2 and s3\n\n${USAGE}`,
       );
     }
     options[key] = value;
@@ -367,7 +370,7 @@ async function build(options) {
   const contentDirectory = resolve(userDirectory, options.content ?? '.');
   const outDirectory = resolve(userDirectory, options.out ?? 'dist');
 
-  // **Remote writes require both halves of the opt-in.** `--media r2` alone is
+  // **Remote writes require both halves of the opt-in.** `--media` alone is
   // refused before a report exists or a note is read: the release gate (public
   // origin, committed exact publish set) is what makes the run deployable, and a
   // media publication whose HTML was never released is the shape that produces
@@ -376,7 +379,7 @@ async function build(options) {
   if (options.media !== undefined && !options.release) {
     throw new BuildFailure(
       'media-requires-release',
-      `--media r2 is only available with --release; an ordinary build cannot write remotely`,
+      `--media is only available with --release; an ordinary build cannot write remotely`,
     );
   }
 
@@ -487,7 +490,13 @@ async function buildInto(contentDirectory, outDirectory, report, release, media)
       if (config.media === undefined) {
         throw new BuildFailure(
           'media-config-missing',
-          '--media r2 requires a `media:` table in publish.config.yaml',
+          '--media requires a `media:` table in publish.config.yaml',
+        );
+      }
+      if (config.media.provider !== media) {
+        throw new BuildFailure(
+          'media-provider-mismatch',
+          `--media ${media} does not match media.provider ${config.media.provider} in publish.config.yaml`,
         );
       }
       process.env[MEDIA_BASE_URL_VARIABLE] = config.media.publicBaseUrl;
@@ -856,6 +865,10 @@ async function main(argv) {
   if (command === '--version' || command === '-v') {
     console.log(packageVersion());
     return 0;
+  }
+  if (command === 'media') {
+    const { runMediaCommand } = await import('../scripts/media-cli.ts');
+    return runMediaCommand(argv.slice(1));
   }
   if (command === 'init' || command === 'review' || command === 'preview') {
     const rest = argv.slice(1);

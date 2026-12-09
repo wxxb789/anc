@@ -227,7 +227,7 @@ and to no secret or deployment step.
   lossless WebP with half-raster CSS layout size, one-sided `width`/`height`
   derived from `viewBox`, finite `<use>` budget, fontconfig code-point coverage
   check, XML never published), [goal 0013](goals/archive/0013-optional-managed-image-hosting.md)
-  (opt-in `--media r2` upload with public read-back), and
+  (opt-in `--media r2|s3` upload with public read-back; `anc media` upload/check/pull on the same pipeline), and
   [goal 0014](goals/archive/0014-stranger-clean-publication-surface.md)
   (container-level EXIF/GPS/XMP/IPTC removal on every published raster,
   including passthrough bytes).

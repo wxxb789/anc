@@ -239,8 +239,9 @@ private, static HTML delivers pages, and Pagefind owns full-text search.
   lazy-loads the accepted client renderer; diagrams are rendered to SVG at build time
   and ship as markup.
 - No D1, Functions, analytics, comments, or build-time data service. Images can opt into
-  R2 only as an explicit `--media r2` release action; the default is same-origin. A runtime
-  application server is not required.
+  an S3-compatible bucket as an explicit `--media r2|s3` release action, or be uploaded and
+  pulled back with `anc media`; the default is same-origin. A runtime application server is
+  not required.
 
 ## Working on the tool
 

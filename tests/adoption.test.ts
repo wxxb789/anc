@@ -651,9 +651,61 @@ test('the action always qualifies a reviewed release and exposes no bypass input
   const document = parseYaml(ACTION) as { inputs?: Record<string, unknown> };
   assert.deepEqual(
     Object.keys(document.inputs ?? {}).sort(),
-    ['content-dir', 'out-dir'],
-    'the Action exposes an input outside the two path arguments, which could bypass release qualification',
+    ['content-dir', 'media-provider', 'out-dir'],
+    'the Action exposes an input outside the reviewed path and media arguments',
   );
+});
+
+test('the media-provider input is a closed set that fails invalid values loudly', () => {
+  const document = parseYaml(ACTION) as {
+    inputs?: Record<string, { default?: unknown }>;
+  };
+  assert.equal(document.inputs?.['media-provider']?.default, '', 'media-provider must default to off');
+  assert.match(
+    ACTION,
+    /PUBLISH_MEDIA_PROVIDER: \$\{\{ inputs\.media-provider \}\}/,
+    'media-provider does not reach the build step through env:',
+  );
+
+  const build = runBodies().find((body) => body.includes('build --content'));
+  assert.ok(build, 'no step runs the build');
+  const start = build.indexOf('case "$PUBLISH_MEDIA_PROVIDER"');
+  const end = build.indexOf('esac', start);
+  assert.ok(start >= 0 && end > start, 'the build step has no media-provider case validation');
+  const validation = build.slice(start, end + 'esac'.length);
+  assert.match(validation, /r2\|s3\)/, 'the validation does not admit both supported providers');
+  assert.match(validation, /exit 1/, 'an unsupported provider does not fail the step');
+  assert.doesNotMatch(
+    validation.slice(validation.indexOf('*)')),
+    /\$\{?PUBLISH_MEDIA_PROVIDER/,
+    'the refusal echoes the untrusted provider value',
+  );
+
+  const run = (value: string) =>
+    spawnSync(
+      'bash',
+      [
+        '-c',
+        `${validation}\nprintf 'count=%s\\n' "\${#media_args[@]}"\nprintf 'args=%s\\n' "\${media_args[*]}"`,
+      ],
+      { encoding: 'utf8', env: { ...process.env, PUBLISH_MEDIA_PROVIDER: value } },
+    );
+
+  const absent = run('');
+  assert.equal(absent.status, 0, `an empty media-provider failed:\n${absent.stderr}`);
+  assert.match(absent.stdout, /count=0/, 'an empty media-provider still passed --media');
+
+  for (const provider of ['r2', 's3']) {
+    const accepted = run(provider);
+    assert.equal(accepted.status, 0, `media-provider ${provider} failed:\n${accepted.stderr}`);
+    assert.match(accepted.stdout, /count=2/, `media-provider ${provider} did not pass --media and its value`);
+    assert.ok(accepted.stdout.includes(`args=--media ${provider}`), `media-provider ${provider} passed the wrong arguments`);
+  }
+
+  const invalid = run('s3; echo do-not-print');
+  assert.equal(invalid.status, 1, 'an unsupported media-provider did not fail the step');
+  assert.match(invalid.stderr, /media-provider must be empty, r2, or s3/);
+  assert.ok(!`${invalid.stdout}${invalid.stderr}`.includes('do-not-print'), 'the refusal echoed the invalid value');
 });
 
 test('the action refuses a shallow clone', () => {
@@ -701,6 +753,8 @@ test('the action prints nothing derived from the user\'s repository', () => {
   const allowed = [
     '$PUBLISH_CONTENT_DIR',
     '$PUBLISH_OUT_DIR',
+    '$PUBLISH_MEDIA_PROVIDER',
+    '${media_args}',
     '$GITHUB_ACTION_PATH',
     // The pnpm version the install step passes to `npm install -g`. Set by the
     // preceding step from the generator's own `packageManager` key, so its value

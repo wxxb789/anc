@@ -56,6 +56,13 @@ export type S3GetAction =
   | { readonly kind: 'redirect'; readonly location: string }
   | StreamAction;
 
+/** What a bucket listing `GET` should do. */
+export type ListAction =
+  | { readonly kind: 'normal' }
+  | { readonly kind: 'status'; readonly status: number }
+  | { readonly kind: 'redirect'; readonly location: string }
+  | { readonly kind: 'body'; readonly body: string; readonly contentType: string };
+
 /** What a public custom-domain `GET` should do for one attempt. */
 export type PublicAction =
   | { readonly kind: 'normal' }
@@ -102,6 +109,8 @@ export class R2Fake {
   putAction: (objectPath: string, attempt: number) => PutAction = () => ({ kind: 'store' });
   /** Choose the action for an S3 `GET`; the default is `normal`. */
   s3GetAction: (objectPath: string, attempt: number) => S3GetAction = () => ({ kind: 'normal' });
+  /** Choose the action for a bucket listing; the default is `normal`. */
+  listAction: () => ListAction = () => ({ kind: 'normal' });
   /** Choose the action for a public `GET`; the default is `normal`. */
   publicAction: (objectPath: string, attempt: number) => PublicAction = () => ({ kind: 'normal' });
   /** Answer every request with this status before routing, when set. */
@@ -179,6 +188,15 @@ export class R2Fake {
       return;
     }
 
+    if (
+      (pathname === `/${this.bucket}` || pathname === `/${this.bucket}/`) &&
+      request.method === 'GET' &&
+      url.searchParams.get('list-type') === '2'
+    ) {
+      await this.handleList(request, response, url);
+      return;
+    }
+
     const bucketPrefix = `/${this.bucket}/`;
     if (pathname.startsWith(bucketPrefix)) {
       const objectPath = decodePath(pathname, this.bucket);
@@ -210,6 +228,52 @@ export class R2Fake {
     await drain(request);
     response.statusCode = 405;
     response.end();
+  }
+
+  private async handleList(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
+    this.record(request, `${url.pathname}${url.search}`, undefined);
+    const authorization = String(request.headers['authorization'] ?? '');
+    if (!authorization.includes(`Credential=${this.accessKeyId}/`)) {
+      response.statusCode = authorization === '' ? 401 : 403;
+      response.end();
+      return;
+    }
+    const action = this.listAction();
+    if (action.kind === 'status') {
+      response.statusCode = action.status;
+      response.end();
+      return;
+    }
+    if (action.kind === 'redirect') {
+      response.statusCode = 307;
+      response.setHeader('Location', action.location);
+      response.end();
+      return;
+    }
+    if (action.kind === 'body') {
+      response.statusCode = 200;
+      response.setHeader('Content-Type', action.contentType);
+      response.end(action.body);
+      return;
+    }
+    const prefix = url.searchParams.get('prefix') ?? '';
+    const maxKeys = Math.max(0, Number(url.searchParams.get('max-keys') ?? '1000'));
+    const keys = [...this.objects.keys()]
+      .map((key) => key.replace(/^\//, ''))
+      .filter((key) => key.startsWith(prefix))
+      .sort()
+      .slice(0, maxKeys);
+    const contents = keys
+      .map((key) => `<Contents><Key>${escapeXml(key)}</Key></Contents>`)
+      .join('');
+    response.statusCode = 200;
+    response.setHeader('Content-Type', 'application/xml');
+    response.end(
+      `<?xml version="1.0" encoding="UTF-8"?>` +
+        `<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">` +
+        `<Name>${escapeXml(this.bucket)}</Name><Prefix>${escapeXml(prefix)}</Prefix>` +
+        `<MaxKeys>${maxKeys}</MaxKeys><IsTruncated>false</IsTruncated>${contents}</ListBucketResult>`,
+    );
   }
 
   private record(request: IncomingMessage, path: string, bodyDigest: string | undefined): void {
@@ -485,6 +549,16 @@ export class R2Fake {
     response.setHeader('Content-Length', String(object.bytes.length));
     response.end(head ? undefined : object.bytes);
   }
+}
+
+/** Escape one XML text node. */
+function escapeXml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
 }
 
 /** Read a request body completely. */

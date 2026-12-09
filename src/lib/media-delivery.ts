@@ -5,7 +5,7 @@
  * The artifact and the producer always speak the same-origin path
  * (`/_assets/<sha256>-<name>`); that path is the asset's identity. This module
  * is the only place the *delivery location* changes: when
- * `anc build --release --media r2` sets {@link MEDIA_BASE_URL_VARIABLE} before
+ * `anc build --release --media <r2|s3>` sets {@link MEDIA_BASE_URL_VARIABLE} before
  * Astro renders, `markdown.ts` prefixes each authorized asset with the
  * configured public custom-domain origin. No other consumer sees the absolute
  * form, so the output inventory, the artifact, the copy step, and the digest

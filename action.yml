@@ -81,6 +81,12 @@ inputs:
     description: Where to write the site. Replaced wholesale on every build.
     required: false
     default: dist
+  media-provider:
+    description: >-
+      Empty for same-origin images, or r2 / s3 to publish referenced images to
+      the S3-compatible bucket configured under media: in publish.config.yaml.
+    required: false
+    default: ''
 
 # Two inputs the plan's §5.1 names are deliberately absent, because each would
 # be a second way to say something this tool already has one way to say:
@@ -292,6 +298,16 @@ runs:
       env:
         PUBLISH_CONTENT_DIR: ${{ inputs.content-dir }}
         PUBLISH_OUT_DIR: ${{ inputs.out-dir }}
+        PUBLISH_MEDIA_PROVIDER: ${{ inputs.media-provider }}
       run: |
         entry="$(node -p 'const m=require(process.env.GITHUB_ACTION_PATH+"/package.json"); Object.values(m.bin)[0]')"
-        node "$GITHUB_ACTION_PATH/$entry" build --content "$PUBLISH_CONTENT_DIR" --out "$PUBLISH_OUT_DIR" --release
+        media_args=()
+        case "$PUBLISH_MEDIA_PROVIDER" in
+          '') ;;
+          r2|s3) media_args=(--media "$PUBLISH_MEDIA_PROVIDER") ;;
+          *)
+            echo "::error::media-provider must be empty, r2, or s3" >&2
+            exit 1
+            ;;
+        esac
+        node "$GITHUB_ACTION_PATH/$entry" build --content "$PUBLISH_CONTENT_DIR" --out "$PUBLISH_OUT_DIR" --release "${media_args[@]}"

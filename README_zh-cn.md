@@ -171,7 +171,7 @@ exclude:
 - 内容由 `scripts/markdown-to-artifact.ts` 与 `scripts/resolve-links.ts` 生成，渲染前先经 `src/lib/schema.ts` 校验。
 - 唯一的公开关系与预览索引是 `data/site.<sha256>.sqlite`，包含 `nodes`、`edges`、`aliases`、`tags`、`node_tags` 五张表。它不含页面正文，也不含 SQLite FTS；浏览器以只读 Worker 懒加载它，用于悬停预览、标签浏览与图谱探索。
 - 基础交互脚本只有几 KB gzip。含数学公式的页面会懒加载已采用的客户端渲染器；图表在构建时渲染为 SVG，并作为标记随页面交付。
-- 没有 D1、Functions、分析、评论或构建时数据服务，也不需要运行时应用服务器。图片只能在显式的 `--media r2` release 操作中选择发布到 R2；默认仍是同源。
+- 没有 D1、Functions、分析、评论或构建时数据服务，也不需要运行时应用服务器。图片可在显式的 `--media r2|s3` release 操作中发布到 S3 兼容存储，也可用 `anc media` 上传与回拉；默认仍是同源。
 
 ## 参与开发
 

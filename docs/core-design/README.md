@@ -13,7 +13,7 @@ accessible fallback remain available without JavaScript.
 | Document | Contract |
 | --- | --- |
 | [Architecture](architecture.md) | Product scope, ownership, source/IR/output boundaries |
-| [Media processing and delivery](media-pipeline.md) | Same-origin referenced images with captions, layout and WebP-first delivery (0009–0011 shipped); build-only static SVG rasterization and host-font coverage (0012 shipped); opt-in R2 publishing (0013 shipped); EXIF/GPS/XMP/IPTC removal on every published raster (0014 shipped) |
+| [Media processing and delivery](media-pipeline.md) | Same-origin referenced images with captions, layout and WebP-first delivery (0009–0011 shipped); build-only static SVG rasterization and host-font coverage (0012 shipped); opt-in S3-compatible publishing (0013 shipped, generalized to R2/S3 by 0021); EXIF/GPS/XMP/IPTC removal on every published raster (0014 shipped) |
 | [Content semantics](content-semantics.md) | Publication, links, identity, aliases, tags |
 | [SQLite contract](sqlite-contract.md) | Exact schema, invariants, query semantics |
 | [Build and browser runtime](build-and-runtime.md) | Artifact binding, Worker protocol, loading, failure, caching |

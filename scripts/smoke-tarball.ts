@@ -349,6 +349,123 @@ async function verifyPackagedR2Phase(binary: string, scratch: string): Promise<v
   }
 }
 
+/** Verify the packaged `anc media upload`, `check`, and `pull` commands and the offline round trip. */
+async function verifyPackagedMediaCli(binary: string, source: string): Promise<void> {
+  const scratch = mkdtempSync(join(tmpdir(), 'publish-media-cli-'));
+  const help = await runAsync(process.execPath, [binary, 'media', '--help'], scratch, {});
+  assert(help.status === 0, 'the packaged media help failed:\n' + help.output);
+  for (const command of ['anc media upload', 'anc media check', 'anc media pull']) {
+    assert(help.output.includes(command), 'the packaged media help omits ' + command);
+  }
+  writeFileSync(join(scratch, 'photo.jpg'), readFileSync(join(source, 'media', 'photo-large.jpg')));
+  writeFileSync(
+    join(scratch, 'publish.config.yaml'),
+    [
+      'title: Media CLI',
+      'media:',
+      '  provider: r2',
+      '  bucket: foreign-images',
+      '  endpoint: https://r2.invalid',
+      '  public_base_url: https://media.invalid',
+      '  access_key_id_env: R2_ACCESS_KEY_ID',
+      '  secret_access_key_env: R2_SECRET_ACCESS_KEY',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+
+  const fake = new R2Fake({ bucket: 'foreign-images', accessKeyId: 'AKIDSMOKE' });
+  const origin = await fake.start();
+  const trace = join(scratch, 'media-cli.trace');
+  const env = {
+    R2_ACCESS_KEY_ID: 'AKIDSMOKE',
+    R2_SECRET_ACCESS_KEY: 'smoke-secret-value',
+    ANC_FAKE_ORIGIN: origin,
+    ANC_NETWORK_TRACE: trace,
+  };
+  const mediaArgs = ['--import', join(ROOT, 'tests', 'support', 'network-trace.mjs'), binary, 'media'];
+  try {
+    const uploaded = await runAsync(
+      process.execPath,
+      [...mediaArgs, 'upload', 'photo.jpg', '--json'],
+      scratch,
+      env,
+    );
+    assert(uploaded.status === 0, 'the packaged media upload failed:\n' + uploaded.output);
+    assert(!uploaded.output.includes('smoke-secret-value'), 'the packaged media upload printed a credential');
+    const item = (JSON.parse(uploaded.output) as { items: { url: string; path: string; mime: string; status: string }[] }).items[0];
+    assert(item !== undefined, 'the packaged media upload returned no item');
+    assert(item.mime === 'image/webp', 'the packaged media upload did not use the shared WebP pipeline: ' + item.mime);
+    assert(item.status === 'uploaded', 'the packaged media upload did not report an upload');
+    assert(item.url.startsWith('https://media.invalid/_assets/'), 'the packaged media upload returned a wrong URL: ' + item.url);
+    assert(fake.objects.size === 1, 'the packaged media upload stored a different object count');
+
+    const checked = await runAsync(process.execPath, [...mediaArgs, 'check', '--json'], scratch, env);
+    assert(checked.status === 0, 'the packaged media check failed:\n' + checked.output);
+    const status = JSON.parse(checked.output) as {
+      ok: boolean;
+      provider: string;
+      region: string;
+      addressing: string;
+      credentialsValid: boolean;
+      existingAssetsChecked: number;
+    };
+    assert(status.ok && status.credentialsValid, 'the packaged media check did not validate credentials');
+    assert(status.provider === 'r2' && status.region === 'auto' && status.addressing === 'path', 'the packaged media check reported the wrong provider, region, or addressing');
+    assert(status.existingAssetsChecked === 1, 'the packaged media check did not verify the existing asset');
+    assert(!checked.output.includes('smoke-secret-value'), 'the packaged media check printed a credential');
+
+    const note = [
+      '# Archived note',
+      '',
+      'This note is long enough to publish and carries a hosted image.',
+      '',
+      `![hosted photo](${item.url} "Hosted photo caption")`,
+      '',
+    ].join('\n');
+    writeFileSync(join(scratch, 'archived.md'), note, 'utf8');
+
+    const dry = await runAsync(process.execPath, [...mediaArgs, 'pull', '--dry-run', '--json'], scratch, env);
+    assert(dry.status === 0, 'the packaged media pull dry run failed:\n' + dry.output);
+    assert(!existsSync(join(scratch, '_assets')), 'the packaged media pull dry run wrote an asset');
+    assert(readFileSync(join(scratch, 'archived.md'), 'utf8') === note, 'the packaged media pull dry run rewrote the note');
+
+    const pulled = await runAsync(process.execPath, [...mediaArgs, 'pull', '--json'], scratch, env);
+    assert(pulled.status === 0, 'the packaged media pull failed:\n' + pulled.output);
+    const summary = JSON.parse(pulled.output) as {
+      assetsPulled: number;
+      referencesRewritten: number;
+      dryRun: boolean;
+    };
+    assert(
+      summary.assetsPulled === 1 && summary.referencesRewritten === 1 && summary.dryRun === false,
+      'the packaged media pull reported the wrong summary',
+    );
+    assert(!pulled.output.includes('smoke-secret-value'), 'the packaged media pull printed a credential');
+    const rewritten = readFileSync(join(scratch, 'archived.md'), 'utf8');
+    assert(/!\[hosted photo\]\(_assets\/[0-9a-f]{64}-photo\.webp "Hosted photo caption"\)/.test(rewritten), rewritten);
+
+    const offlineTrace = join(scratch, 'media-cli-offline.trace');
+    const offline = await runAsync(
+      process.execPath,
+      ['--import', join(ROOT, 'tests', 'support', 'network-trace.mjs'), binary, 'build', '--content', '.', '--out', 'dist-cli'],
+      scratch,
+      { ANC_NETWORK_TRACE: offlineTrace },
+    );
+    assert(offline.status === 0, 'the packaged offline build after pull failed:\n' + offline.output);
+    const offlineTraceLines = existsSync(offlineTrace)
+      ? readFileSync(offlineTrace, 'utf8').split('\n').filter(Boolean)
+      : [];
+    assert(!offlineTraceLines.some((line) => line.startsWith('fetch:')), 'the offline build after pull reached the network');
+    assert(!offlineTraceLines.includes('module:aws4fetch'), 'the offline build after pull loaded the signer');
+    const archivedHtml = readFileSync(join(scratch, 'dist-cli', 'notes', 'archived', 'index.html'), 'utf8');
+    assert(archivedHtml.includes('src="/_assets/'), 'the offline build did not publish the pulled asset locally');
+  } finally {
+    await fake.close();
+    rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+}
+
 /** Verify secret-scan and missing-image build failures keep output redacted and preserve the last good `dist/`. */
 function verifyFailurePreservation(
   binary: string,
@@ -450,6 +567,9 @@ async function main(): Promise<number> {
 
     // --- Secret scan and missing-image failures keep output redacted and preserve `dist/` ---
     verifyFailurePreservation(binary, scratch, dist, welcome, reportPath);
+
+    // --- Packaged media CLI: upload, check, pull, and the offline round trip ---
+    await verifyPackagedMediaCli(binary, scratch);
 
     console.log('tarball adoption smoke ok: 2 published notes, 2 withheld notes, 8 images');
     console.log('tarball: ' + basename(TARBALL));
