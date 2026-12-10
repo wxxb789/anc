@@ -1,10 +1,12 @@
 /**
- * Markdown frontmatter parsing, field validation, slug/collection derivation,
- * and plain-text projection (`titleFor`, `excerptFor`).
+ * Markdown frontmatter parsing, field validation, and slug/collection
+ * derivation.
  *
  * Pure source-text and path helpers with no filesystem I/O or native parser
  * dependency, so discovery can run cross-platform without loading `satteri` or
- * `sharp`.
+ * `sharp`. Titles and excerpts derived from the *body* are not here: reading a
+ * heading or a fence as Markdown needs a parser, and that projection lives in
+ * `markdown-plain.ts` at the render stage.
  */
 
 import { createHash } from 'node:crypto';
@@ -188,23 +190,8 @@ export function descriptionFor(data: Record<string, unknown> | undefined, path: 
   return value;
 }
 
-/** Resolve title from frontmatter or first heading/slug fallback, enforcing content limits. */
-export function titleFrom(
-  data: Record<string, unknown> | undefined,
-  body: string,
-  slug: string,
-  path: string,
-): { title: string; declared: boolean } {
-  const authored = data?.['title'];
-  if (authored !== undefined && (typeof authored !== 'string' || authored.trim() === '')) {
-    throw new BuildFailure(
-      'invalid-title-frontmatter',
-      'frontmatter title must be non-empty text',
-      `${path}: title must be a non-empty string`,
-    );
-  }
-  const declared = typeof authored === 'string';
-  const title = declared ? authored.trim() : titleFor(body, slug);
+/** Validate an authored or derived title against the content limit. */
+function assertTitleLimits(title: string, path: string): void {
   const limits = contentLimitIssues({ title }, 'frontmatter');
   if (limits.length > 0) {
     throw new BuildFailure(
@@ -213,7 +200,28 @@ export function titleFrom(
       `${path}: ${limits.join('; ')}`,
     );
   }
-  return { title, declared };
+}
+
+/** Resolve an authored frontmatter title, or `undefined` when the note declares none. */
+export function titleFrom(data: Record<string, unknown> | undefined, path: string): string | undefined {
+  const authored = data?.['title'];
+  if (authored === undefined) return undefined;
+  if (typeof authored !== 'string' || authored.trim() === '') {
+    throw new BuildFailure(
+      'invalid-title-frontmatter',
+      'frontmatter title must be non-empty text',
+      `${path}: title must be a non-empty string`,
+    );
+  }
+  const title = authored.trim();
+  assertTitleLimits(title, path);
+  return title;
+}
+
+/** Refuse a derived title over the content limit; the render stage calls this. */
+export function checkedTitle(title: string, path: string): string {
+  assertTitleLimits(title, path);
+  return title;
 }
 
 /**
@@ -268,74 +276,4 @@ export function publishFlag(data: Record<string, unknown> | undefined): boolean 
       'to withhold itself would publish. See the report for the file.',
     `publish: ${JSON.stringify(value)} (${typeof value})`,
   );
-}
-
-/** Strip Markdown inline link/image syntax, keeping labels and unescaping brackets. */
-function withoutLinkSyntax(markdown: string): string {
-  let text = markdown;
-  for (;;) {
-    const next = text.replace(/!?\[((?:[^\][\\]|\\.)*)\]\([^()\s]*\)/g, '$1');
-    if (next === text) break;
-    text = next;
-  }
-  return text.replace(/\\([[\]])/g, '$1');
-}
-
-/** Strip `$$...$$` math spans (and unpaired `$$`), repairing stranded punctuation/brackets at removal seams. */
-function withoutMath(markdown: string): string {
-  const span = /\$\$[\s\S]*?\$\$/g;
-  let result = '';
-  let read = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = span.exec(markdown)) !== null) {
-    const before = markdown.slice(read, match.index);
-    const after = markdown.slice(span.lastIndex);
-
-    const leading = /\s*$/.exec(before)?.[0].length ?? 0;
-    const trailing = /^\s*/.exec(after)?.[0].length ?? 0;
-    const prose = before.slice(0, before.length - leading);
-    const next = after[trailing];
-
-    const opensHere = /[([]$/.test(prose);
-    const closesNext = next !== undefined && /[)\]]/.test(next);
-    if (opensHere && closesNext) {
-      result += prose.slice(0, -1);
-      read = span.lastIndex + trailing + 1;
-      continue;
-    }
-
-    const joinTight = next !== undefined && /[.,;:!?)\]]/.test(next);
-    result += prose + (prose === '' || joinTight ? '' : ' ');
-    read = span.lastIndex + trailing;
-  }
-
-  return (result + markdown.slice(read)).replace(/\$\$/g, '');
-}
-
-/** Extract plain-text title from first `#` heading (stripping code, links, and math), or fallback. */
-export function titleFor(markdown: string, fallback: string): string {
-  const heading = /^#\s+(.+)$/m.exec(markdown)?.[1]?.trim();
-  const stripped =
-    heading === undefined
-      ? ''
-      : withoutMath(withoutLinkSyntax(heading.replace(/`[^`\n]*`/g, '')))
-          .replace(/\s+/g, ' ')
-          .trim();
-  return stripped || fallback;
-}
-
-/** Extract bounded plain-text excerpt (200 chars + ellipsis) with headings, code, links, and math removed. */
-export function excerptFor(markdown: string): string {
-  const prose = withoutMath(
-    withoutLinkSyntax(
-      markdown
-        .replace(/^#.*$/gm, '')
-        .replace(/```[\s\S]*?```/g, '')
-        .replace(/`[^`\n]*`/g, ''),
-    ),
-  )
-    .replace(/\s+/g, ' ')
-    .trim();
-  return prose.length > 200 ? `${prose.slice(0, 200).trimEnd()}…` : prose;
 }

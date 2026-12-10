@@ -50,6 +50,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
+import { Window } from 'happy-dom';
+import { SaxesParser } from 'saxes';
 
 import { CONFIG_FILENAME } from '../scripts/load-config.ts';
 import { DEFAULT_SITE_TITLE, SITE_TITLE_VARIABLE } from '../src/lib/site.ts';
@@ -142,6 +144,69 @@ function filesUnder(root: string): string[] {
     entry.isDirectory() ? filesUnder(join(root, entry.name)) : [join(root, entry.name)],
   );
 }
+
+/**
+ * Read one HTML document with a real HTML parser, then close its window.
+ *
+ * The assertions below read what a browser reads: `document.title`, a `meta`
+ * element's content, a link's `href`. A regex over the emitted bytes pins
+ * attribute order and escaping the renderer is free to change, so a correct
+ * build can fail it for reasons that are not the property under test.
+ *
+ * The window is closed in `finally`: `happy-dom` tracks asynchronous task
+ * handles per window, and one window per file read would leave them for the
+ * rest of the run. Every read is synchronous, so nothing touches the document
+ * after `close()` starts.
+ */
+function withDocument<T>(html: string, inspect: (document: Window['document']) => T): T {
+  const window = new Window();
+  try {
+    window.document.write(html);
+    return inspect(window.document);
+  } finally {
+    void window.happyDOM.close();
+  }
+}
+
+/** One XML element: its qualified name, its children, and its own text. */
+interface XmlElement {
+  readonly name: string;
+  readonly children: XmlElement[];
+  text: string;
+}
+
+/**
+ * Parse an XML document into its element tree.
+ *
+ * `saxes` is the reader `src/lib/svg-policy.ts` already uses, and it refuses
+ * malformed XML where a regex would happily match half a document. Namespaces
+ * stay unresolved: every element this file reads is in its document's default
+ * namespace, so the qualified name is the name a consumer asks for.
+ */
+function xmlRoot(xml: string): XmlElement {
+  const root: XmlElement = { name: '#document', children: [], text: '' };
+  const open: XmlElement[] = [root];
+  const parser = new SaxesParser();
+  parser.on('opentag', (tag) => {
+    const element: XmlElement = { name: tag.name, children: [], text: '' };
+    open.at(-1)!.children.push(element);
+    open.push(element);
+  });
+  parser.on('text', (value) => {
+    open.at(-1)!.text += value;
+  });
+  parser.on('closetag', () => {
+    open.pop();
+  });
+  parser.write(xml).close();
+  const [document] = root.children;
+  assert.ok(document !== undefined, 'the document has no root element');
+  return document;
+}
+
+/** One element's direct children with the given qualified name. */
+const childrenNamed = (element: XmlElement, name: string): XmlElement[] =>
+  element.children.filter((child) => child.name === name);
 
 /**
  * A corpus that is nobody's: two notes, one linking to the other.
@@ -301,12 +366,21 @@ test('a build of a foreign corpus with no configuration carries no occurrence of
     // inflate removed, `carriers()` returns `[]` here while the fragment holds
     // the joined name — the gate reporting a clean build of a site that is
     // wrong about whose it is.
+    //
+    // **Raw HTML, and that moved when the excerpt became plain text.** A
+    // Markdown `**a**nc` in prose is now projected to `<meta
+    // name="description">` and to the feed summary as the joined word, so the
+    // name would be spelled in a file and this control would measure the excerpt
+    // rather than the index. A heading does not work either: its generated slug
+    // (`built-with-anc-here`) spells the name with hyphens as delimiters. Tags
+    // in the body keep the page's text split, survive the excerpt as written,
+    // and leave the index to rejoin them — the shape this gate exists for.
     const split = join(directory, 'split');
     writeForeignCorpus(split);
     const [head, ...rest] = [...OWN_NAME];
     writeFileSync(
       join(split, 'split.md'),
-      `# Split\n\nBuilt with **${head}**${rest.join('')} here.\n`,
+      `# Split\n\n<p>Built with <strong>${head}</strong>${rest.join('')} here.</p>\n`,
       'utf8',
     );
     const splitOut = build(directory, split);
@@ -377,25 +451,63 @@ test('a configured title and origin reach the title, feed, sitemap, and robots.t
       return readFileSync(file, 'utf8');
     };
 
-    const home = read('index.html');
-    assert.match(home, new RegExp(`<title>${title}</title>`), 'the home page title is not the configured one');
-    assert.match(home, /<meta property="og:site_name" content="Foundry Field Notes">/, home.slice(0, 400));
-    assert.match(
-      read('notes/alpha/index.html'),
-      new RegExp(`<title>Alpha · ${title}</title>`),
+    const home = withDocument(read('index.html'), (document) => ({
+      title: document.title,
+      siteName: document.querySelector('meta[property="og:site_name"]')?.getAttribute('content'),
+      canonical: document.querySelector('link[rel="canonical"]')?.getAttribute('href'),
+    }));
+    assert.equal(
+      home.title,
+      title,
+      'the home page title is not the configured one',
+    );
+    assert.equal(
+      home.siteName,
+      title,
+      'the home page does not carry the configured site name',
+    );
+    assert.equal(
+      withDocument(read('notes/alpha/index.html'), (document) => document.title),
+      `Alpha · ${title}`,
       'a note page does not carry the configured site name as its title suffix',
     );
 
     // The origin, on each of the four artifacts that state it absolutely. These
     // are the ones a crawler and a feed reader consume, where a wrong value is
     // not a cosmetic defect but a link to somebody else's site.
-    assert.match(home, new RegExp(`<link rel="canonical" href="${origin}">`), 'the canonical link is wrong');
-    assert.match(read('robots.txt'), new RegExp(`Sitemap: ${origin}sitemap\\.xml`), 'robots.txt is wrong');
-    assert.match(read('sitemap.xml'), new RegExp(`<loc>${origin}</loc>`), 'the sitemap is wrong');
+    assert.equal(
+      home.canonical,
+      origin,
+      'the canonical link is wrong',
+    );
+    // A plain line, not a flexible match: `robots.txt` is one directive per line
+    // and the sitemap's absolute location is a single line a crawler reads
+    // whole. A pattern would accept the origin in a comment or in the wrong
+    // directive and call it correct.
+    assert.ok(
+      read('robots.txt').split(/\r?\n/).includes(`Sitemap: ${origin}sitemap.xml`),
+      `robots.txt carries no "Sitemap: ${origin}sitemap.xml" line`,
+    );
+    const sitemap = xmlRoot(read('sitemap.xml'));
+    const locations = childrenNamed(sitemap, 'url').map(
+      (url) => childrenNamed(url, 'loc')[0]?.text,
+    );
+    assert.ok(
+      locations.includes(origin),
+      `the sitemap lists no ${origin} location:\n  ${locations.join('\n  ')}`,
+    );
 
-    const feed = read('rss.xml');
-    assert.match(feed, new RegExp(`<id>${origin}</id>`), 'the feed id is wrong');
-    assert.match(feed, new RegExp(`<title>${title}</title>`), 'the feed title is not the configured one');
+    const feed = xmlRoot(read('rss.xml'));
+    assert.equal(
+      childrenNamed(feed, 'id')[0]?.text,
+      origin,
+      'the feed id is wrong',
+    );
+    assert.equal(
+      childrenNamed(feed, 'title')[0]?.text,
+      title,
+      'the feed title is not the configured one',
+    );
 
     // **The other half: the defaults are gone, not merely joined.** Every
     // assertion above is a *presence* check, and presence is satisfied by a
@@ -466,19 +578,19 @@ test('an unconfigured build still names itself, rather than shipping an empty ti
     writeForeignCorpus(notes);
     const out = build(directory, notes);
 
-    const home = readFileSync(join(out, 'index.html'), 'utf8');
-    assert.match(
-      home,
-      new RegExp(`<title>${DEFAULT_SITE_TITLE}</title>`),
+    assert.equal(
+      withDocument(readFileSync(join(out, 'index.html'), 'utf8'), (document) => document.title),
+      DEFAULT_SITE_TITLE,
       'the unconfigured home page does not carry the default title',
     );
 
     // The feed's `atom:title` has cardinality exactly 1, so an empty one is a
     // document no conforming reader accepts — the shape a "remove the name"
     // fix produces while satisfying every absence gate.
-    assert.match(
-      readFileSync(join(out, 'rss.xml'), 'utf8'),
-      new RegExp(`<title>${DEFAULT_SITE_TITLE}</title>`),
+    const feed = xmlRoot(readFileSync(join(out, 'rss.xml'), 'utf8'));
+    assert.equal(
+      childrenNamed(feed, 'title')[0]?.text,
+      DEFAULT_SITE_TITLE,
       'the feed carries no title, or not the default one',
     );
   });
@@ -543,14 +655,19 @@ test('no social card ships, and no page claims one', () => {
     writeForeignCorpus(notes);
     const out = build(directory, notes);
 
-    const claimed = filesUnder(out)
-      .filter((file) => file.endsWith('.html'))
-      .flatMap((file) => {
-        const html = readFileSync(file, 'utf8');
-        return ['og:image', 'twitter:card']
-          .filter((tag) => html.includes(tag))
-          .map((tag) => `${file.slice(out.length + 1).replaceAll('\\', '/')} declares ${tag}`);
-      });
+    const claimed: string[] = [];
+    for (const file of filesUnder(out).filter((candidate) => candidate.endsWith('.html'))) {
+      claimed.push(
+        ...(withDocument(readFileSync(file, 'utf8'), (document) =>
+          ['og:image', 'og:image:alt', 'twitter:card']
+            .filter(
+              (tag) =>
+                document.querySelector(`meta[property="${tag}"], meta[name="${tag}"]`) !== null,
+            )
+            .map((tag) => `${file.slice(out.length + 1).replaceAll('\\', '/')} declares ${tag}`),
+        )),
+      );
+    }
 
     assert.deepEqual(
       claimed,

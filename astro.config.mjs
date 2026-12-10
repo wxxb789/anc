@@ -161,6 +161,13 @@ export default defineConfig({
   output: 'static',
   trailingSlash: 'always',
   vite: {
+    // Named so Vite hands its rolldown resolver an absolute path. Without it,
+    // the programmatic `astro build()` this package runs — and the dev-server
+    // app vitest starts — fail with `Tsconfig not found
+    // astro/tsconfigs/strict` on Windows, while the CLI build resolves the same
+    // file by discovery. Against the project root it names the one tsconfig the
+    // build reads.
+    tsconfig: 'tsconfig.json',
     define: {
       __ANC_SNAPSHOT_BINDING__: JSON.stringify(readStaged('binding.json')),
       __ANC_WASM_BINDING__: JSON.stringify(STAGED_WASM),

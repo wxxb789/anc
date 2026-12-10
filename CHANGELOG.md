@@ -7,6 +7,14 @@ project makes no backward-compatibility promise.
 
 ## [Unreleased]
 
+### Changed
+
+- A note's title and excerpt are projected from the parsed Markdown document rather than stripped
+  by pattern, and they are derived after link resolution from the same document the page renders. A
+  `#` line inside a fenced or indented code block is no longer read as a heading, emphasis markers
+  no longer reach a plain-text excerpt, and a math span is removed without stranding the punctuation
+  around it. A note that declares no title and carries no `h1` still publishes under its slug.
+
 ## [0.0.5] - 2026-11-16
 
 ### Changed

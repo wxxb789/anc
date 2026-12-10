@@ -1026,9 +1026,9 @@ test('the title and the excerpt carry a link\'s text, never its syntax', async (
   // construct), an escaped bracket in a label, and a reference link, which must
   // survive untouched because nothing here resolves one.
   //
-  // **Mutation watched fail:** deleting the `withoutLinkSyntax` call from
-  // `excerptFor` in `scripts/markdown-to-artifact.ts` turns the excerpt row red
-  // with `[beta](/beta/)`; deleting it from `titleFor` turns the title row red.
+  // **Mutation watched fail:** rendering a `link` node as its written source in
+  // `scripts/markdown-plain.ts` turns the excerpt row red with `[beta](/beta/)`;
+  // the same change in `inlineSegments` turns the title row red.
   await scratch('exc-syntax-', async (root) => {
     put(root, 'beta.md', '# Beta\n\nplain prose\n');
     put(root, 'drafts/secret.md', '---\npublish: false\n---\n\n# S\n\nhidden\n');
@@ -1062,10 +1062,10 @@ test('the title and the excerpt carry a link\'s text, never its syntax', async (
     // than a set of `includes` checks: a substring test cannot see a construct
     // that was half-stripped, which is the failure mode of the badge.
     //
-    // The corpus is kept under `excerptFor`'s 200-character cap on purpose. An
-    // earlier draft ran to 207 and the tail — the reference link, the one form
-    // that must survive untouched — was replaced by an ellipsis, so the gate
-    // would have measured truncation while claiming to measure stripping.
+    // The corpus is kept under the projection's 200-character cap on purpose.
+    // An earlier draft ran to 207 and the tail — the reference link, the one
+    // form that must survive untouched — was replaced by an ellipsis, so the
+    // gate would have measured truncation while claiming to measure stripping.
     //
     // **The bracket row was a known-broken output and is now repaired.** A
     // wikilink whose display half contains `]` was a producer defect for as long
@@ -1690,8 +1690,11 @@ test('the title and the excerpt carry no TeX, on every surface that serves them'
   // browser tab.
   //
   // Same defect class as `aab694b` (backticks) and `4cae152` (link syntax) —
-  // `excerptFor` strips what it has been taught to strip and nothing else, and
-  // this is the third time. `titleFor` shared it, as it shared the link one.
+  // the excerpt strip removed what it had been taught to remove and nothing
+  // else, and this was the third time. The title shared it, as it shared the
+  // link one. The projection now reads a parsed document (`markdown-plain.ts`)
+  // instead of enumerating constructs, and the fixtures below hold the rows the
+  // parser must agree with the renderer about.
   //
   // Every fixture below is a `String.raw` literal. That is not style: a shell
   // heredoc ate one backslash from each of three CSP fixtures in the previous
@@ -1713,8 +1716,8 @@ test('the title and the excerpt carry no TeX, on every surface that serves them'
     // users with no maths in their corpus at all.
     put(root, 'brackets.md', ['# Brackets', '', 'The function main() returns zero, and the [] literal is empty.', ''].join('\n'));
     // A backticked example in a heading. The renderer reads it as code, not
-    // math; `titleFor` had no code-span strip, so it ate the example and shipped
-    // stray backticks into `<title>`.
+    // math; the old title strip had no code-span rule, so it ate the example and
+    // shipped stray backticks into `<title>`.
     put(root, 'code-heading.md', ['# Writing `$$x$$` in a note', '', 'Prose.', ''].join('\n'));
     put(root, 'block.md', ['# Block', '', 'Prose before.', '', '$$', String.raw`\frac{\partial \mathcal{L}}{\partial \theta} = 0`, '$$', '', 'Prose after.', ''].join('\n'));
     put(root, 'fenced.md', ['# Fenced', '', 'Prose before.', '', '```math', String.raw`f:\mathbb{R} \to \mathbb{C}`, '```', '', 'Prose after.', ''].join('\n'));
