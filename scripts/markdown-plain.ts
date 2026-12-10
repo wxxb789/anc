@@ -13,7 +13,7 @@
 import { markdownToMdast, type MdastNode } from 'satteri';
 import { spanOf } from '../src/lib/markdown-span-edits.ts';
 
-/** Characters the excerpt's ellipsis replaces past this many characters. */
+/** Code points the excerpt keeps before its ellipsis. */
 const EXCERPT_LIMIT = 200;
 
 /**
@@ -37,7 +37,7 @@ const FEATURES = {
 export interface PlainProjection {
   /** The first top-level `h1`'s text, or `undefined` when the note has none. */
   readonly title: string | undefined;
-  /** The body's prose with markup, code, and math removed, at most 200 characters. */
+  /** The body's prose with markup, code, and math removed, at most 200 code points. */
   readonly excerpt: string;
 }
 
@@ -53,7 +53,6 @@ const INLINE_CONTEXT: Readonly<Record<string, true>> = {
   strong: true,
   delete: true,
   link: true,
-  linkReference: true,
   superscript: true,
   subscript: true,
 };
@@ -94,7 +93,11 @@ function joined(segments: readonly Segment[]): string {
       continue;
     }
     const next = segment.text.trimStart();
-    text += next === '' || text === '' || TERMINAL_PUNCTUATION.test(next) ? next : ` ${next}`;
+    // A whitespace-only run belongs to the seam. Consuming it here would clear
+    // the pending boundary and concatenate the words either side of the
+    // removal: "Use `foo` **always**" used to become "Usealways".
+    if (next === '') continue;
+    text += text === '' || TERMINAL_PUNCTUATION.test(next) ? next : ` ${next}`;
     removed = false;
   }
   return text;
@@ -189,8 +192,13 @@ export function projectMarkdown(markdown: string): PlainProjection {
       .filter((text) => text !== '')
       .join(' '),
   );
+  const points = Array.from(excerpt);
   return {
     title: title === '' ? undefined : title,
-    excerpt: excerpt.length > EXCERPT_LIMIT ? `${excerpt.slice(0, EXCERPT_LIMIT).trimEnd()}…` : excerpt,
+    // Counted in code points, not UTF-16 units: a slice at a unit boundary can
+    // cut a surrogate pair in half and put an unpaired surrogate into the
+    // artifact, the feed, and every description that repeats them.
+    excerpt:
+      points.length > EXCERPT_LIMIT ? `${points.slice(0, EXCERPT_LIMIT).join('').trimEnd()}…` : excerpt,
   };
 }

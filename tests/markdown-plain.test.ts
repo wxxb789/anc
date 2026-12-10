@@ -53,6 +53,18 @@ test('a title is the heading text with links and code read as text', () => {
   assert.equal(projectMarkdown('# See ![logo](/logo.png) here\n').title, 'See logo here');
 });
 
+test('a removed code span or math span keeps the word boundary around it', () => {
+  // A whitespace-only run between the removal and the next inline container is
+  // part of the seam. Consuming it cleared the pending boundary and joined the
+  // words, so a description read `Usealways` and a title `Guide toworkspaces`.
+  assert.equal(projectMarkdown('Use `foo` **always**\n').excerpt, 'Use always');
+  assert.equal(
+    projectMarkdown('# Guide to `x` [workspaces](/ws/)\n').title,
+    'Guide to workspaces',
+  );
+  assert.equal(projectMarkdown('Before $$x$$ **after**.\n').excerpt, 'Before after.');
+});
+
 test('the excerpt is prose, with syntax, code, and math removed', () => {
   const source = [
     '# Heading that is not excerpt text',
@@ -92,11 +104,29 @@ test('an unresolved reference link and its definition stay as written', () => {
   );
 });
 
-test('the excerpt is bounded and never ends mid-word on the bound', () => {
+test('the excerpt is cut at the bound with one ellipsis and no stray space', () => {
   const long = `${'word '.repeat(60)}.`;
   const { excerpt } = projectMarkdown(`${long}\n`);
   assert.ok(excerpt.length <= 201, `the excerpt is ${excerpt.length} characters`);
   assert.ok(excerpt.endsWith('…'), 'the excerpt was not cut');
   assert.ok(!excerpt.includes('  '), 'the bound left a doubled space');
   assert.ok(!excerpt.endsWith(' …'), 'the bound left a space before the ellipsis');
+});
+
+test('the excerpt bound never splits a surrogate pair', () => {
+  // `'a'.repeat(199)` puts an emoji's high surrogate exactly where a UTF-16
+  // slice at the 200-unit bound would cut it from its low surrogate. The bound
+  // counts code points, so the pair is kept whole and the ellipsis follows it.
+  const { excerpt } = projectMarkdown(`${'a'.repeat(199)}😀tail\n`);
+  assert.ok(
+    !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(excerpt),
+    `the excerpt carries an unpaired surrogate: ${JSON.stringify(excerpt)}`,
+  );
+  assert.ok(excerpt.includes('😀'), 'the pair was dropped instead of kept whole');
+  assert.ok(excerpt.endsWith('…'), 'the excerpt was not cut');
+  assert.equal(
+    Array.from(excerpt).length,
+    201,
+    'the bound did not keep 200 code points plus the ellipsis',
+  );
 });

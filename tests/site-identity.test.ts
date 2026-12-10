@@ -146,17 +146,26 @@ function filesUnder(root: string): string[] {
 }
 
 /**
- * One HTML document, parsed by a real HTML parser.
+ * Read one HTML document with a real HTML parser, then close its window.
  *
  * The assertions below read what a browser reads: `document.title`, a `meta`
  * element's content, a link's `href`. A regex over the emitted bytes pins
  * attribute order and escaping the renderer is free to change, so a correct
  * build can fail it for reasons that are not the property under test.
+ *
+ * The window is closed in `finally`: `happy-dom` tracks asynchronous task
+ * handles per window, and one window per file read would leave them for the
+ * rest of the run. Every read is synchronous, so nothing touches the document
+ * after `close()` starts.
  */
-function documentOf(html: string): Window['document'] {
+function withDocument<T>(html: string, inspect: (document: Window['document']) => T): T {
   const window = new Window();
-  window.document.write(html);
-  return window.document;
+  try {
+    window.document.write(html);
+    return inspect(window.document);
+  } finally {
+    void window.happyDOM.close();
+  }
 }
 
 /** One XML element: its qualified name, its children, and its own text. */
@@ -442,19 +451,23 @@ test('a configured title and origin reach the title, feed, sitemap, and robots.t
       return readFileSync(file, 'utf8');
     };
 
-    const home = documentOf(read('index.html'));
+    const home = withDocument(read('index.html'), (document) => ({
+      title: document.title,
+      siteName: document.querySelector('meta[property="og:site_name"]')?.getAttribute('content'),
+      canonical: document.querySelector('link[rel="canonical"]')?.getAttribute('href'),
+    }));
     assert.equal(
       home.title,
       title,
       'the home page title is not the configured one',
     );
     assert.equal(
-      home.querySelector('meta[property="og:site_name"]')?.getAttribute('content'),
+      home.siteName,
       title,
       'the home page does not carry the configured site name',
     );
     assert.equal(
-      documentOf(read('notes/alpha/index.html')).title,
+      withDocument(read('notes/alpha/index.html'), (document) => document.title),
       `Alpha · ${title}`,
       'a note page does not carry the configured site name as its title suffix',
     );
@@ -463,7 +476,7 @@ test('a configured title and origin reach the title, feed, sitemap, and robots.t
     // are the ones a crawler and a feed reader consume, where a wrong value is
     // not a cosmetic defect but a link to somebody else's site.
     assert.equal(
-      home.querySelector('link[rel="canonical"]')?.getAttribute('href'),
+      home.canonical,
       origin,
       'the canonical link is wrong',
     );
@@ -566,7 +579,7 @@ test('an unconfigured build still names itself, rather than shipping an empty ti
     const out = build(directory, notes);
 
     assert.equal(
-      documentOf(readFileSync(join(out, 'index.html'), 'utf8')).title,
+      withDocument(readFileSync(join(out, 'index.html'), 'utf8'), (document) => document.title),
       DEFAULT_SITE_TITLE,
       'the unconfigured home page does not carry the default title',
     );
@@ -642,17 +655,19 @@ test('no social card ships, and no page claims one', () => {
     writeForeignCorpus(notes);
     const out = build(directory, notes);
 
-    const claimed = filesUnder(out)
-      .filter((file) => file.endsWith('.html'))
-      .flatMap((file) => {
-        const document = documentOf(readFileSync(file, 'utf8'));
-        return ['og:image', 'og:image:alt', 'twitter:card']
-          .filter(
-            (tag) =>
-              document.querySelector(`meta[property="${tag}"], meta[name="${tag}"]`) !== null,
-          )
-          .map((tag) => `${file.slice(out.length + 1).replaceAll('\\', '/')} declares ${tag}`);
-      });
+    const claimed: string[] = [];
+    for (const file of filesUnder(out).filter((candidate) => candidate.endsWith('.html'))) {
+      claimed.push(
+        ...(withDocument(readFileSync(file, 'utf8'), (document) =>
+          ['og:image', 'og:image:alt', 'twitter:card']
+            .filter(
+              (tag) =>
+                document.querySelector(`meta[property="${tag}"], meta[name="${tag}"]`) !== null,
+            )
+            .map((tag) => `${file.slice(out.length + 1).replaceAll('\\', '/')} declares ${tag}`),
+        )),
+      );
+    }
 
     assert.deepEqual(
       claimed,
