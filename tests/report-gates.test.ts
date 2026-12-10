@@ -32,6 +32,7 @@ import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
 import { scanResidue } from '../scripts/scan-residue.ts';
+import { projectMarkdown } from '../scripts/markdown-plain.ts';
 import { STATE_REPORT_MAX_AGE_MS } from '../scripts/write-report.ts';
 import { DatabaseSync } from '../src/lib/sqlite.ts';
 import { snapshotNotes } from './support/snapshot.ts';
@@ -307,8 +308,9 @@ test('the marker the scan caught is one no page carries', () => {
  * excerpt is derived from the raw body and re-emitted into
  * `<meta name="description">`, the public snapshot and `rss.xml`, none of which
  * carry a `<code>` element for the exemption to find — so the page failed on its
- * own meta tag while its body was correctly exempt. Fixed in `excerptFor`; gated
- * here, over the binary, because that is the only place the difference shows.
+ * own meta tag while its body was correctly exempt. Fixed in the excerpt
+ * projection; gated here, over the binary, because that is the only place the
+ * difference shows.
  */
 test('a note documenting wikilink syntax builds, fenced or inline', () => {
   scratch('tk29-fence-', (directory) => {
@@ -386,10 +388,10 @@ test('a note documenting wikilink syntax builds, fenced or inline', () => {
  * over `dist/` is the only thing holding this property, which is exactly why
  * `02b51c0` kept it there — and why weakening it would leave nothing.
  *
- * **Mutation watched fail:** widening `excerptFor`'s strip from `` `…` `` to
- * anything that also removes bare brackets turns this red — which is the
- * outcome that matters, since that is precisely the "make the failure go away"
- * repair this gate exists to refuse.
+ * **Mutation watched fail:** widening the projection's code-span rule from
+ * `` `…` `` to anything that also removes bare brackets turns this red — which
+ * is the outcome that matters, since that is precisely the "make the failure go
+ * away" repair this gate exists to refuse.
  */
 test('a wikilink that reached output from prose is still residue', () => {
   scratch('tk29-genuine-', (directory) => {
@@ -443,58 +445,46 @@ test('a wikilink that reached output from prose is still residue', () => {
  * The gate above holds the *scanner*; this holds the **producer**, and the two
  * are not the same property. A `dist/`-level gate plants its own marker, so it
  * stays green under a repair that stops the marker being produced at all —
- * measured: widening `excerptFor` to also drop `[[…]]` leaves every gate in this
- * file passing while `A bare [[nowhere]] in prose.` yields the excerpt
+ * measured: widening the projection to also drop `[[…]]` leaves every gate in
+ * this file passing while `A bare [[nowhere]] in prose.` yields the excerpt
  * `A bare in prose.`, with the producer regression erased before anything can
  * scan for it.
  *
  * That is the shape this repository keeps meeting from a new angle: an
  * assertion cannot see a defect that its own fixture supplies. So this asserts
- * over `excerptFor`'s real output, on the two inputs whose treatment must
+ * over the projection's real output, on the two inputs whose treatment must
  * differ, and it is the only gate here that would catch the tempting repair.
  *
- * `discover()` rather than the full pipeline, deliberately: it runs *before*
- * `resolveCorpusLinks`, so the entry it returns carries the body exactly as
- * authored — which is the state a producer regression leaves and the only state
- * in which this distinction is observable.
+ * Authored body rather than a discovered entry, deliberately: `discover()` no
+ * longer projects text (that moved to the render stage, where `satteri` is
+ * already loaded), and by the time link resolution has run a `[[…]]` in prose is
+ * degraded to its label. So the state a producer regression leaves — an
+ * unresolved link still in the body — is reachable only by handing the
+ * projection the authored source.
  *
  * **Mutation watched fail:** adding `.replace(/\[\[[^\]]*\]\]/g, '')` to
- * `excerptFor` turns this red on the second assertion. Removing the code-span
- * strip turns it red on the first.
+ * `scripts/markdown-plain.ts` turns this red on the second assertion. Removing
+ * the inline-code skip turns it red on the first.
  */
-test('the excerpt drops a code span and keeps a bare wikilink', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'tk29-excerpt-'));
-  try {
-    const notes = join(directory, 'notes');
-    mkdirSync(notes, { recursive: true });
-    writeFileSync(
-      join(notes, 'a.md'),
-      '# A\n\nA bare [[nowhere]] in prose, and `[[documented]]` in code.\n',
-      'utf8',
-    );
+test('the excerpt drops a code span and keeps a bare wikilink', () => {
+  const { excerpt } = projectMarkdown(
+    '# A\n\nA bare [[nowhere]] in prose, and `[[documented]]` in code.\n',
+  );
 
-    const { discover } = await import('../scripts/markdown-to-artifact.ts');
-    const found = await discover(notes, {});
-    const entry = found.entries.find((candidate) => candidate.slug === 'a');
-    assert.ok(entry, 'the fixture note did not become an entry, so its excerpt proves nothing');
-
-    // The code span is gone, which is the false positive this repair closed.
-    assert.ok(
-      !entry.excerpt.includes('documented'),
-      `the excerpt kept its code span, so a note documenting the syntax fails the build: ` +
-        `${JSON.stringify(entry.excerpt)}`,
-    );
-    // And the bare link is still there, which is the producer defect the residue
-    // rule exists to catch. A repair that removed both would close the false
-    // positive by destroying the evidence.
-    assert.ok(
-      entry.excerpt.includes('[[nowhere]]'),
-      `the excerpt swallowed an undegraded wikilink, so a producer regression now reaches ` +
-        `dist/ with nothing left for the residue scan to find: ${JSON.stringify(entry.excerpt)}`,
-    );
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  // The code span is gone, which is the false positive this repair closed.
+  assert.ok(
+    !excerpt.includes('documented'),
+    `the excerpt kept its code span, so a note documenting the syntax fails the build: ` +
+      `${JSON.stringify(excerpt)}`,
+  );
+  // And the bare link is still there, which is the producer defect the residue
+  // rule exists to catch. A repair that removed both would close the false
+  // positive by destroying the evidence.
+  assert.ok(
+    excerpt.includes('[[nowhere]]'),
+    `the excerpt swallowed an undegraded wikilink, so a producer regression now reaches ` +
+      `dist/ with nothing left for the residue scan to find: ${JSON.stringify(excerpt)}`,
+  );
 });
 
 /**

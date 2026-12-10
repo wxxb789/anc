@@ -2,9 +2,10 @@
  * Discovery, corpus link resolution, and artifact emission: a git repository
  * of Markdown in, a validated content artifact and staged media assets out.
  *
- * Keeps native bindings (`satteri` via `resolve-links.ts`, `sharp` via
- * `artifact-media.ts`) dynamically loaded so cross-platform discovery can run
- * without platform-specific parsers or image codecs.
+ * Keeps native bindings (`satteri` via `resolve-links.ts` and
+ * `markdown-plain.ts`, `sharp` via `artifact-media.ts`) dynamically loaded so
+ * cross-platform discovery can run without platform-specific parsers or image
+ * codecs.
  */
 
 import type { Dirent } from 'node:fs';
@@ -24,16 +25,15 @@ import type { MediaFailureRow } from './resolve-links.ts';
 import { gitDatesFor } from './git-dates.ts';
 import {
   FrontmatterError,
+  checkedTitle,
   collectionFor,
   descriptionFor,
-  excerptFor,
   frontmatterOf,
   languageFor,
   publicLabelsFor,
   publishFlag,
   slugFor,
   slugOverrideFor,
-  titleFor,
   titleFrom,
 } from './markdown-frontmatter.ts';
 import {
@@ -67,7 +67,9 @@ export interface ContentEntryInput {
   description?: string;
   created?: string;
   updated?: string;
+  /** The authored title, or `''` when the render stage must derive one from the body. */
   title: string;
+  /** `''` until the render stage projects the rewritten body's plain prose. */
   excerpt: string;
   markdown: string;
   outgoing: string[];
@@ -246,7 +248,7 @@ export async function discover(
     }
     claimed.set(slug, path);
 
-    const { title, declared: titleDeclared } = titleFrom(parsed.data, parsed.body, slug, path);
+    const title = titleFrom(parsed.data, path);
     const tags = publicLabelsFor(parsed.data, 'tags', path);
     const aliases = publicLabelsFor(parsed.data, 'aliases', path);
     const collection = collectionFor(path);
@@ -262,13 +264,13 @@ export async function discover(
       ...(collection === undefined ? {} : { collection }),
       ...(language === undefined ? {} : { language }),
       ...(description === undefined ? {} : { description }),
-      title,
-      excerpt: excerptFor(parsed.body),
+      title: title ?? '',
+      excerpt: '',
       markdown: parsed.body,
       outgoing: [],
       backlinks: [],
     });
-    if (titleDeclared) declaredTitles.add(slug);
+    if (title !== undefined) declaredTitles.add(slug);
     pathBySlug.set(slug, path);
   }
 
@@ -333,8 +335,9 @@ export async function resolveCorpusLinks(
   const { publisher, assets } = createMediaPublisher(discovery);
   const mediaFailures: MediaFailureRow[] = [];
 
-  // Dynamic import keeps the walk free of `satteri`'s per-platform native binding.
+  // Dynamic imports keep the walk free of `satteri`'s per-platform native binding.
   const { resolveLinksIn } = await import('./resolve-links.ts');
+  const { projectMarkdown } = await import('./markdown-plain.ts');
 
   const findings: LinkFindingRow[] = [];
   for (const entry of entries) {
@@ -355,8 +358,12 @@ export async function resolveCorpusLinks(
     entry.markdown = result.markdown;
     entry.outgoing = [...result.outgoing].sort(compareSlugs);
     mediaFailures.push(...result.mediaFailures);
-    if (!declaredTitles.has(entry.slug)) entry.title = titleFor(entry.markdown, entry.slug);
-    entry.excerpt = excerptFor(entry.markdown);
+    // Both fields describe the rewritten body, so they are projected here rather
+    // than at discovery: a heading is only a heading to a parser, and discovery
+    // must not load one to tell it from a `#` line inside a fence.
+    const plain = projectMarkdown(entry.markdown);
+    if (!declaredTitles.has(entry.slug)) entry.title = checkedTitle(plain.title ?? entry.slug, path);
+    entry.excerpt = plain.excerpt;
     findings.push(...result.findings);
   }
 

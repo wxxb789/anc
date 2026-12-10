@@ -525,10 +525,15 @@ test('producer limits and safety failures identify the source only in private de
 
   await scratch('producer-title-limit-', async (root) => {
     put(root, 'bounded-title.md', `# ${'x'.repeat(FIELD_LIMITS.strings.title + 1)}\n`);
-    const failure = await discover(root).then(
-      () => undefined,
-      (error: unknown) => error as BuildFailure,
-    );
+    // A title derived from the body is projected at the render stage, where the
+    // Markdown parser is already loaded; the limit is the same one, reached one
+    // stage later than a declared title's.
+    const failure = await discover(root)
+      .then((found) => resolveCorpusLinks(found))
+      .then(
+        () => undefined,
+        (error: unknown) => error as BuildFailure,
+      );
     assert.equal(failure?.code, 'title-too-long');
     assert.ok(failure?.detail.includes('bounded-title.md'));
     assert.ok(!failure?.message.includes('bounded-title.md'));
@@ -697,7 +702,7 @@ test('a hash slug is stable across runs and independent of sibling files', async
       put(root, 'garden/🌱.md', '# Seedling\n');
       for (const sibling of siblings) put(root, sibling, '# Sibling\n');
       const found = await discover(root);
-      return found.entries.find((entry) => entry.title === 'Seedling')?.slug;
+      return found.entries.find((entry) => entry.markdown.startsWith('# Seedling'))?.slug;
     });
   const alone = await slugOf([]);
   assert.equal(alone, expectedHash('garden/🌱.md'));
@@ -750,7 +755,8 @@ test('an over-long derived slug falls back to the hash rather than failing', asy
     put(root, `${ascii}.md`, '# Long ASCII\n');
     put(root, `${'长'.repeat(42)}.md`, '# Fits\n');
     const found = await discover(root);
-    const slugOf = (title: string) => found.entries.find((entry) => entry.title === title)?.slug;
+    const slugOf = (heading: string) =>
+      found.entries.find((entry) => entry.markdown.startsWith(`# ${heading}`))?.slug;
     assert.equal(slugOf('Long CJK'), expectedHash(`${cjk}.md`));
     assert.equal(slugOf('Long ASCII'), expectedHash(`${ascii}.md`));
     assert.equal(slugOf('Fits'), '长'.repeat(42), '42 CJK characters (126 bytes) should fit');
@@ -979,6 +985,7 @@ test('publish: false is honoured, and outranks a re-including pattern', async ()
     // `frontmatter: false` and a block left in `markdown` renders as content.
     const open = found.entries.find((entry) => entry.slug === 'open');
     assert.ok(open && !open.markdown.includes('publish:'), 'frontmatter leaked into the body');
+    await resolveCorpusLinks(found);
     assert.ok(!open.excerpt.includes('publish:'), 'frontmatter leaked into the excerpt');
   });
 });
@@ -1203,6 +1210,7 @@ test('the producer imports no package absent from the manifest', () => {
   const source = [
     readFileSync(join(ROOT, 'scripts', 'markdown-to-artifact.ts'), 'utf8'),
     readFileSync(join(ROOT, 'scripts', 'markdown-frontmatter.ts'), 'utf8'),
+    readFileSync(join(ROOT, 'scripts', 'markdown-plain.ts'), 'utf8'),
     readFileSync(join(ROOT, 'scripts', 'artifact-media.ts'), 'utf8'),
   ].join('\n');
   const manifest = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as {
