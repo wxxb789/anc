@@ -20,7 +20,7 @@ import {
   rmSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { MissingExecutableError, resolveExecutable, runCommand } from './process.ts';
 
 export interface GitleaksOutcome {
@@ -36,7 +36,7 @@ export function isCiEnvironment(env: NodeJS.ProcessEnv): boolean {
 
 function isInsideRoot(realRoot: string, candidate: string): boolean {
   const rel = relative(realRoot, candidate);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
 /**

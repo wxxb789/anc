@@ -246,18 +246,36 @@ test('lockfile-hygiene rejects corporate mirrors, sha1- hashes, non-npmjs tarbal
       join(dir, 'pnpm-lock.yaml'),
       [
         'lockfileVersion: 9.0',
-        '  tarball: https://registry.npmjs.org/ok/-/ok-1.0.0.tgz',
-        '  tarball: https://contoso.visualstudio.com/npm/pkg.tgz',
-        '  tarball: https://pkgs.dev.azure.com/org/pkg.tgz',
-        '  tarball: https://dev.azure.com/org/pkg.tgz',
-        '  tarball: https://packagefeedproxy.example/pkg.tgz',
-        '  tarball: https://evil.example.org/pkg.tgz',
-        '  tarball: >-',
-        '    https://mirror.example.net/multiline.tgz',
-        '  tarball:',
-        '    https://registry.npmjs.org/multiline-ok/-/ok-1.0.0.tgz',
-        '  integrity: sha1-tbcaJaTRavokglkt36YvzMYLx9E=',
-        '  integrity: sha512-valid==',
+        'packages:',
+        '  ok-block@1.0.0:',
+        '    resolution:',
+        '      integrity: sha512-valid==',
+        '      tarball: https://registry.npmjs.org/ok-block/-/ok-block-1.0.0.tgz',
+        '  ok-flow@1.0.0:',
+        '    resolution: {integrity: sha512-ok, tarball: https://registry.npmjs.org/ok-flow/-/ok-flow-1.0.0.tgz}',
+        '  ok-multiline@1.0.0:',
+        '    resolution:',
+        '      tarball: >-',
+        '        https://registry.npmjs.org/multiline-ok/-/ok-1.0.0.tgz',
+        '  corp-vs@1.0.0:',
+        '    resolution: {integrity: sha1-tbcaJaTRavokglkt36YvzMYLx9E=, tarball: https://contoso.visualstudio.com/npm/pkg.tgz}',
+        '  corp-pkgs@1.0.0:',
+        '    resolution: {tarball: https://pkgs.dev.azure.com/org/pkg.tgz}',
+        '  corp-dev@1.0.0:',
+        '    resolution: {tarball: https://dev.azure.com/org/pkg.tgz}',
+        '  corp-proxy@1.0.0:',
+        '    resolution: {tarball: https://packagefeedproxy.example/pkg.tgz}',
+        '  evil-flow-1@1.0.0:',
+        '    resolution: {integrity: sha512-abc, tarball: https://evil.example/foo.tgz}',
+        '  evil-flow-2@1.0.0:',
+        '    resolution: {tarball: https://evil.example/bar.tgz}',
+        '  evil-block@1.0.0:',
+        '    resolution:',
+        '      tarball: https://evil.example.org/pkg.tgz',
+        '  evil-multiline@1.0.0:',
+        '    resolution:',
+        '      tarball: >-',
+        '        https://mirror.example.net/multiline.tgz',
       ].join('\n'),
       'utf8',
     );
@@ -268,10 +286,17 @@ test('lockfile-hygiene rejects corporate mirrors, sha1- hashes, non-npmjs tarbal
     assert.ok(bad.violations.some((v) => v.includes('(dev.azure.com)')));
     assert.ok(bad.violations.some((v) => v.includes('packagefeedproxy')));
     assert.ok(bad.violations.some((v) => v.includes('sha1-')));
+    assert.ok(bad.violations.some((v) => v.includes('evil.example/foo.tgz')));
+    assert.ok(bad.violations.some((v) => v.includes('evil.example/bar.tgz')));
     assert.ok(bad.violations.some((v) => v.includes('evil.example.org/pkg.tgz')));
     assert.ok(bad.violations.some((v) => v.includes('mirror.example.net/multiline.tgz')));
-    assert.ok(!bad.violations.some((v) => v.includes('/ok/-/ok-1.0.0.tgz')));
+    assert.ok(!bad.violations.some((v) => v.includes('ok-block-1.0.0.tgz')));
+    assert.ok(!bad.violations.some((v) => v.includes('ok-flow-1.0.0.tgz')));
     assert.ok(!bad.violations.some((v) => v.includes('/multiline-ok/-/ok-1.0.0.tgz')));
+
+    // Invalid YAML must fail closed rather than silently skipping tarball inspection.
+    writeFileSync(join(dir, 'pnpm-lock.yaml'), 'packages:\n  bad: [unterminated\n', 'utf8');
+    assert.throws(() => scanLockfileHygiene(dir), /failed to parse pnpm-lock\.yaml/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -303,11 +328,13 @@ test('gitleaks check stages git ls-files, skips gitignored secrets, fails on 0 f
     const secret = 'ghp_4fJ9xQ2mN7vL5sT8yR1cW6kP3dH0bA9eZ7uC';
     writeFileSync(join(dir, 'ignored-secret.txt'), `token=${secret}\n`, 'utf8');
     writeFileSync(join(dir, 'clean.txt'), 'hello world\n', 'utf8');
+    writeFileSync(join(dir, '..dotdot-in-root.txt'), 'not an escape\n', 'utf8');
 
     const staged = await stageRepoFilesForGitleaks(dir, stage);
-    assert.ok(staged.stagedCount >= 2);
+    assert.ok(staged.stagedCount >= 3);
     assert.deepEqual(staged.escapedSymlinks, []);
     assert.ok(existsSync(join(stage, 'clean.txt')));
+    assert.ok(existsSync(join(stage, '..dotdot-in-root.txt')));
     assert.ok(!existsSync(join(stage, 'ignored-secret.txt')));
 
     // Escaping symlink detection (skip assertion only if OS denies symlink creation without privilege).

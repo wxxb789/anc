@@ -3,8 +3,9 @@
  *
  * Fails closed if no committed lockfile exists or if any entry references a
  * corporate mirror (`visualstudio.com`, `pkgs.dev.azure.com`, `dev.azure.com`,
- * `packagefeedproxy`) or a legacy `sha1-` integrity hash.
- * Also flags any `tarball:` URL pointing outside `https://registry.npmjs.org/`.
+ * `packagefeedproxy`), a legacy `sha1-` integrity hash, or a `tarball` URL
+ * pointing outside `https://registry.npmjs.org/` (parsed via `Bun.YAML.parse`
+ * for `pnpm-lock.yaml`, failing closed on invalid YAML).
  */
 
 import { existsSync, readFileSync } from 'node:fs';
@@ -26,7 +27,32 @@ const FORBIDDEN_PATTERNS: readonly { readonly label: string; readonly pattern: R
 ];
 
 const ALLOWED_TARBALL_PREFIX = 'https://registry.npmjs.org/';
-const TARBALL_INLINE = /^\s*(?:-\s+)?tarball\s*:\s*(.*)$/;
+
+function collectTarballViolations(
+  name: string,
+  node: unknown,
+  path: string,
+  violations: string[],
+): void {
+  if (node === null || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (let index = 0; index < node.length; index += 1) {
+      collectTarballViolations(name, node[index], `${path}[${index}]`, violations);
+    }
+    return;
+  }
+  for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+    const nextPath = path.length > 0 ? `${path}.${key}` : key;
+    if (key === 'tarball' && typeof value === 'string') {
+      const url = value.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+      if (!url.startsWith(ALLOWED_TARBALL_PREFIX)) {
+        violations.push(`${name}: ${nextPath}: tarball URL outside ${ALLOWED_TARBALL_PREFIX} (${url})`);
+      }
+      continue;
+    }
+    collectTarballViolations(name, value, nextPath, violations);
+  }
+}
 
 export function scanLockfileHygiene(root: string): LockfileScan {
   const present = LOCKFILES.filter((name) => existsSync(join(root, name)));
@@ -36,30 +62,28 @@ export function scanLockfileHygiene(root: string): LockfileScan {
 
   const violations: string[] = [];
   for (const name of present) {
-    const lines = readFileSync(join(root, name), 'utf8').split(/\r?\n/);
+    const content = readFileSync(join(root, name), 'utf8');
+    const lines = content.split(/\r?\n/);
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index]!;
       for (const { label, pattern } of FORBIDDEN_PATTERNS) {
         if (pattern.test(line)) violations.push(`${name}:${index + 1}: ${label}`);
       }
+    }
 
-      const tarballMatch = TARBALL_INLINE.exec(line);
-      if (tarballMatch !== null) {
-        let url = tarballMatch[1]!.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
-        // Handle YAML folded/literal/plain multi-line scalars where the URL sits on the next indented line.
-        if (url === '' || url === '>' || url === '|-' || url === '>-' || url === '|') {
-          let next = index + 1;
-          while (next < lines.length && lines[next]!.trim().length === 0) next += 1;
-          if (next < lines.length) {
-            url = lines[next]!.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
-          }
-        }
-        if (url.length > 0 && !url.startsWith(ALLOWED_TARBALL_PREFIX)) {
-          violations.push(
-            `${name}:${index + 1}: tarball URL outside ${ALLOWED_TARBALL_PREFIX} (${url})`,
-          );
-        }
+    if (name.endsWith('.yaml')) {
+      let parsed: unknown;
+      try {
+        parsed = Bun.YAML.parse(content);
+      } catch (error) {
+        throw new Error(
+          `failed to parse ${name}: ${error instanceof Error ? error.message : String(error)}`,
+        );
       }
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error(`failed to parse ${name}: expected a YAML mapping`);
+      }
+      collectTarballViolations(name, parsed, '', violations);
     }
   }
   return { filesScanned: present.length, violations };
