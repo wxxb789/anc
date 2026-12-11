@@ -1,24 +1,17 @@
 /**
- * The gate over the gates.
+ * The gate over the gates: CI parity for `.harness/check.ts`.
  *
- * TK-14's premise is that every check in this repository is only as strong as
- * someone remembering to run it. `pnpm run verify` is the answer, and the CI
- * workflow calls it rather than restating its steps — but that arrangement has
- * exactly one failure mode, and it is silent: the two drift. Someone adds a
- * gate to `verify` and the workflow keeps passing without it, or someone spells
- * a gate out in YAML "just to be explicit" and now there are two lists.
+ * `pnpm run verify` is a pointer to `node .harness/check.ts`, and the workflow
+ * calls that alias rather than restating its checks — but a pointer and a
+ * workflow can still drift silently. Someone adds a check to the harness and
+ * CI keeps passing without it; someone spells a gate out in YAML "just to be
+ * explicit" and now there are two lists.
  *
- * These assertions are what make "they cannot drift" a property rather than an
- * intention. They are cheap and they are structural: they read the manifest and
- * the workflow as data, and they fail on the shape of the mistake rather than
- * on any particular gate's name.
- *
- * The workflow is parsed with a deliberately small reader rather than a YAML
- * dependency. What is needed is the `run:` lines and the workflow's own name —
- * both single-line scalars at a known indent — and adding a parser to
- * `package.json` to read seven lines would be a dependency for a regex. The
- * reader is strict about what it accepts, so a workflow it cannot parse fails
- * rather than yielding an empty list that would pass everything.
+ * The workflow is parsed with `yaml`, never pattern-matched, and every rule is
+ * proven by mutating the real workflow and requiring the validator to reject
+ * the mutation. A reader that silently sees fewer steps, or a rule that passes
+ * on a file it cannot parse, is exactly how this gate would report success
+ * while measuring nothing.
  */
 
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -28,7 +21,9 @@ import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 
+import { CHECKS, DEFAULT_GROUP, GROUPS } from '../.harness/check.ts';
 import { scanResidue } from '../scripts/scan-residue.ts';
+import { parseWorkflow, validateVerifyWorkflow } from './support/workflow-parity.ts';
 
 const ROOT = new URL('../', import.meta.url);
 const WORKFLOW_PATH = '.github/workflows/verify.yml';
@@ -41,120 +36,66 @@ const SCRIPTS = (
   }
 ).scripts;
 
-/**
- * Every `run:` command in the workflow, in order.
- *
- * Only the single-line `- run: <command>` form is recognised, which is the form
- * the workflow uses. Every other form YAML allows — a block scalar (`run: |`),
- * flow style (`- {run: …}`), a quoted key — would be read as *no step*, and a
- * reader that silently sees fewer steps than exist is how the mirror gate below
- * passes while the workflow does something else. So the count is checked
- * against every `run:` occurrence in the file rather than merely asserted
- * non-empty: an under-read fails instead of passing quietly.
- */
-function runSteps(): string[] {
-  return [...WORKFLOW.matchAll(/^\s*-?\s*run:\s*(.+?)\s*$/gm)].map((match) => match[1]!);
-}
+const CHECK_IDS = CHECKS.map((check) => check.id);
+const ALIAS = 'pnpm run verify';
+const VERIFY_OPTIONS = { alias: ALIAS, scripts: SCRIPTS, checkIds: CHECK_IDS } as const;
+const WORKFLOW_DOCUMENT = parseWorkflow(WORKFLOW, WORKFLOW_PATH);
+const COMMANDS = WORKFLOW_DOCUMENT.steps.flatMap((step) => step.commands);
 
-/** Every line that mentions `run:` outside a comment, however it is written. */
-function runMentions(): string[] {
-  return WORKFLOW.split('\n').filter((line) => !line.trimStart().startsWith('#') && /(?:^|[\s{,])run:/.test(line));
-}
-
-test('the workflow is syntactically well formed', () => {
-  // Not a YAML validation — a tab is the one character YAML forbids outright
-  // for indentation, and `.gitattributes` normalises this file to LF, so CRLF
-  // here would mean the attribute stopped applying.
-  assert.doesNotMatch(WORKFLOW, /^[ ]*\t/m, `${WORKFLOW_PATH}: indents with a tab, which YAML forbids`);
-  assert.doesNotMatch(WORKFLOW, /\r/, `${WORKFLOW_PATH}: contains CR — .gitattributes declares this repository LF`);
-  assert.match(WORKFLOW, /^name: \S/m, `${WORKFLOW_PATH}: declares no name`);
-  assert.match(WORKFLOW, /^on:/m, `${WORKFLOW_PATH}: declares no trigger, so it would never run`);
-  assert.match(WORKFLOW, /^jobs:$/m, `${WORKFLOW_PATH}: declares no jobs`);
-});
-
-test('every step in the workflow is readable by these gates', () => {
-  // A `run: |` step, or a flow-style `- {run: …}`, hides its commands from
-  // `runSteps()` — which would let the mirror gate below pass while the
-  // workflow ran something it never saw.
-  assert.doesNotMatch(
-    WORKFLOW,
-    /^\s*-?\s*run:\s*[|>]/m,
-    `${WORKFLOW_PATH}: uses a block scalar for a step, which these gates cannot read`,
-  );
-  const steps = runSteps();
-  assert.ok(steps.length > 0, `${WORKFLOW_PATH}: has no run steps`);
-  // The guard that makes the above meaningful: every `run:` in the file was
-  // parsed into a step. Without it a narrowed reader reports a subset and
-  // every gate below passes on the part it happened to see.
-  assert.equal(
-    steps.length,
-    runMentions().length,
-    `${WORKFLOW_PATH}: ${runMentions().length} run: lines but ${steps.length} parsed — a step is written in a form these gates cannot read`,
-  );
+test('the workflow parses, and runs the alias exactly once', () => {
+  const proof = validateVerifyWorkflow(WORKFLOW, WORKFLOW_PATH, VERIFY_OPTIONS);
+  assert.deepEqual(proof.aliasCommands, [ALIAS], `${WORKFLOW_PATH}: the alias is not the only gate step`);
+  // Non-vacuity: a workflow the parser read as empty would satisfy every rule.
+  assert.ok(proof.commands >= 4, `only ${proof.commands} run commands were parsed, so the workflow was under-read`);
+  assert.ok(COMMANDS.includes('pnpm install --frozen-lockfile'), 'the install command was not parsed out of the workflow');
 });
 
 /**
- * The executables this project's own gates are built from, derived from the
- * manifest rather than listed.
- *
- * Every script body is a `&&` chain of commands; the first word of each link is
- * the tool it runs. Taking them from there means the set tracks the manifest:
- * if `check` ever becomes `tsc --noEmit`, `tsc` joins this set on the same
- * commit, with nothing to remember. An earlier version hardcoded
- * `vitest|oxlint|astro|pagefind`, which would have let exactly that change slip
- * past the mirror gate below.
- *
- * `pnpm` itself is dropped: a link beginning with it is a script this manifest
- * declares, which `gateInvokedBy`'s first route already recognises by name.
+ * Mutations of the real workflow, each proving one rule catches the shape of
+ * the mistake. A rule without a mutation here is a rule nobody has seen fail.
  */
-const GATE_TOOLS: ReadonlySet<string> = new Set(
-  Object.values(SCRIPTS)
-    .flatMap((body) => body.split('&&'))
-    .map((link) => link.trim().split(/\s+/)[0])
-    .filter((tool) => tool !== undefined && tool !== '' && tool !== 'pnpm'),
-);
+const MUTATIONS: readonly [string, (text: string) => string, RegExp][] = [
+  [
+    'a step disabled with if: false',
+    (text) => `${text}\n      - name: skipped\n        if: false\n        run: pnpm install --frozen-lockfile`,
+    /disabled/,
+  ],
+  [
+    'a step disabled with if: ${{ false }}',
+    (text) => `${text}\n      - name: skipped\n        if: \${{ false }}\n        run: pnpm install --frozen-lockfile`,
+    /disabled/,
+  ],
+  ['a job disabled with if: ${{ false }}', (text) => text.replace('  verify:\n', '  verify:\n    if: ${{ false }}\n'), /disabled/],
+  ['a job that continues on error', (text) => text.replace('  verify:\n', '  verify:\n    continue-on-error: true\n'), /continue-on-error/],
+  [
+    'a step that continues on error',
+    (text) => `${text}\n      - name: tolerated\n        continue-on-error: true\n        run: pnpm install --frozen-lockfile`,
+    /continue-on-error/,
+  ],
+  ['a lint gate spelled out', (text) => `${text}\n      - run: pnpm run lint`, /restates a gate/],
+  ['a type check spelled out through the toolchain', (text) => `${text}\n      - run: pnpm exec astro check`, /restates a gate/],
+  ['a test gate spelled out through the toolchain', (text) => `${text}\n      - run: pnpm exec vitest run`, /restates a gate/],
+  ['the runner invoked directly', (text) => `${text}\n      - run: node .harness/check.ts --group ci`, /restates a gate/],
+  ['the build and secret scan restated', (text) => `${text}\n      - run: node scripts/build-site.ts --scan-secrets`, /restates a gate/],
+  ['a gate hidden in a block scalar', (text) => `${text}\n      - run: |\n          pnpm run check`, /restates a gate/],
+  ['a second alias step', (text) => `${text}\n      - run: pnpm run verify`, /not exactly once/],
+  [
+    'no alias step at all',
+    (text) => text.replace('      - run: pnpm run verify', '      - run: pnpm install --frozen-lockfile'),
+    /not exactly once/,
+  ],
+];
 
-/**
- * The gate a workflow step would be running, or `undefined` if the step is
- * setup rather than a gate.
- *
- * Two routes, because a gate can be restated in YAML two ways and an earlier
- * version of this caught only the first. Naming the gates literally — `test`,
- * `lint`, `check`, `build` — missed `pnpm exec vitest run` and `pnpm exec astro
- * check` entirely, which run the same gates while matching none of those words.
- * A gate that can be bypassed by spelling it differently is not a gate.
- *
- * So: any step invoking a script *this manifest declares* is a gate, and any
- * step invoking one of the tools *those scripts are built from* is a gate too,
- * which covers the route around the manifest. Neither route carries a list.
- *
- * It errs toward calling a step a gate. That is the safe direction: a false
- * positive means someone routes a step through `verify`, while a false negative
- * is the silent drift this whole file exists to prevent.
- */
-function gateInvokedBy(step: string): string | undefined {
-  const script = /^pnpm\s+(?:run\s+)?([\w:-]+)/.exec(step)?.[1];
-  if (script !== undefined && Object.hasOwn(SCRIPTS, script)) return script;
-  const words = step.split(/[^\w:.-]+/);
-  return words.some((word) => GATE_TOOLS.has(word)) ? step : undefined;
-}
-
-test('the workflow runs verify and does not restate the gates verify composes', () => {
-  const steps = runSteps();
-  assert.ok(
-    steps.includes('pnpm run verify'),
-    `${WORKFLOW_PATH}: does not run \`pnpm run verify\`, so CI and the host no longer check the same things`,
-  );
-
-  // The mirror property, stated as the thing that can actually go wrong: any
-  // *second* gate-running step is a gate spelled out in YAML, and a gate
-  // spelled out in YAML is one that can be added to `verify` and forgotten
-  // here, or removed from `verify` and left running here.
-  assert.deepEqual(
-    steps.filter((step) => gateInvokedBy(step) !== undefined),
-    ['pnpm run verify'],
-    `${WORKFLOW_PATH}: runs a gate directly instead of through \`verify\`, which is how the two drift apart`,
-  );
+test('every way of disabling or restating a gate is rejected', () => {
+  for (const [what, mutate, expected] of MUTATIONS) {
+    const mutated = mutate(WORKFLOW);
+    assert.notEqual(mutated, WORKFLOW, `${what}: the mutation did not change the workflow, so it proves nothing`);
+    assert.throws(
+      () => validateVerifyWorkflow(mutated, WORKFLOW_PATH, VERIFY_OPTIONS),
+      expected,
+      `${what} was accepted; the parity proof has a hole`,
+    );
+  }
 });
 
 test('the workflow deploys nothing and needs no secret', () => {
@@ -167,9 +108,9 @@ test('the workflow deploys nothing and needs no secret', () => {
   // that can read none and holds a read-only token cannot publish regardless of
   // what any step is named.
   assert.doesNotMatch(WORKFLOW, /\$\{\{\s*secrets\./, `${WORKFLOW_PATH}: reads a secret`);
-  assert.match(
-    WORKFLOW,
-    /^permissions:\n\s+contents: read$/m,
+  assert.deepEqual(
+    WORKFLOW_DOCUMENT.permissions,
+    { contents: 'read' },
     `${WORKFLOW_PATH}: does not narrow permissions to \`contents: read\``,
   );
 
@@ -191,20 +132,17 @@ test('the workflow pins Node and pnpm to the files that already pin them', () =>
   // `packageManager` are the existing ones — `tests/deployment.test.ts` gates
   // `.nvmrc` against `engines.node` — so the workflow must read them rather
   // than name a version of its own.
-  assert.match(WORKFLOW, /node-version-file:\s*\.nvmrc/, `${WORKFLOW_PATH}: does not pin Node from .nvmrc`);
-  assert.doesNotMatch(
-    WORKFLOW,
-    /^\s*node-version:/m,
-    `${WORKFLOW_PATH}: pins a literal Node version, which can disagree with .nvmrc`,
-  );
-  assert.doesNotMatch(
-    WORKFLOW,
-    /^\s*version:\s*['"]?\d/m,
+  const nodePins = WORKFLOW_DOCUMENT.steps
+    .map((step) => step.step['with'] as Record<string, unknown> | undefined)
+    .filter((input) => input !== undefined && ('node-version-file' in input || 'node-version' in input));
+  assert.equal(nodePins.length, 1, `${WORKFLOW_PATH}: pins Node nowhere, or pins two versions`);
+  assert.equal(nodePins[0]?.['node-version-file'], '.nvmrc', `${WORKFLOW_PATH}: does not pin Node from .nvmrc`);
+  assert.ok(
+    !WORKFLOW_DOCUMENT.steps.some((step) => (step.step['with'] as Record<string, unknown> | undefined)?.['version'] !== undefined),
     `${WORKFLOW_PATH}: pins a literal pnpm version, which can disagree with packageManager in package.json`,
   );
-  assert.match(
-    WORKFLOW,
-    /pnpm install --frozen-lockfile/,
+  assert.ok(
+    COMMANDS.includes('pnpm install --frozen-lockfile'),
     `${WORKFLOW_PATH}: installs without --frozen-lockfile, so CI could resolve versions the lockfile does not name`,
   );
 });
@@ -215,51 +153,48 @@ test('CI runs the browser gates rather than letting them skip', () => {
   // of this ticket is that a gate nothing guarantees runs is not a gate. A
   // green CI run that silently skipped them would be worse than no CI.
   assert.ok(
-    runSteps().some((step) => /playwright install\b.*\bchromium\b/.test(step)),
+    COMMANDS.some((command) => /playwright install\b.*\bchromium\b/.test(command)),
     `${WORKFLOW_PATH}: does not install Chromium, so the rendered gates would skip and CI would report green`,
   );
 });
 
 test('verify runs every gate, and the build it measures happens before the tests', () => {
-  const verify = SCRIPTS['verify'];
-  assert.ok(verify, 'package.json declares no `verify` script');
-
-  // Parsed into links rather than matched as one string. Both assertions below
-  // were wrong when they reasoned over the raw text: a substring test cannot
-  // tell `build` from `build:fixture`, and comparing character offsets is not
-  // comparing order — `pnpm run build:fixture && pnpm test && pnpm run build`
-  // satisfied "build before test" while genuinely running the tests first.
-  const links = verify.split('&&').map((link) => link.trim());
-  const gateAt = (gate: string) => links.findIndex((link) => gate === 'build'
-    ? link === 'node scripts/build-site.ts --scan-secrets'
-    : new RegExp(`^pnpm (?:run )?${gate}$`).test(link),
+  // One pointer, never an `&&` chain: a second spelling of the check list is
+  // the drift this file exists to prevent.
+  assert.equal(
+    SCRIPTS['verify'],
+    'node .harness/check.ts',
+    'package.json `verify` is not the one-line pointer at the harness runner',
   );
+  assert.doesNotMatch(SCRIPTS['verify']!, /&&|;/, 'the verify alias chains commands again');
 
   // Named individually rather than as a count: a count stays satisfied while
-  // one gate is swapped for another. Validation and the residue scan are links
-  // of `build`, asserted separately below.
-  for (const gate of ['lint', 'check', 'build', 'test']) {
-    assert.notEqual(gateAt(gate), -1, `verify does not run \`${gate}\`, so that gate is optional again`);
-  }
+  // one check is swapped for another.
+  assert.deepEqual(
+    CHECK_IDS,
+    ['lint', 'check', 'scan-secrets', 'test', 'eol'],
+    'the harness registry lost, renamed, or reordered a gate',
+  );
 
   // Ordering is a real defect class here, not pedantry. Half the suite reads
   // `dist/` — the CSP gates, the residue-adjacent page scans, the byte budget —
   // and a suite that runs before the build measures the *previous* build, so a
   // change that breaks the output would pass on stale files.
-  assert.equal(
-    links[gateAt('build')],
-    'node scripts/build-site.ts --scan-secrets',
-    'verify must scan the output before releasing the build lock',
+  const scan = CHECKS.find((check) => check.id === 'scan-secrets');
+  assert.deepEqual(
+    scan?.command,
+    ['node', 'scripts/build-site.ts', '--scan-secrets'],
+    'the build and secret scan is not the command the release path runs',
   );
   assert.ok(
-    gateAt('build') < gateAt('test'),
-    'verify runs the tests before the build, so they would measure the previous build',
+    CHECK_IDS.indexOf('scan-secrets') < CHECK_IDS.indexOf('test'),
+    'the harness runs the tests before the build, so they would measure the previous build',
   );
 
-  // `&&` and not `;`: with `;` every later gate runs on a failed earlier one,
-  // and the exit status is whichever gate happened to run last.
-  assert.doesNotMatch(verify, /;/, 'verify chains with `;`, so a failing gate would not stop it');
-  assert.match(verify, /&&/, 'verify does not chain with `&&`');
+  // The default group is the set CI gets by calling the alias with no
+  // arguments; every check must be in it.
+  assert.equal(DEFAULT_GROUP, 'ci');
+  assert.deepEqual(GROUPS[DEFAULT_GROUP], CHECK_IDS, 'the default group does not cover every check');
 });
 
 test('the residue scan is a blocking link of the build, not an advisory step', () => {

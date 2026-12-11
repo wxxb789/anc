@@ -12,7 +12,7 @@
 # Two jobs, because the token is the privilege. `version` computes and checks
 # behind `contents: read` and persists no credentials; `tag` holds the write
 # token and runs two commands — `npm version` with lifecycle scripts disabled,
-# and one `node scripts/release-changelog.ts` call. Nothing else runs with a
+# and one `node .harness/release-changelog.ts` call. Nothing else runs with a
 # push credential, and no dependency is installed in either job.
 #
 # The release commit changes exactly `package.json` and `CHANGELOG.md`; the
@@ -103,7 +103,7 @@ jobs:
             echo "tag v$version already exists on origin" >&2
             exit 1
           fi
-          node scripts/release-changelog.ts "$version" --check
+          node .harness/release-changelog.ts "$version" --check
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   tag:
@@ -129,7 +129,7 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           npm version "$VERSION" --no-git-tag-version --ignore-scripts > /dev/null
-          node scripts/release-changelog.ts "$VERSION"
+          node .harness/release-changelog.ts "$VERSION"
           changed="$(git status --porcelain --untracked-files=no | awk '{ print $2 }' | sort | tr '\n' ' ')"
           if [ "$changed" != "CHANGELOG.md package.json " ]; then
             echo "a release commit may change only CHANGELOG.md and package.json, found: $changed" >&2

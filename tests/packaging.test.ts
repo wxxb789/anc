@@ -525,19 +525,30 @@ test('the tarball carries what the build reads and none of this owner\'s content
   assert.ok(benchmarkScripts.length > 0, 'no benchmark scripts were found to hold to the exclusion');
   for (const excluded of [
     ...benchmarkScripts,
-    'scripts/build-fixture.ts',
     'scripts/build-site.ts',
     'scripts/compile-package.ts',
     'scripts/dist-lock.ts',
     'scripts/npm-command.ts',
-    'scripts/release-changelog.ts',
-    'scripts/smoke-tarball-browser.ts',
-    'scripts/smoke-tarball.ts',
   ]) {
     assert.ok(
       MANIFEST.files.includes(`!${excluded}`),
       `package.json "files" no longer excludes release-only ${excluded}`,
     );
+  }
+
+  // The repository harness is not a package root: `.harness/` must stay out of
+  // the allowlist entirely, and the modules that moved there must not linger as
+  // stale exclusions naming files that no longer exist.
+  assert.ok(
+    MANIFEST.files.every((entry) => !entry.replace(/^!/, '').startsWith('.harness')),
+    `package.json "files" names .harness, so repository harness code would ship`,
+  );
+  for (const moved of ['scripts/build-fixture.ts', 'scripts/release-changelog.ts', 'scripts/smoke-tarball.ts', 'scripts/smoke-tarball-browser.ts']) {
+    assert.ok(
+      !MANIFEST.files.includes(`!${moved}`),
+      `package.json "files" still excludes ${moved}, which now lives under .harness/`,
+    );
+    assert.ok(existsSync(join(ROOT, moved.replace('scripts/', '.harness/'))), `${moved} was not moved into .harness/`);
   }
 
   // Publication is enabled: the name resolved to the scoped `@wxxb789/anc`, whose
@@ -761,6 +772,15 @@ test('the tarball ships compiled JavaScript and no TypeScript, source maps, or d
       );
     }
 
+    // The repository harness is not product code. `.harness/` is not a `files`
+    // root, and this asserts the staging step did not acquire one some other
+    // way — a dot-directory a packer copies by accident is exactly the kind of
+    // leak the allowlist is meant to make impossible.
+    const harness = sourceFilesUnder(staging, () => true)
+      .map((file) => relative(staging, file).replaceAll('\\', '/'))
+      .filter((path) => path === '.harness' || path.startsWith('.harness/'));
+    assert.deepEqual(harness, [], `the tarball carries repository harness files: ${harness.slice(0, 5).join(', ')}`);
+
     // Non-vacuity, and the other half of the property: the compiled output has
     // to actually be there. A staging directory that emitted nothing would
     // satisfy all three absences perfectly.
@@ -801,7 +821,7 @@ test('the tarball ships compiled JavaScript and no TypeScript, source maps, or d
     // Five forms stay outside both this gate and `compile-package.ts`'s rewrite,
     // named rather than implied. Two are deliberate — naming a `.ts` path is
     // their job: a `package.json` `files` entry that *excludes* a source
-    // (`"!scripts/build-fixture.ts"`), and a `.d.ts` reference in `tsconfig.json`,
+    // (`"!scripts/build-site.ts"`), and a `.d.ts` reference in `tsconfig.json`,
     // which resolves nothing at run time. The third is a `.ts` path no single
     // literal carries: concatenated pieces (`'src/x.' + 'ts'`) or a regex literal
     // — the historical defect `compile-package.ts` names (`/…diagram\.ts$/`).

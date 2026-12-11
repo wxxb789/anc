@@ -14,7 +14,7 @@
  * so one run reports all of them rather than only the first.
  *
  * **The withheld-body scan is deliberately an independent oracle from
- * `scripts/smoke-tarball.ts`'s scan, not a second copy to be deduplicated.**
+ * `.harness/smoke-tarball.ts`'s scan, not a second copy to be deduplicated.**
  * The two gates inspect different artifacts built by different paths — this
  * one an Action-built tree, the other an npm-installed tarball's tree — so a
  * bug in one instrument cannot hide a real disclosure from the other. The rule

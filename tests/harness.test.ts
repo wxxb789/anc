@@ -1,0 +1,252 @@
+/**
+ * Self-tests for `.harness/check.ts`.
+ *
+ * `pnpm run verify` runs these, so the runner's own contract is gated by the
+ * runner: root resolution from a foreign cwd, the `--json` schema, usage errors
+ * that must exit `2` without running anything, the required-set rewrite, and the
+ * Windows `PATHEXT`/shim rules as portable fixtures. The fixtures use lowercase
+ * names because the rules run on a case-sensitive filesystem here.
+ */
+
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+import { test } from 'vitest';
+
+import {
+  CHECKS,
+  evaluate,
+  formatHuman,
+  gateLine,
+  parseArguments,
+  UsageError,
+  type CheckResult,
+  type CheckStatus,
+} from '../.harness/check.ts';
+import { findLineEndingViolations } from '../.harness/lib/eol.ts';
+import {
+  assertCmdSafeArguments,
+  quoteForCmd,
+  resolveExecutable,
+  runCommandSync,
+  splitSearchPath,
+  UnsafeShimArgumentsError,
+} from '../.harness/lib/process.ts';
+
+const ROOT = fileURLToPath(new URL('../', import.meta.url));
+const RUNNER = join(ROOT, '.harness', 'check.ts');
+const CHECK_IDS = CHECKS.map((check) => check.id);
+
+function harness(args: readonly string[], cwd: string): { status: number | null; stdout: string; stderr: string } {
+  const result = spawnSync(process.execPath, [RUNNER, ...args], {
+    cwd,
+    encoding: 'utf8',
+    timeout: 180_000,
+    windowsHide: true,
+  });
+  assert.equal(result.error, undefined, `the runner could not be spawned: ${result.error?.message}`);
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+function scratch(prefix: string): string {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+test('the runner resolves the repository root from its own file, not the caller cwd', () => {
+  const repository = scratch('anc-harness-foreign-');
+  try {
+    for (const cwd of [ROOT, join(ROOT, 'tests'), tmpdir(), repository]) {
+      const listing = harness(['--list'], cwd);
+      assert.equal(listing.status, 0, `--list failed from ${cwd}: ${listing.stderr}`);
+      for (const id of CHECK_IDS) assert.ok(listing.stdout.includes(id), `${cwd}: --list omits ${id}`);
+    }
+  } finally {
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
+test('--json emits one object with the documented schema', () => {
+  const run = harness(['--json', '--group', 'fast'], tmpdir());
+  assert.equal(run.status, 0, `--json --group fast failed: ${run.stderr}`);
+  const payload = JSON.parse(run.stdout) as {
+    schema_version: number;
+    ok: boolean;
+    partial: string[];
+    checks: Record<string, unknown>[];
+  };
+  assert.deepEqual(Object.keys(payload).sort(), ['checks', 'ok', 'partial', 'schema_version']);
+  assert.equal(payload.schema_version, 1);
+  assert.equal(payload.ok, true);
+  assert.deepEqual(payload.partial, []);
+  assert.deepEqual(payload.checks.map((check) => check['id']), ['lint', 'eol']);
+  for (const check of payload.checks) {
+    assert.deepEqual(Object.keys(check).sort(), ['detail', 'id', 'ms', 'status']);
+    assert.equal(check['status'], 'PASS');
+    assert.equal(typeof check['ms'], 'number');
+  }
+});
+
+test('a malformed invocation prints usage and exits 2 without running a check', () => {
+  const cases: readonly string[][] = [
+    ['--help', '--bogus'],
+    ['--bogus'],
+    ['--list', '--json'],
+    ['--list', '--group', 'ci'],
+    ['--group', 'nope'],
+    ['--group'],
+    ['--group', 'ci', '--group', 'fast'],
+    ['positional'],
+  ];
+  for (const args of cases) {
+    const run = harness(args, ROOT);
+    assert.equal(run.status, 2, `${args.join(' ')} exited ${run.status}, not 2`);
+    assert.equal(run.stdout, '', `${args.join(' ')} printed a report before refusing the invocation`);
+    assert.match(run.stderr, /usage:/, `${args.join(' ')} did not print usage`);
+  }
+  assert.equal(harness(['--help'], ROOT).status, 0, '--help alone must succeed');
+  assert.equal(harness(['--list'], ROOT).status, 0, '--list alone must succeed');
+});
+
+test('the parser rejects a repeated group and an unknown group', () => {
+  assert.throws(() => parseArguments(['--group', 'ci', '--group', 'fast']), UsageError);
+  assert.throws(() => parseArguments(['--group', 'nope']), UsageError);
+  assert.deepEqual(parseArguments([]), { kind: 'run', options: { group: 'ci', json: false } });
+});
+
+function result(id: string, status: CheckStatus, ms = 1): CheckResult {
+  return { id, title: id, status, detail: 'probe', ms };
+}
+
+test('a non-PASS on a required check is rewritten to FAIL before it is counted', () => {
+  const evaluation = evaluate([result('lint', 'PASS'), result('eol', 'SKIP')]);
+  assert.deepEqual(evaluation.checks.map((check) => check.status), ['PASS', 'FAIL']);
+  assert.equal(evaluation.failed, 1);
+  assert.equal(evaluation.ok, false);
+  assert.equal(gateLine(evaluation), 'GATE: FAIL');
+});
+
+test('a run that executed nothing fails rather than passing vacuously', () => {
+  const evaluation = evaluate([result('lint', 'SKIP'), result('eol', 'BOUNDARY')], { optional: ['lint', 'eol'] });
+  assert.equal(evaluation.executed, 0);
+  assert.equal(evaluation.ok, false);
+  assert.equal(gateLine(evaluation), 'GATE: FAIL');
+});
+
+test('an optional skip is reported as a partial pass, never as a bare pass', () => {
+  const evaluation = evaluate([result('lint', 'PASS'), result('eol', 'SKIP')], { optional: ['eol'] });
+  assert.equal(evaluation.ok, true);
+  assert.deepEqual(evaluation.partial, ['eol']);
+  assert.equal(gateLine(evaluation), 'GATE: PASS (partial: eol)');
+  assert.match(formatHuman(evaluation), /1 passed, 0 failed, 1 skipped/);
+});
+
+test('timing is reported slowest first', () => {
+  const report = formatHuman(evaluate([result('lint', 'PASS', 5), result('test', 'PASS', 900)]));
+  const slowest = report.indexOf('  0.9s  test');
+  const fastest = report.indexOf('  0.0s  lint');
+  assert.ok(slowest !== -1 && fastest !== -1, `the timing section is unreadable:\n${report}`);
+  assert.ok(slowest < fastest, 'the timing section no longer lists the slowest check first');
+});
+
+test('a Windows check resolves PATHEXT shims instead of a bare name or a guessed .exe', () => {
+  const directory = scratch('anc-harness-path-');
+  try {
+    const write = (name: string): void => writeFileSync(join(directory, name), '', 'utf8');
+    write('probe');
+    write('probe.cmd');
+    write('tool.exe');
+    write('tool.cmd');
+
+    assert.deepEqual(
+      resolveExecutable('probe', { platform: 'win32', env: { Path: directory, PATHEXT: '.EXE;.CMD' } }),
+      { path: join(directory, 'probe.cmd'), kind: 'shim' },
+      'an extensionless POSIX shim was chosen ahead of its PATHEXT entry',
+    );
+    assert.deepEqual(
+      resolveExecutable('tool', { platform: 'win32', env: { Path: directory, PATHEXT: '.EXE;.CMD' } }),
+      { path: join(directory, 'tool.exe'), kind: 'native' },
+      'PATHEXT order is not honoured',
+    );
+    assert.deepEqual(
+      resolveExecutable('probe', { platform: 'win32', env: { path: directory, pathext: '.CMD' } }),
+      { path: join(directory, 'probe.cmd'), kind: 'shim' },
+      'a lowercase path/pathext spelling is not found',
+    );
+    assert.deepEqual(
+      resolveExecutable('probe', { platform: 'win32', env: { Path: `"${directory}"`, PATHEXT: '.CMD' } }),
+      { path: join(directory, 'probe.cmd'), kind: 'shim' },
+      'a quoted PATH entry is not stripped',
+    );
+    assert.equal(
+      resolveExecutable('missing', { platform: 'win32', env: { Path: directory, PATHEXT: '.CMD' } }),
+      undefined,
+      'a missing executable resolved to something',
+    );
+    // A Windows absolute path cannot stand in for a POSIX search path here —
+    // `C:` contains the POSIX separator — so this asserts the rule that
+    // matters: the extensionless executable is accepted and never treated as a
+    // shim. `splitSearchPath` is exercised on a POSIX-shaped string below.
+    const posix = resolveExecutable('probe', { platform: 'linux', env: { PATH: directory } });
+    assert.equal(posix?.kind, 'native', 'a POSIX lookup no longer accepts the extensionless executable');
+    assert.equal(posix?.path.split(/[\\/]/).at(-1), 'probe', 'a POSIX lookup resolved a different file');
+    assert.deepEqual(splitSearchPath('/usr/local/bin:/usr/bin', 'linux'), ['/usr/local/bin', '/usr/bin']);
+    assert.deepEqual(splitSearchPath('"C:\\Program Files\\tool";C:\\bin', 'win32'), ['C:\\Program Files\\tool', 'C:\\bin']);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('a .cmd shim refuses an argument cmd.exe would reinterpret', () => {
+  assert.doesNotThrow(() => assertCmdSafeArguments(['run', 'lint', '--max-warnings', '0']));
+  for (const argument of ['a&b', 'x|y', 'a<b', 'a>b', 'a^b', '%PATH%', 'a!b', 'a"b', 'a\nb']) {
+    assert.throws(
+      () => assertCmdSafeArguments([argument]),
+      UnsafeShimArgumentsError,
+      `${JSON.stringify(argument)} was accepted for a cmd.exe shim`,
+    );
+  }
+  assert.equal(quoteForCmd('plain'), 'plain');
+  assert.equal(quoteForCmd('with space'), '"with space"');
+});
+
+test('the eol check catches a CRLF index entry and tolerates an LF one', () => {
+  const repository = scratch('anc-harness-eol-');
+  try {
+    const git = (args: string[]): void => {
+      const outcome = runCommandSync({ command: ['git', ...args], cwd: repository, timeoutMs: 60_000 });
+      assert.equal(outcome.status, 0, `git ${args.join(' ')} failed:\n${outcome.output}`);
+    };
+    git(['init', '-q']);
+    // `-text` disables normalization, so the index stores the bytes written and
+    // the fixture measures CRLF even on a host whose global `core.autocrlf` is
+    // true.
+    writeFileSync(join(repository, '.gitattributes'), '* -text\n', 'utf8');
+    writeFileSync(join(repository, 'crlf.txt'), 'first\r\nsecond\r\n', 'utf8');
+    git(['add', '-A']);
+
+    const failing = findLineEndingViolations(repository);
+    assert.ok(failing.trackedFiles >= 2, 'the fixture tracked too few files to prove anything');
+    assert.ok(
+      failing.violations.some((violation) => violation.includes('crlf.txt')),
+      `a CRLF tracked file was not reported: ${failing.violations.join('; ')}`,
+    );
+
+    writeFileSync(join(repository, 'crlf.txt'), 'first\nsecond\n', 'utf8');
+    git(['add', '-A']);
+    assert.deepEqual(findLineEndingViolations(repository).violations, [], 'an LF-only tree was reported as violating');
+  } finally {
+    rmSync(repository, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test('the registry is non-empty and every check has a title and a bound', () => {
+  assert.ok(CHECKS.length >= 3, `only ${CHECKS.length} checks are registered, so the gate reads almost nothing`);
+  for (const check of CHECKS) {
+    assert.match(check.id, /^[a-z][a-z-]*$/, `${check.id} is not a kebab-case id`);
+    assert.ok(check.title.length > 0 && check.timeoutMs > 0, `${check.id} has no title or no timeout`);
+  }
+  assert.equal(CHECKS.some((check) => check.id === 'scan-secrets'), true, 'the secret scan is no longer a registered gate');
+});

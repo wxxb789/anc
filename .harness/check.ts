@@ -1,0 +1,340 @@
+/**
+ * The one command that says whether this tree passes.
+ *
+ * `package.json`'s `verify` is a pointer to this file, and CI runs that pointer
+ * rather than a list of gates, so the two cannot drift. Every check runs from
+ * the repository root this file resolves out of its own URL, which is why the
+ * runner behaves the same from the root, a subdirectory, and `$TEMP`.
+ *
+ * The shipped `anc` CLI is not built here: `scripts/` is product code that
+ * `package.json:files` publishes, and this directory is repository harness that
+ * the tarball must never carry.
+ */
+
+import { realpathSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { findLineEndingViolations } from './lib/eol.ts';
+import { boundedLines, MissingExecutableError, runCommand } from './lib/process.ts';
+
+export type CheckStatus = 'PASS' | 'FAIL' | 'SKIP' | 'BOUNDARY';
+
+export interface CheckResult {
+  readonly id: string;
+  readonly title: string;
+  readonly status: CheckStatus;
+  readonly detail: string;
+  readonly ms: number;
+  readonly output?: string;
+}
+
+interface CheckOutcome {
+  readonly status: CheckStatus;
+  readonly detail: string;
+  readonly output?: string;
+}
+
+export interface CheckContext {
+  readonly root: string;
+  readonly env: NodeJS.ProcessEnv;
+}
+
+export interface CheckDefinition {
+  readonly id: string;
+  readonly title: string;
+  /** Command this check spawns, when it delegates to the toolchain. */
+  readonly command?: readonly string[];
+  readonly timeoutMs: number;
+  readonly run: (context: CheckContext) => Promise<CheckOutcome> | CheckOutcome;
+}
+
+export interface Evaluation {
+  readonly checks: readonly CheckResult[];
+  readonly ok: boolean;
+  readonly partial: readonly string[];
+  readonly executed: number;
+  readonly passed: number;
+  readonly failed: number;
+  readonly skipped: number;
+}
+
+export class UsageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UsageError';
+  }
+}
+
+const MODULE_PATH = realpathSync.native(fileURLToPath(import.meta.url));
+
+/** The repository root, resolved from this file rather than from the caller's cwd. */
+export const REPO_ROOT = dirname(dirname(MODULE_PATH));
+
+/** Checks that may legally `SKIP`/`BOUNDARY`; empty, so every check is required. */
+export const OPTIONAL_CHECKS: readonly string[] = [];
+
+function commandCheck(
+  id: string,
+  title: string,
+  timeoutMs: number,
+  command: readonly string[],
+): CheckDefinition {
+  return {
+    id,
+    title,
+    command,
+    timeoutMs,
+    run: async (context) => {
+      const outcome = await runCommand({ command, cwd: context.root, timeoutMs, env: context.env });
+      if (outcome.timedOut) {
+        return { status: 'FAIL', detail: `timed out after ${timeoutMs / 1000}s`, output: outcome.output };
+      }
+      if (outcome.status === 0) return { status: 'PASS', detail: 'exit 0', output: outcome.output };
+      return { status: 'FAIL', detail: `exit ${outcome.status ?? 'none'}`, output: outcome.output };
+    },
+  };
+}
+
+function lineEndingCheck(context: CheckContext): CheckOutcome {
+  try {
+    const { trackedFiles, violations } = findLineEndingViolations(context.root, { env: context.env });
+    if (violations.length > 0) {
+      return {
+        status: 'FAIL',
+        detail: `${violations.length} tracked file(s) not LF`,
+        output: violations.join('\n'),
+      };
+    }
+    return { status: 'PASS', detail: `${trackedFiles} tracked files, all LF` };
+  } catch (error) {
+    if (error instanceof MissingExecutableError) return { status: 'BOUNDARY', detail: 'git is not on PATH' };
+    return { status: 'FAIL', detail: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/**
+ * Every gate, in the order it runs.
+ *
+ * The build and secret scan precedes the suite because half the suite reads the
+ * `dist/` that build writes; running the tests first would measure the previous
+ * build and pass on files nobody just produced.
+ */
+export const CHECKS: readonly CheckDefinition[] = [
+  commandCheck('lint', 'Lint', 300_000, ['pnpm', 'run', 'lint']),
+  commandCheck('check', 'Type check', 600_000, ['pnpm', 'run', 'check']),
+  commandCheck('scan-secrets', 'Build and secret scan', 1_200_000, [
+    'node',
+    'scripts/build-site.ts',
+    '--scan-secrets',
+  ]),
+  commandCheck('test', 'Test suite', 1_800_000, ['pnpm', 'run', 'test']),
+  { id: 'eol', title: 'Tracked files use LF endings', timeoutMs: 60_000, run: lineEndingCheck },
+];
+
+export const GROUPS: Readonly<Record<string, readonly string[]>> = {
+  ci: CHECKS.map((check) => check.id),
+  fast: ['lint', 'eol'],
+};
+
+export const DEFAULT_GROUP = 'ci';
+
+export const USAGE = `usage: node .harness/check.ts [--group <name>] [--json]
+       node .harness/check.ts --list
+       node .harness/check.ts --help
+
+Groups: ${Object.keys(GROUPS).join(', ')} (default: ${DEFAULT_GROUP}).`;
+
+export interface RunOptions {
+  readonly group: string;
+  readonly json: boolean;
+}
+
+export type ParsedArguments =
+  | { readonly kind: 'run'; readonly options: RunOptions }
+  | { readonly kind: 'list' }
+  | { readonly kind: 'help' };
+
+/** Parse one invocation; anything ambiguous is a usage error, never a guess. */
+export function parseArguments(argv: readonly string[]): ParsedArguments {
+  let json = false;
+  let list = false;
+  let help = false;
+  let group: string | undefined;
+  const seen = new Set<string>();
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const argument = argv[index]!;
+    if (seen.has(argument)) throw new UsageError(`duplicate option: ${argument}`);
+    seen.add(argument);
+    if (argument === '--json') {
+      json = true;
+    } else if (argument === '--list') {
+      list = true;
+    } else if (argument === '--help') {
+      help = true;
+    } else if (argument === '--group') {
+      const name = argv[index + 1];
+      if (name === undefined || name.startsWith('--')) throw new UsageError('--group needs a group name');
+      if (!Object.hasOwn(GROUPS, name)) {
+        throw new UsageError(`unknown group: ${name} (groups: ${Object.keys(GROUPS).join(', ')})`);
+      }
+      group = name;
+      index += 1;
+    } else {
+      throw new UsageError(`unknown argument: ${argument}`);
+    }
+  }
+
+  if (help) {
+    if (argv.length !== 1) throw new UsageError('--help takes no other arguments');
+    return { kind: 'help' };
+  }
+  if (list) {
+    if (argv.length !== 1) throw new UsageError('--list cannot be combined with other arguments');
+    return { kind: 'list' };
+  }
+  return { kind: 'run', options: { group: group ?? DEFAULT_GROUP, json } };
+}
+
+/** Run the named checks in registry order, timing each. */
+export async function runChecks(ids: readonly string[], env: NodeJS.ProcessEnv): Promise<CheckResult[]> {
+  const results: CheckResult[] = [];
+  for (const id of ids) {
+    const definition = CHECKS.find((check) => check.id === id);
+    if (definition === undefined) throw new Error(`unknown check: ${id}`);
+    const started = performance.now();
+    let outcome: CheckOutcome;
+    try {
+      outcome = await definition.run({ root: REPO_ROOT, env });
+    } catch (error) {
+      outcome = { status: 'FAIL', detail: error instanceof Error ? error.message : String(error) };
+    }
+    results.push({
+      id,
+      title: definition.title,
+      status: outcome.status,
+      detail: outcome.detail,
+      ms: performance.now() - started,
+      output: outcome.output,
+    });
+  }
+  return results;
+}
+
+/**
+ * Apply the verdict contract: every check is required unless listed as optional,
+ * so a required `SKIP`/`BOUNDARY` becomes `FAIL` before anything counts it, and
+ * a run that executed nothing fails rather than passing vacuously.
+ */
+export function evaluate(
+  results: readonly CheckResult[],
+  options: { readonly optional?: readonly string[] } = {},
+): Evaluation {
+  const optional = new Set(options.optional ?? OPTIONAL_CHECKS);
+  const executed = results.filter((result) => result.status === 'PASS' || result.status === 'FAIL').length;
+  const checks = results.map((result) =>
+    !optional.has(result.id) && result.status !== 'PASS'
+      ? { ...result, status: 'FAIL' as CheckStatus }
+      : result,
+  );
+  const failed = checks.filter((check) => check.status === 'FAIL').length;
+  return {
+    checks,
+    ok: executed > 0 && failed === 0,
+    partial: checks
+      .filter((check) => optional.has(check.id) && (check.status === 'SKIP' || check.status === 'BOUNDARY'))
+      .map((check) => check.id),
+    executed,
+    passed: checks.filter((check) => check.status === 'PASS').length,
+    failed,
+    skipped: checks.filter((check) => check.status === 'SKIP' || check.status === 'BOUNDARY').length,
+  };
+}
+
+export function formatHuman(evaluation: Evaluation): string {
+  const lines = ['== anc verification'];
+  for (const check of evaluation.checks) {
+    lines.push(`${check.status.padEnd(8)}  ${check.title} (${check.detail}) [${(check.ms / 1000).toFixed(1)}s]`);
+    if (check.status === 'FAIL' && check.output !== undefined) {
+      for (const line of boundedLines(check.output)) lines.push(`  ${line}`);
+    }
+  }
+  lines.push('', 'Timing (slowest first):');
+  for (const check of [...evaluation.checks].sort((left, right) => right.ms - left.ms)) {
+    lines.push(`  ${(check.ms / 1000).toFixed(1).padStart(5)}s  ${check.id}`);
+  }
+  lines.push(
+    `${evaluation.passed} passed, ${evaluation.failed} failed, ${evaluation.skipped} skipped`,
+    gateLine(evaluation),
+  );
+  return lines.join('\n');
+}
+
+export function gateLine(evaluation: Evaluation): string {
+  if (!evaluation.ok) return 'GATE: FAIL';
+  return evaluation.partial.length > 0 ? `GATE: PASS (partial: ${evaluation.partial.join(', ')})` : 'GATE: PASS';
+}
+
+export function formatJson(evaluation: Evaluation): string {
+  return JSON.stringify(
+    {
+      schema_version: 1,
+      ok: evaluation.ok,
+      partial: evaluation.partial,
+      checks: evaluation.checks.map(({ id, status, detail, ms }) => ({ id, status, detail, ms })),
+    },
+    null,
+    2,
+  );
+}
+
+export function formatList(): string {
+  const width = Math.max(...CHECKS.map((check) => check.id.length));
+  const lines = ['checks:'];
+  for (const check of CHECKS) lines.push(`  ${check.id.padEnd(width)}  ${check.title}`);
+  lines.push('groups:');
+  const groupWidth = Math.max(...Object.keys(GROUPS).map((name) => name.length));
+  for (const [name, ids] of Object.entries(GROUPS)) {
+    lines.push(`  ${name.padEnd(groupWidth)}  ${ids.join(', ')}`);
+  }
+  return lines.join('\n');
+}
+
+export async function main(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
+  let parsed: ParsedArguments;
+  try {
+    parsed = parseArguments(argv);
+  } catch (error) {
+    if (!(error instanceof UsageError)) throw error;
+    process.stderr.write(`${error.message}\n\n${USAGE}\n`);
+    return 2;
+  }
+
+  if (parsed.kind === 'help') {
+    process.stdout.write(`${USAGE}\n`);
+    return 0;
+  }
+  if (parsed.kind === 'list') {
+    process.stdout.write(`${formatList()}\n`);
+    return 0;
+  }
+
+  const results = await runChecks(GROUPS[parsed.options.group] ?? [], env);
+  const evaluation = evaluate(results);
+  process.stdout.write(`${parsed.options.json ? formatJson(evaluation) : formatHuman(evaluation)}\n`);
+  return evaluation.ok ? 0 : 1;
+}
+
+function invokedDirectly(): boolean {
+  const entry = process.argv[1];
+  if (entry === undefined) return false;
+  try {
+    return realpathSync.native(entry) === MODULE_PATH;
+  } catch {
+    return false;
+  }
+}
+
+if (invokedDirectly()) process.exitCode = await main(process.argv.slice(2));

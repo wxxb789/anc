@@ -18,7 +18,7 @@
  * and serialization get one home, and its dependency chain is Node builtins, so
  * importing it here does not need the install the Action performs later. The
  * `anc review` command itself is still not run here, because that CLI imports
- * the generator's dependencies; the tarball smoke (`scripts/smoke-tarball.ts`)
+ * the generator's dependencies; the tarball smoke (`.harness/smoke-tarball.ts`)
  * installs the package with npm and runs the real `init`/`review` commands. The
  * ledger remains a real gate: the Action always builds `--release`, whose
  * exact-set comparison refuses a ledger that does not name precisely the slugs

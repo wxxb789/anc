@@ -20,6 +20,6 @@
   // without a file extension so TypeScript resolves the supported extensions
   // itself; a literal `.ts` here would be a specifier the tarball does not
   // carry, which `tests/packaging.test.ts` refuses.
-  "include": [".astro/types.d.ts", "**/*", ".github/scripts/*"],
+  "include": [".astro/types.d.ts", "**/*", ".github/scripts/*", ".harness/**/*"],
   "exclude": ["dist"]
 }

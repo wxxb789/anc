@@ -20,7 +20,7 @@
  *
  * `pnpm run verify` passes `--scan-secrets`, keeping build and credential scan
  * atomic before the suite starts; ordinary `build` keeps the preview chain. The one
- * caller that *does* nest is `build-fixture.ts`'s restore step, which spawns
+ * caller that *does* nest is `.harness/build-fixture.ts`'s restore step, which spawns
  * this while holding the lock — see `PUBLISH_DIST_LOCK_HELD`.
  */
 
@@ -32,7 +32,7 @@ import { configForBuild } from './load-config.ts';
 /**
  * Set by a caller that already holds the lock, so this does not wait on itself.
  *
- * `scripts/build-fixture.ts` restores the published build by spawning
+ * `.harness/build-fixture.ts` restores the published build by spawning
  * `pnpm run build` from inside its own critical section. Without this the child
  * would block for ever on a lock its parent will not release until the child
  * returns — a deadlock introduced by covering the second writer, which is
@@ -73,7 +73,7 @@ function runSteps(includeSecrets: boolean): number {
       stdio: 'inherit',
       // `pnpm` resolves to a `.CMD` shim under some installers and a `.CMD`
       // cannot be executed directly by `CreateProcess`. Same reasoning as
-      // `scripts/build-fixture.ts`, including why DEP0190 does not apply: every
+      // `.harness/build-fixture.ts`, including why DEP0190 does not apply: every
       // argument is a literal of this file and none contains a metacharacter.
       shell: process.platform === 'win32',
     });

@@ -216,7 +216,7 @@ test('a writer emptying dist/ cannot interleave with a reader holding the lock',
  * Every command that empties `dist/` takes the lock.
  *
  * **This gate was vacuous when written and review proved it.** It matched
- * `/lock-dist|lockDist/` over each file — and `scripts/build-fixture.ts` names
+ * `/lock-dist|lockDist/` over each file — and `.harness/build-fixture.ts` names
  * `tests/lock-dist.ts` in a *JSDoc comment*, so with every real call site
  * deleted the regex still matched the prose. `docs/gate-reading.md` case 1: the
  * instrument was looking at a file that contains the string for a reason
@@ -234,7 +234,7 @@ test('a writer emptying dist/ cannot interleave with a reader holding the lock',
  * spans three of them.
  *
  * **Mutation watched fail:** deleting the `lockDist` call from
- * `scripts/build-fixture.ts` while leaving its JSDoc intact — the exact edit
+ * `.harness/build-fixture.ts` while leaving its JSDoc intact — the exact edit
  * that kept the first version green — turns this red.
  */
 test('every command that empties dist/ takes the lock', () => {
@@ -245,7 +245,7 @@ test('every command that empties dist/ takes the lock', () => {
       .replace(/^\s*\/\/.*$/gm, '');
 
   for (const [file, what] of [
-    ['scripts/build-fixture.ts', 'build:fixture'],
+    ['.harness/build-fixture.ts', 'build:fixture'],
     ['scripts/build-site.ts', 'pnpm run build'],
   ] as const) {
     assert.match(

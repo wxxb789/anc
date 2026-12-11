@@ -1,5 +1,5 @@
 /**
- * `scripts/release-changelog.ts` rewrites the one file a release must change
+ * `.harness/release-changelog.ts` rewrites the one file a release must change
  * besides the manifest, on the one click that cannot know its version ahead of
  * time. The property that matters is narrowness: a release commit should be one
  * heading and one link, so a reviewer reading the diff sees the notes that ship
@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
-import { promoteUnreleased } from '../scripts/release-changelog.ts';
+import { promoteUnreleased } from '../.harness/release-changelog.ts';
 
 const CHANGELOG = [
   '# Changelog',

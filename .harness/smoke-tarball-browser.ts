@@ -1,5 +1,5 @@
 /**
- * Browser, preview-server, and synthetic fixture checks for `scripts/smoke-tarball.ts`.
+ * Browser, preview-server, and synthetic fixture checks for `.harness/smoke-tarball.ts`.
  *
  * Owns the Chromium verification passes over the packaged foreign output
  * (images, lazy SQLite loading + hover preview, tag enumeration, local graph,
