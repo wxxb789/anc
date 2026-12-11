@@ -65,8 +65,33 @@ const MUTATIONS: readonly [string, (text: string) => string, RegExp][] = [
     (text) => `${text}\n      - name: skipped\n        if: \${{ false }}\n        run: pnpm install --frozen-lockfile`,
     /disabled/,
   ],
+  [
+    'a step disabled with a quoted uppercase FALSE',
+    (text) => `${text}\n      - name: skipped\n        if: "FALSE"\n        run: pnpm install --frozen-lockfile`,
+    /disabled/,
+  ],
+  [
+    'a step disabled with if: 0',
+    (text) => `${text}\n      - name: skipped\n        if: 0\n        run: pnpm install --frozen-lockfile`,
+    /disabled/,
+  ],
+  [
+    'a step disabled with a case-shifted expression',
+    (text) => `${text}\n      - name: skipped\n        if: \${{ False }}\n        run: pnpm install --frozen-lockfile`,
+    /disabled/,
+  ],
   ['a job disabled with if: ${{ false }}', (text) => text.replace('  verify:\n', '  verify:\n    if: ${{ false }}\n'), /disabled/],
   ['a job that continues on error', (text) => text.replace('  verify:\n', '  verify:\n    continue-on-error: true\n'), /continue-on-error/],
+  [
+    'a step that continues on error through a case-shifted expression',
+    (text) => `${text}\n      - name: tolerated\n        continue-on-error: '\${{ TRUE }}'\n        run: pnpm install --frozen-lockfile`,
+    /continue-on-error/,
+  ],
+  [
+    'a step that continues on error with 1',
+    (text) => `${text}\n      - name: tolerated\n        continue-on-error: 1\n        run: pnpm install --frozen-lockfile`,
+    /continue-on-error/,
+  ],
   [
     'a step that continues on error',
     (text) => `${text}\n      - name: tolerated\n        continue-on-error: true\n        run: pnpm install --frozen-lockfile`,

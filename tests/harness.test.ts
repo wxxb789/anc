@@ -4,12 +4,12 @@
  * `pnpm run verify` runs these, so the runner's own contract is gated by the
  * runner: root resolution from a foreign cwd, the `--json` schema, usage errors
  * that must exit `2` without running anything, the required-set rewrite, and the
- * Windows `PATHEXT`/shim rules as portable fixtures. The fixtures use lowercase
- * names because the rules run on a case-sensitive filesystem here.
+ * Windows `PATHEXT`/shim rules as portable fixtures. Fixture names are
+ * lowercase except the one that proves a resolved path keeps its on-disk case.
  */
 
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,6 +29,8 @@ import {
 import { findLineEndingViolations } from '../.harness/lib/eol.ts';
 import {
   assertCmdSafeArguments,
+  buildInvocation,
+  environmentValue,
   quoteForCmd,
   resolveExecutable,
   runCommandSync,
@@ -159,6 +161,10 @@ test('a Windows check resolves PATHEXT shims instead of a bare name or a guessed
     write('probe.cmd');
     write('tool.exe');
     write('tool.cmd');
+    // POSIX needs the execute bit before `accessSync(X_OK)`; Windows ignores it.
+    chmodSync(join(directory, 'probe'), 0o755);
+    mkdirSync(join(directory, 'folder.cmd'));
+    write('MixedCase.CMD');
 
     assert.deepEqual(
       resolveExecutable('probe', { platform: 'win32', env: { Path: directory, PATHEXT: '.EXE;.CMD' } }),
@@ -185,6 +191,16 @@ test('a Windows check resolves PATHEXT shims instead of a bare name or a guessed
       undefined,
       'a missing executable resolved to something',
     );
+    assert.equal(
+      resolveExecutable('folder', { platform: 'win32', env: { Path: directory, PATHEXT: '.CMD' } }),
+      undefined,
+      'a directory named like a shim was executed as one',
+    );
+    assert.deepEqual(
+      resolveExecutable('mixedcase', { platform: 'win32', env: { Path: directory, PATHEXT: '.CMD' } }),
+      { path: join(directory, 'MixedCase.CMD'), kind: 'shim' },
+      'the resolved path does not carry the file name as it exists on disk',
+    );
     // A Windows absolute path cannot stand in for a POSIX search path here —
     // `C:` contains the POSIX separator — so this asserts the rule that
     // matters: the extensionless executable is accepted and never treated as a
@@ -210,6 +226,63 @@ test('a .cmd shim refuses an argument cmd.exe would reinterpret', () => {
   }
   assert.equal(quoteForCmd('plain'), 'plain');
   assert.equal(quoteForCmd('with space'), '"with space"');
+});
+
+test('a .cmd shim runs with spaces in its path and in its argument', () => {
+  const parent = scratch('anc-harness-cmd-');
+  try {
+    const directory = join(parent, 'probe with space');
+    mkdirSync(directory, { recursive: true });
+    const shim = join(directory, 'echo-probe.cmd');
+    writeFileSync(shim, '@echo off\necho args=%*\n', 'utf8');
+
+    const invocation = buildInvocation(
+      { path: shim, kind: 'shim' },
+      ['hello world'],
+      { ComSpec: process.env['ComSpec'] ?? 'cmd.exe' },
+      'win32',
+    );
+    assert.equal(invocation.verbatim, true, 'Node would quote the cmd.exe command line a second time');
+    assert.deepEqual(invocation.args.slice(0, 3), ['/d', '/s', '/c']);
+    assert.equal(
+      invocation.args[3],
+      `""${shim}" "hello world""`,
+      'cmd.exe needs one outer pair of quotes around the quoted shim and argument',
+    );
+    assert.deepEqual(
+      buildInvocation({ path: 'node', kind: 'native' }, ['-e', '0'], {}, 'win32'),
+      { file: 'node', args: ['-e', '0'], verbatim: false },
+      'a native executable was routed through cmd.exe',
+    );
+
+    // Composing the command line is portable; executing a `.cmd` is not.
+    if (process.platform !== 'win32') return;
+    const outcome = runCommandSync({ command: [shim, 'hello world'], cwd: parent, timeoutMs: 60_000 });
+    assert.equal(outcome.status, 0, `the shim with a spaced path and argument failed:\n${outcome.output}`);
+    assert.match(outcome.output, /hello world/, 'the spaced argument did not reach the shim');
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test('an exact-case environment entry wins over a case-shifted duplicate', () => {
+  assert.equal(environmentValue({ Path: 'A', PATH: 'B' }, 'PATH'), 'B');
+  assert.equal(environmentValue({ path: 'A', Path: 'B' }, 'PATH'), 'B');
+  assert.equal(environmentValue({ PATH: '' }, 'PATH'), '');
+  assert.equal(environmentValue({}, 'PATH'), undefined);
+});
+
+test('a missing required executable is a harness error, not a failed check', () => {
+  const result = spawnSync(process.execPath, [RUNNER, '--group', 'fast'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    timeout: 60_000,
+    windowsHide: true,
+    env: { ...process.env, PATH: '' },
+  });
+  assert.equal(result.status, 2, `a missing executable exited ${result.status}, not 2: ${result.stderr}`);
+  assert.match(result.stderr, /harness cannot run/, 'the setup error was not named');
+  assert.equal(result.stdout, '', 'a report was printed for a harness that could not run');
 });
 
 test('the eol check catches a CRLF index entry and tolerates an LF one', () => {

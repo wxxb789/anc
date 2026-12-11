@@ -9,7 +9,7 @@
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { accessSync, constants, readdirSync, statSync } from 'node:fs';
-import { dirname, extname, join, resolve } from 'node:path';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 
 export interface ResolvedExecutable {
   readonly path: string;
@@ -46,20 +46,34 @@ export class UnsafeShimArgumentsError extends Error {
   }
 }
 
+export interface Invocation {
+  readonly file: string;
+  readonly args: readonly string[];
+  /** Whether Node must hand the arguments to `cmd.exe` exactly as written. */
+  readonly verbatim: boolean;
+}
+
 const WINDOWS_DEFAULT_PATHEXT = '.COM;.EXE;.BAT;.CMD';
 const SHIM_EXTENSIONS: Readonly<Record<string, true>> = { '.bat': true, '.cmd': true };
 const CMD_METACHARACTERS = /[&|<>^%!"\r\n]/;
-const CREATE_NO_WINDOW = 0x0800_0000;
 const CAPTURE_LIMIT = 256 * 1024;
 const TERMINATION_GRACE_MS = 5_000;
 
-/** Look up an environment variable whose spelling a host may case differently. */
+/**
+ * Look up an environment variable whose spelling a host may case differently.
+ *
+ * An exact-case entry wins, so a caller's `PATH` is not shadowed by the
+ * `Path` Windows already had in `process.env`; otherwise the last
+ * case-insensitive entry wins, matching what the Windows loader does.
+ */
 export function environmentValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  if (Object.hasOwn(env, name)) return env[name];
   const wanted = name.toLowerCase();
+  let found: string | undefined;
   for (const [key, value] of Object.entries(env)) {
-    if (key.toLowerCase() === wanted && value !== undefined && value !== '') return value;
+    if (key.toLowerCase() === wanted) found = value;
   }
-  return undefined;
+  return found;
 }
 
 /** Split a search path, dropping the quotes a Windows installer may leave in it. */
@@ -84,10 +98,19 @@ function windowsExtensions(env: NodeJS.ProcessEnv): string[] {
     .map((extension) => (extension.startsWith('.') ? extension : `.${extension}`));
 }
 
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function isExecutableFile(path: string): boolean {
   try {
+    if (!statSync(path).isFile()) return false;
     accessSync(path, constants.X_OK);
-    return statSync(path).isFile();
+    return true;
   } catch {
     return false;
   }
@@ -127,10 +150,13 @@ export function resolveExecutable(
   const existing = (candidate: string): string | undefined => {
     if (!windows) return isExecutableFile(candidate) ? candidate : undefined;
     const directory = dirname(candidate);
-    const wanted = candidate.slice(directory.length + 1).toLowerCase();
-    return listing(directory)?.find((entry) => entry.toLowerCase() === wanted) === undefined
-      ? undefined
-      : join(directory, candidate.slice(directory.length + 1));
+    const wanted = basename(candidate).toLowerCase();
+    const entry = listing(directory)?.find((name) => name.toLowerCase() === wanted);
+    if (entry === undefined) return undefined;
+    // The listing carries the real casing, which is what must be executed;
+    // `isFile` keeps a directory named `foo.cmd` from being run as one.
+    const actual = join(directory, entry);
+    return isFile(actual) ? actual : undefined;
   };
 
   const explicit = name.includes('/') || name.includes('\\');
@@ -156,16 +182,25 @@ export function quoteForCmd(value: string): string {
   return /[\s&|<>^]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
 }
 
-function invocationFor(
+export function buildInvocation(
   resolved: ResolvedExecutable,
   args: readonly string[],
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
-): { readonly file: string; readonly args: readonly string[] } {
-  if (platform !== 'win32' || resolved.kind === 'native') return { file: resolved.path, args };
+): Invocation {
+  if (platform !== 'win32' || resolved.kind === 'native') {
+    return { file: resolved.path, args, verbatim: false };
+  }
   assertCmdSafeArguments(args);
   const line = [quoteForCmd(resolved.path), ...args.map(quoteForCmd)].join(' ');
-  return { file: environmentValue(env, 'ComSpec') ?? 'cmd.exe', args: ['/d', '/c', line] };
+  // `/s` with one pair of outer quotes is the form cmd.exe strips back to the
+  // command it should run; without both, a shim path or argument containing a
+  // space is split. `windowsVerbatimArguments` stops Node quoting it again.
+  return {
+    file: environmentValue(env, 'ComSpec') ?? 'cmd.exe',
+    args: ['/d', '/s', '/c', `"${line}"`],
+    verbatim: true,
+  };
 }
 
 function killProcessTree(child: ChildProcess, platform: NodeJS.Platform): void {
@@ -209,7 +244,7 @@ export async function runCommand(options: CommandOptions): Promise<CommandOutcom
   const platform = process.platform;
   const resolved = resolveExecutable(options.command[0]!, { env, platform });
   if (resolved === undefined) throw new MissingExecutableError(options.command[0]!);
-  const invocation = invocationFor(resolved, options.command.slice(1), env, platform);
+  const invocation = buildInvocation(resolved, options.command.slice(1), env, platform);
   const { promise, resolve: settle } = Promise.withResolvers<CommandOutcome>();
 
   const child = spawn(invocation.file, [...invocation.args], {
@@ -218,7 +253,7 @@ export async function runCommand(options: CommandOptions): Promise<CommandOutcom
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
     detached: platform !== 'win32',
-    ...(platform === 'win32' ? { creationFlags: CREATE_NO_WINDOW } : {}),
+    windowsVerbatimArguments: invocation.verbatim,
   });
 
   let output = '';
@@ -270,7 +305,7 @@ export function runCommandSync(options: CommandOptions): CommandOutcome {
   const platform = process.platform;
   const resolved = resolveExecutable(options.command[0]!, { env, platform });
   if (resolved === undefined) throw new MissingExecutableError(options.command[0]!);
-  const invocation = invocationFor(resolved, options.command.slice(1), env, platform);
+  const invocation = buildInvocation(resolved, options.command.slice(1), env, platform);
   const result = spawnSync(invocation.file, [...invocation.args], {
     cwd: options.cwd,
     env,
@@ -278,7 +313,7 @@ export function runCommandSync(options: CommandOptions): CommandOutcome {
     timeout: options.timeoutMs,
     maxBuffer: CAPTURE_LIMIT,
     windowsHide: true,
-    ...(platform === 'win32' ? { creationFlags: CREATE_NO_WINDOW } : {}),
+    windowsVerbatimArguments: invocation.verbatim,
   });
   const timedOut = result.error !== undefined && (result.error as NodeJS.ErrnoException).code === 'ETIMEDOUT';
   return {

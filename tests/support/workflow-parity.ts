@@ -115,18 +115,30 @@ export function invokesGate(
     .some((word) => tools.has(word) || checkIds.includes(word));
 }
 
+/** Lowercase an expression's payload so `${{ False }}` reads as `false`. */
+function normalizedCondition(value: string): string {
+  return value
+    .trim()
+    .replace(/^\$\{\{/, '')
+    .replace(/\}\}$/, '')
+    .trim()
+    .toLowerCase();
+}
+
 function refuseDisabled(container: Record<string, unknown>, where: string): void {
   const condition = container['if'];
   const falsy =
     condition === false ||
-    (typeof condition === 'string' &&
-      (condition.trim().toLowerCase() === 'false' || /^\$\{\{\s*false\s*\}\}$/.test(condition.trim())));
-  if (falsy) throw new Error(`${where}: is disabled with \`if: false\``);
+    condition === 0 ||
+    (typeof condition === 'string' && ['false', '0'].includes(normalizedCondition(condition)));
+  if (falsy) throw new Error(`${where}: is disabled with \`if: ${String(condition)}\``);
 
   const continueOnError = container['continue-on-error'];
-  if (continueOnError === true || continueOnError === 'true') {
-    throw new Error(`${where}: sets continue-on-error, so its failure passes`);
-  }
+  const truthy =
+    continueOnError === true ||
+    continueOnError === 1 ||
+    (typeof continueOnError === 'string' && ['true', '1'].includes(normalizedCondition(continueOnError)));
+  if (truthy) throw new Error(`${where}: sets continue-on-error (${String(continueOnError)}), so its failure passes`);
 }
 
 /**

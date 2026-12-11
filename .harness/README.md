@@ -41,20 +41,20 @@ default, so a `SKIP`/`BOUNDARY` from a required check is rewritten to `FAIL`
 before anything is counted; a run that executed nothing is `FAIL`. Optional
 checks would render as `GATE: PASS (partial: <ids>)` — none are declared today.
 Output is slowest-first timing, bounded failure text, and a final `GATE:` line.
-Exit codes: `0` pass, `1` failure, `2` usage or setup error (including an
-executable missing from `PATH`, which fails closed rather than skipping).
+Exit codes: `0` pass, `1` a required check failed, `2` usage error or the harness
+cannot run — a missing required executable fails closed instead of skipping.
 
 ## Windows
 
 No `shell: true`: every child gets an argv array. Executables resolve through
 `PATHEXT` (case-insensitive `Path`/`PATHEXT`, quotes stripped) and never by
 appending `.exe`; an extensionless shim is never chosen ahead of the `PATHEXT`
-entry. A `.cmd`/`.bat` shim is invoked through `cmd.exe` only after every
-argument is rejected if it carries `& | < > ^ % ! "` or a newline. Each check
-has a hard deadline, and a timeout terminates the whole tree
-(`taskkill /PID <pid> /T /F`); child output is normalized CRLF → LF. CI is
-Linux-only, so Windows behavior rests on the portable fixtures in
-`tests/harness.test.ts`.
+entry. A `.cmd`/`.bat` shim runs through `cmd.exe /d /s /c` with one quoted
+command line and `windowsVerbatimArguments`, so a shim path or argument with
+spaces survives; arguments carrying `& | < > ^ % ! "` or a newline are refused
+first. Each check has a hard deadline, and a timeout terminates the whole tree
+(`taskkill /PID <pid> /T /F`); output is normalized CRLF → LF. CI is Linux-only,
+so Windows behavior rests on the portable fixtures in `tests/harness.test.ts`.
 
 ## Why `scripts/` stays
 

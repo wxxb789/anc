@@ -109,7 +109,7 @@ function lineEndingCheck(context: CheckContext): CheckOutcome {
     }
     return { status: 'PASS', detail: `${trackedFiles} tracked files, all LF` };
   } catch (error) {
-    if (error instanceof MissingExecutableError) return { status: 'BOUNDARY', detail: 'git is not on PATH' };
+    if (error instanceof MissingExecutableError) throw error;
     return { status: 'FAIL', detail: error instanceof Error ? error.message : String(error) };
   }
 }
@@ -209,6 +209,9 @@ export async function runChecks(ids: readonly string[], env: NodeJS.ProcessEnv):
     try {
       outcome = await definition.run({ root: REPO_ROOT, env });
     } catch (error) {
+      // A missing executable is the harness being unable to run, not a check
+      // failing: reporting it as `FAIL` would exit 1 and hide the setup error.
+      if (error instanceof MissingExecutableError) throw error;
       outcome = { status: 'FAIL', detail: error instanceof Error ? error.message : String(error) };
     }
     results.push({
@@ -321,7 +324,14 @@ export async function main(argv: readonly string[], env: NodeJS.ProcessEnv = pro
     return 0;
   }
 
-  const results = await runChecks(GROUPS[parsed.options.group] ?? [], env);
+  let results: CheckResult[];
+  try {
+    results = await runChecks(GROUPS[parsed.options.group] ?? [], env);
+  } catch (error) {
+    if (!(error instanceof MissingExecutableError)) throw error;
+    process.stderr.write(`harness cannot run: ${error.message}\n`);
+    return 2;
+  }
   const evaluation = evaluate(results);
   process.stdout.write(`${parsed.options.json ? formatJson(evaluation) : formatHuman(evaluation)}\n`);
   return evaluation.ok ? 0 : 1;
