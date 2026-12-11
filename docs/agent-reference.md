@@ -78,12 +78,13 @@ not require an external binary. Both relationships are gated. Cloudflare Pages
 is one deployment target among several and builds nothing this repository owns;
 see [`docs/adoption.md`](adoption.md) for hosting.
 
-`pnpm run verify` is a one-line pointer to `node .harness/check.ts`. The harness
-owns the check ids and order (`lint`, `check`, `scan-secrets`, `test`, `eol`),
-the verdict rules, `--list`, and `--json`; [`.harness/README.md`](../.harness/README.md)
-documents its commands and Windows behavior. `scripts/` remains product runtime
-and build code because `package.json:files` publishes it and `bin/anc.mjs`
-imports it — only repository harness code lives under `.harness/`.
+`pnpm run verify` is a one-line pointer to `bun run .harness/check.ts`. The
+harness owns the check ids and order (`lint`, `check`, `harness-test`,
+`scan-secrets`, `test`, `eol`), the verdict rules, `--list`, and `--json`;
+[`.harness/README.md`](../.harness/README.md) documents its commands and Windows
+behavior. `scripts/` remains product runtime and build code because
+`package.json:files` publishes it and `bin/anc.mjs` imports it — only repository
+harness code lives under `.harness/`.
 
 CI (`.github/workflows/verify.yml`) runs `pnpm run verify` rather than restating
 its steps so the two cannot drift; `tests/verify.test.ts` parses that workflow

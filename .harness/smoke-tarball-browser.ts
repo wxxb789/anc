@@ -29,6 +29,7 @@ import {
   PNG_TRANSPARENT,
   PNG_UNICODE,
 } from '../tests/support/media.ts';
+import { productNode } from './lib/process.ts';
 
 export function assertSmoke(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -355,7 +356,7 @@ async function checkStaticFallback(browser: Browser, server: ServedSite): Promis
 /** Verify the installed `anc preview` command serves the built foreign output on loopback. */
 export async function checkShippedPreview(binary: string, scratch: string): Promise<void> {
   const preview = spawn(
-    process.execPath,
+    productNode(),
     [binary, 'preview', '--dist', 'dist', '--port', '0'],
     { cwd: scratch, stdio: ['ignore', 'pipe', 'pipe'] },
   );

@@ -1,20 +1,25 @@
 /**
  * Self-tests for `.harness/check.ts`.
  *
- * `pnpm run verify` runs these, so the runner's own contract is gated by the
- * runner: root resolution from a foreign cwd, the `--json` schema, usage errors
- * that must exit `2` without running anything, the required-set rewrite, and the
- * Windows `PATHEXT`/shim rules as portable fixtures. Fixture names are
- * lowercase except the one that proves a resolved path keeps its on-disk case.
+ * `bun run .harness/check.ts` gates them as its `harness-test` check, so the
+ * runner's own contract is gated by the runner: root resolution from a foreign
+ * cwd, the `--json` schema, usage errors that must exit `2` without running
+ * anything, the required-set rewrite, and the Windows `PATHEXT`/shim rules as
+ * portable fixtures. Fixture names are lowercase except the one that proves a
+ * resolved path keeps its on-disk case.
+ *
+ * `node:test` rather than `bun:test`, deliberately: the assertions typecheck
+ * against the pinned `@types/node`, so `astro check` covers them without a
+ * second ambient type surface, and `bun test` is the runner that executes them.
  */
 
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
-import { test } from 'vitest';
+import { test } from 'node:test';
 
 import {
   CHECKS,
@@ -25,21 +30,23 @@ import {
   UsageError,
   type CheckResult,
   type CheckStatus,
-} from '../.harness/check.ts';
-import { findLineEndingViolations } from '../.harness/lib/eol.ts';
+} from '../check.ts';
+import { findLineEndingViolations } from '../lib/eol.ts';
 import {
   assertCmdSafeArguments,
   buildInvocation,
   environmentValue,
+  MissingExecutableError,
+  productNode,
   quoteForCmd,
   resolveExecutable,
   runCommand,
   runCommandSync,
   splitSearchPath,
   UnsafeShimArgumentsError,
-} from '../.harness/lib/process.ts';
+} from '../lib/process.ts';
 
-const ROOT = fileURLToPath(new URL('../', import.meta.url));
+const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const RUNNER = join(ROOT, '.harness', 'check.ts');
 const CHECK_IDS = CHECKS.map((check) => check.id);
 
@@ -58,7 +65,7 @@ function scratch(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
 }
 
-test('the runner resolves the repository root from its own file, not the caller cwd', () => {
+test('the runner resolves the repository root from its own file, not the caller cwd', { timeout: 240_000 }, () => {
   const repository = scratch('anc-harness-foreign-');
   try {
     for (const cwd of [ROOT, join(ROOT, 'tests'), tmpdir(), repository]) {
@@ -71,7 +78,7 @@ test('the runner resolves the repository root from its own file, not the caller 
   }
 });
 
-test('--json emits one object with the documented schema', () => {
+test('--json emits one object with the documented schema', { timeout: 240_000 }, () => {
   const run = harness(['--json', '--group', 'fast'], tmpdir());
   assert.equal(run.status, 0, `--json --group fast failed: ${run.stderr}`);
   const payload = JSON.parse(run.stdout) as {
@@ -92,7 +99,7 @@ test('--json emits one object with the documented schema', () => {
   }
 });
 
-test('a malformed invocation prints usage and exits 2 without running a check', () => {
+test('a malformed invocation prints usage and exits 2 without running a check', { timeout: 240_000 }, () => {
   const cases: readonly string[][] = [
     ['--help', '--bogus'],
     ['--bogus'],
@@ -229,7 +236,7 @@ test('a .cmd shim refuses an argument cmd.exe would reinterpret', () => {
   assert.equal(quoteForCmd('with space'), '"with space"');
 });
 
-test('a .cmd shim runs with spaces in its path and in its argument', () => {
+test('a .cmd shim runs with spaces in its path and in its argument', { timeout: 60_000 }, () => {
   const parent = scratch('anc-harness-cmd-');
   try {
     const directory = join(parent, 'probe with space');
@@ -266,6 +273,20 @@ test('a .cmd shim runs with spaces in its path and in its argument', () => {
   }
 });
 
+test('the packaged smoke resolves Node rather than the harness interpreter', { timeout: 60_000 }, () => {
+  const node = productNode();
+  assert.match(
+    basename(node).toLowerCase(),
+    /^node(?:\.exe)?$/,
+    `productNode returned ${node}, which is not a Node executable`,
+  );
+  const probe = runCommandSync({ command: [node, '--version'], cwd: ROOT, timeoutMs: 60_000 });
+  assert.equal(probe.status, 0, `the resolved Node is not runnable:\n${probe.output}`);
+  // Bun prints `1.4.5`; Node prints `v26.15.0`.
+  assert.match(probe.output.trim(), /^v\d+\.\d+\.\d+/, `the resolved executable is not Node: ${probe.output.trim()}`);
+  assert.throws(() => productNode({}), MissingExecutableError, 'a PATH without node resolved one anyway');
+});
+
 test('an exact-case environment entry wins over a case-shifted duplicate', () => {
   assert.equal(environmentValue({ Path: 'A', PATH: 'B' }, 'PATH'), 'B');
   assert.equal(environmentValue({ path: 'A', Path: 'B' }, 'PATH'), 'B');
@@ -273,7 +294,7 @@ test('an exact-case environment entry wins over a case-shifted duplicate', () =>
   assert.equal(environmentValue({}, 'PATH'), undefined);
 });
 
-test('a running check installs, then removes, its termination listeners', async () => {
+test('a running check installs, then removes, its termination listeners', { timeout: 60_000 }, async () => {
   const sigint = process.listenerCount('SIGINT');
   const sigterm = process.listenerCount('SIGTERM');
   const pending = runCommand({
@@ -292,7 +313,7 @@ test('a running check installs, then removes, its termination listeners', async 
   assert.equal(process.listenerCount('SIGTERM'), sigterm, 'the SIGTERM listener leaked after the child exited');
 });
 
-test('a missing required executable is a harness error, not a failed check', () => {
+test('a missing required executable is a harness error, not a failed check', { timeout: 120_000 }, () => {
   const result = spawnSync(process.execPath, [RUNNER, '--group', 'fast'], {
     cwd: ROOT,
     encoding: 'utf8',
@@ -305,7 +326,7 @@ test('a missing required executable is a harness error, not a failed check', () 
   assert.equal(result.stdout, '', 'a report was printed for a harness that could not run');
 });
 
-test('the eol check catches a CRLF index entry and tolerates an LF one', () => {
+test('the eol check catches a CRLF index entry and tolerates an LF one', { timeout: 60_000 }, () => {
   const repository = scratch('anc-harness-eol-');
   try {
     const git = (args: string[]): void => {
@@ -342,4 +363,11 @@ test('the registry is non-empty and every check has a title and a bound', () => 
     assert.ok(check.title.length > 0 && check.timeoutMs > 0, `${check.id} has no title or no timeout`);
   }
   assert.equal(CHECKS.some((check) => check.id === 'scan-secrets'), true, 'the secret scan is no longer a registered gate');
+  // The Bun-only edge of this directory: without a check that spawns it, these
+  // self-tests would be runnable by hand and by nothing else.
+  assert.deepEqual(
+    CHECKS.find((check) => check.id === 'harness-test')?.command,
+    ['bun', 'test', './.harness/tests'],
+    'nothing in the gate runs `bun test` over .harness/tests',
+  );
 });

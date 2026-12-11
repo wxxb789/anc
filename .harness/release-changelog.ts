@@ -104,7 +104,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const version = args.find((argument) => !argument.startsWith('--'));
   try {
     if (version === undefined || !SEMVER.test(version)) {
-      throw new Error('usage: node .harness/release-changelog.ts <version> [--check]');
+      throw new Error('usage: bun run .harness/release-changelog.ts <version> [--check]');
     }
     const promoted = promoteUnreleased(readFileSync(CHANGELOG, 'utf8'), {
       version,

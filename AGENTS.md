@@ -91,7 +91,7 @@ personal identity, or author-specific defaults (see
 
 ```bash
 pnpm run build          # Astro + Pagefind + output inventory + residue scan
-pnpm run verify         # full gate: node .harness/check.ts
+pnpm run verify         # full gate: bun run .harness/check.ts
 pnpm run build:fixture  # 32-note corpus un-skipping multi-entry gates
 pnpm run pack:tarball   # compile TS to JS and pack installable tarball
 pnpm run smoke:tarball  # end-to-end foreign-repo install + release build gate
@@ -99,7 +99,7 @@ pnpm run preview        # astro preview over this repo's dist/ (not shipped CLI)
 ```
 
 - **Harness:** repo-only checks live in [`.harness/`](.harness/README.md) and
-  `pnpm run verify` is a one-line pointer to `node .harness/check.ts`. The
+  `pnpm run verify` is a one-line pointer to `bun run .harness/check.ts`. The
   runner owns the check order, the `PASS`/`FAIL`/`SKIP`/`BOUNDARY` verdict,
   `--list`, and `--json`. `scripts/` stays product runtime and build code that
   the published tarball ships (`bin/anc.mjs` imports it); do not move those

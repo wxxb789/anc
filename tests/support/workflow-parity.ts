@@ -84,13 +84,23 @@ export function parseWorkflow(text: string, path: string): WorkflowDocument {
   return { name: document['name'], permissions: document['permissions'], jobs, steps };
 }
 
+/**
+ * Runtimes that only launch the command named after them.
+ *
+ * Excluding them is what keeps `gateTools` about the tools a gate is built
+ * from: `bun` appearing in a script body would otherwise make every workflow
+ * line mentioning Bun look like a gate, and `bun` is now the harness runner
+ * rather than a tool any gate calls.
+ */
+const SCRIPT_RUNNERS: Readonly<Record<string, true>> = { pnpm: true, node: true, bun: true };
+
 /** The executables this project's gates are built from, derived from the manifest. */
 function gateTools(scripts: Readonly<Record<string, string>>): Set<string> {
   return new Set(
     Object.values(scripts)
       .flatMap((body) => body.split('&&'))
       .map((link) => link.trim().split(/\s+/)[0])
-      .filter((tool): tool is string => tool !== undefined && tool !== '' && tool !== 'pnpm' && tool !== 'node'),
+      .filter((tool): tool is string => tool !== undefined && tool !== '' && SCRIPT_RUNNERS[tool] !== true),
   );
 }
 
@@ -106,8 +116,14 @@ export function invokesGate(
   scripts: Readonly<Record<string, string>>,
   checkIds: readonly string[],
 ): boolean {
-  if (/\bnode\s+(?:\.harness|scripts)\//.test(command)) return true;
-  const named = /\bpnpm\s+(?:run\s+|exec\s+)?([\w:.-]+)/.exec(command)?.[1];
+  // A harness or build entrypoint named at the source.
+  if (/\b(?:node|bun)\s+(?:run\s+)?(?:\.harness|scripts)\//.test(command)) return true;
+  // `bun test` takes the directory as an argument, so the self-test runner never
+  // follows the runtime directly and the rule above cannot see it.
+  if (/\bbun\s+test\b[^\n]*\.harness\//.test(command)) return true;
+  // A package script launched by name. Both runners read the same manifest, so
+  // `bun run lint` and `pnpm run lint` are the same restatement.
+  const named = /\b(?:pnpm|bun)\s+(?:run\s+|exec\s+)?([\w:.-]+)/.exec(command)?.[1];
   if (named !== undefined && named !== 'verify' && Object.hasOwn(scripts, named)) return true;
   const tools = gateTools(scripts);
   return command
