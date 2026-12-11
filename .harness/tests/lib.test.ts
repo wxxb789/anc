@@ -3,7 +3,7 @@
  * temp-file timeout/tree-kill, EOL scanning, lockfile hygiene, and gitleaks).
  */
 
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { findLineEndingViolations } from '../lib/eol.ts';
-import { runRepoGitleaks } from '../lib/gitleaks.ts';
+import { runRepoGitleaks, stageRepoFilesForGitleaks } from '../lib/gitleaks.ts';
 import { scanLockfileHygiene } from '../lib/lockfile.ts';
 import {
   assertCmdSafeArguments,
@@ -26,6 +26,12 @@ import {
   splitSearchPath,
   UnsafeShimArgumentsError,
 } from '../lib/process.ts';
+import {
+  probeVersion,
+  resolveTarget,
+  tarExecutable,
+  verifyChecksum,
+} from '../../.github/scripts/install-gitleaks.ts';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -79,14 +85,27 @@ test('a Windows check resolves PATHEXT shims instead of a bare name or a guessed
 
 test('a .cmd shim refuses cmd.exe metacharacters and quotes spaces and ,;= delimiters', () => {
   assert.doesNotThrow(() => assertCmdSafeArguments(['run', 'lint', '--max-warnings', '0', 'a,b;c=d']));
-  for (const argument of ['a&b', 'x|y', 'a<b', 'a>b', 'a^b', '%PATH%', 'a!b', 'a"b', 'a\nb']) {
+  for (const argument of ['a&b', 'x|y', 'a<b', 'a>b', 'a^b', '%PATH%', 'a!b', 'a"b', 'a\nb', 'a\rb', 'a\0b']) {
     assert.throws(() => assertCmdSafeArguments([argument]), UnsafeShimArgumentsError);
+    assert.throws(
+      () => buildInvocation({ path: `C:\\dir\\${argument}\\tool.cmd`, kind: 'shim' }, ['ok'], {}, 'win32'),
+      UnsafeShimArgumentsError,
+    );
   }
   assert.equal(quoteForCmd('plain'), 'plain');
+  assert.equal(quoteForCmd(''), '""');
   assert.equal(quoteForCmd('with space'), '"with space"');
   assert.equal(quoteForCmd('a,b'), '"a,b"');
   assert.equal(quoteForCmd('a;b'), '"a;b"');
   assert.equal(quoteForCmd('a=b'), '"a=b"');
+
+  const emptyArgInvocation = buildInvocation(
+    { path: 'C:\\tools\\tool.cmd', kind: 'shim' },
+    ['', 'plain'],
+    { ComSpec: 'cmd.exe' },
+    'win32',
+  );
+  assert.equal(emptyArgInvocation.args[3], '"C:\\tools\\tool.cmd "" plain"');
 });
 
 test('a .cmd shim runs with spaces and ,;= delimiters in its path and argument', { timeout: 60_000 }, () => {
@@ -158,33 +177,64 @@ test('runCommand enforces timeouts and preserves pre-timeout temp-file output', 
   assert.equal(outcome.timedOut, true);
   assert.equal(outcome.status, null);
   assert.match(outcome.output, /BEFORE_TIMEOUT/);
+  assert.equal(outcome.truncated, false);
 });
 
-test('the eol check catches a CRLF index entry and tolerates an LF one', { timeout: 60_000 }, () => {
+test('runCommand reports truncation and preserves full output when maxOutputBytes is Infinity', { timeout: 60_000 }, async () => {
+  const script = 'process.stdout.write("HEAD\\n" + "x".repeat(4096) + "\\nTAIL\\n");';
+  const capped = await runCommand({
+    command: [process.execPath, '-e', script],
+    cwd: ROOT,
+    timeoutMs: 30_000,
+    maxOutputBytes: 256,
+  });
+  assert.equal(capped.status, 0);
+  assert.equal(capped.truncated, true);
+  assert.match(capped.output, /TAIL/);
+  assert.ok(!capped.output.includes('HEAD'));
+
+  const full = await runCommand({
+    command: [process.execPath, '-e', script],
+    cwd: ROOT,
+    timeoutMs: 30_000,
+    maxOutputBytes: Number.POSITIVE_INFINITY,
+  });
+  assert.equal(full.status, 0);
+  assert.equal(full.truncated, false);
+  assert.match(full.output, /^HEAD\n/);
+  assert.match(full.output, /\nTAIL\n$/);
+});
+
+test('the eol check catches a CRLF index entry, tolerates LF, and fails closed on truncation', { timeout: 60_000 }, async () => {
   const repository = scratch('anc-harness-eol-');
   try {
-    const git = (args: string[]): void => {
-      const outcome = runCommandSync({ command: ['git', ...args], cwd: repository, timeoutMs: 60_000 });
+    const git = async (args: string[]): Promise<void> => {
+      const outcome = await runCommand({ command: ['git', ...args], cwd: repository, timeoutMs: 60_000 });
       assert.equal(outcome.status, 0, `git ${args.join(' ')} failed:\n${outcome.output}`);
     };
-    git(['init', '-q']);
+    await git(['init', '-q']);
     writeFileSync(join(repository, '.gitattributes'), '* -text\n', 'utf8');
     writeFileSync(join(repository, 'crlf.txt'), 'first\r\nsecond\r\n', 'utf8');
-    git(['add', '-A']);
+    await git(['add', '-A']);
 
-    const failing = findLineEndingViolations(repository);
+    const failing = await findLineEndingViolations(repository);
     assert.ok(failing.trackedFiles >= 2);
     assert.ok(failing.violations.some((violation) => violation.includes('crlf.txt')));
 
+    await assert.rejects(
+      () => findLineEndingViolations(repository, { maxOutputBytes: 10 }),
+      /truncated/i,
+    );
+
     writeFileSync(join(repository, 'crlf.txt'), 'first\nsecond\n', 'utf8');
-    git(['add', '-A']);
-    assert.deepEqual(findLineEndingViolations(repository).violations, []);
+    await git(['add', '-A']);
+    assert.deepEqual((await findLineEndingViolations(repository)).violations, []);
   } finally {
     rmSync(repository, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
-test('lockfile-hygiene rejects corporate mirrors, sha1- hashes, and missing lockfiles', () => {
+test('lockfile-hygiene rejects corporate mirrors, sha1- hashes, non-npmjs tarballs, and missing lockfiles', () => {
   const clean = scanLockfileHygiene(ROOT);
   assert.ok(clean.filesScanned >= 1);
   assert.deepEqual(clean.violations, []);
@@ -196,10 +246,16 @@ test('lockfile-hygiene rejects corporate mirrors, sha1- hashes, and missing lock
       join(dir, 'pnpm-lock.yaml'),
       [
         'lockfileVersion: 9.0',
+        '  tarball: https://registry.npmjs.org/ok/-/ok-1.0.0.tgz',
         '  tarball: https://contoso.visualstudio.com/npm/pkg.tgz',
         '  tarball: https://pkgs.dev.azure.com/org/pkg.tgz',
         '  tarball: https://dev.azure.com/org/pkg.tgz',
         '  tarball: https://packagefeedproxy.example/pkg.tgz',
+        '  tarball: https://evil.example.org/pkg.tgz',
+        '  tarball: >-',
+        '    https://mirror.example.net/multiline.tgz',
+        '  tarball:',
+        '    https://registry.npmjs.org/multiline-ok/-/ok-1.0.0.tgz',
         '  integrity: sha1-tbcaJaTRavokglkt36YvzMYLx9E=',
         '  integrity: sha512-valid==',
       ].join('\n'),
@@ -207,14 +263,24 @@ test('lockfile-hygiene rejects corporate mirrors, sha1- hashes, and missing lock
     );
     const bad = scanLockfileHygiene(dir);
     assert.equal(bad.filesScanned, 1);
-    assert.equal(bad.violations.length, 5, `expected 5 violations, got: ${bad.violations.join('; ')}`);
+    assert.ok(bad.violations.some((v) => v.includes('visualstudio.com')));
+    assert.ok(bad.violations.some((v) => v.includes('pkgs.dev.azure.com')));
+    assert.ok(bad.violations.some((v) => v.includes('(dev.azure.com)')));
+    assert.ok(bad.violations.some((v) => v.includes('packagefeedproxy')));
+    assert.ok(bad.violations.some((v) => v.includes('sha1-')));
+    assert.ok(bad.violations.some((v) => v.includes('evil.example.org/pkg.tgz')));
+    assert.ok(bad.violations.some((v) => v.includes('mirror.example.net/multiline.tgz')));
+    assert.ok(!bad.violations.some((v) => v.includes('/ok/-/ok-1.0.0.tgz')));
+    assert.ok(!bad.violations.some((v) => v.includes('/multiline-ok/-/ok-1.0.0.tgz')));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('gitleaks check fails closed on missing .gitleaks.toml and respects CI vs local when absent', async () => {
+test('gitleaks check stages git ls-files, skips gitignored secrets, fails on 0 files/escaping symlinks, and redacts findings', { timeout: 60_000 }, async () => {
   const dir = scratch('anc-harness-gitleaks-');
+  const outside = scratch('anc-harness-outside-');
+  const stage = scratch('anc-harness-stage-');
   try {
     const missingCfg = await runRepoGitleaks(dir, { env: { PATH: '' } });
     assert.equal(missingCfg.status, 'FAIL');
@@ -227,6 +293,91 @@ test('gitleaks check fails closed on missing .gitleaks.toml and respects CI vs l
     const ciMissingBin = await runRepoGitleaks(dir, { env: { CI: 'true', PATH: '', Path: '' } });
     assert.equal(ciMissingBin.status, 'FAIL');
     assert.match(ciMissingBin.detail, /CI=true/);
+
+    const git = async (args: string[]): Promise<void> => {
+      const res = await runCommand({ command: ['git', ...args], cwd: dir, timeoutMs: 30_000 });
+      assert.equal(res.status, 0, res.output);
+    };
+    await git(['init', '-q']);
+    writeFileSync(join(dir, '.gitignore'), 'ignored-secret.txt\n', 'utf8');
+    const secret = 'ghp_4fJ9xQ2mN7vL5sT8yR1cW6kP3dH0bA9eZ7uC';
+    writeFileSync(join(dir, 'ignored-secret.txt'), `token=${secret}\n`, 'utf8');
+    writeFileSync(join(dir, 'clean.txt'), 'hello world\n', 'utf8');
+
+    const staged = await stageRepoFilesForGitleaks(dir, stage);
+    assert.ok(staged.stagedCount >= 2);
+    assert.deepEqual(staged.escapedSymlinks, []);
+    assert.ok(existsSync(join(stage, 'clean.txt')));
+    assert.ok(!existsSync(join(stage, 'ignored-secret.txt')));
+
+    // Escaping symlink detection (skip assertion only if OS denies symlink creation without privilege).
+    writeFileSync(join(outside, 'external.txt'), 'outside\n', 'utf8');
+    let symlinkCreated = false;
+    try {
+      symlinkSync(join(outside, 'external.txt'), join(dir, 'escape-link.txt'));
+      symlinkCreated = true;
+    } catch { /* Windows without Developer Mode */ }
+    if (symlinkCreated) {
+      const escStage = scratch('anc-harness-stage-esc-');
+      try {
+        const escaped = await stageRepoFilesForGitleaks(dir, escStage);
+        assert.ok(escaped.escapedSymlinks.includes('escape-link.txt'));
+      } finally {
+        rmSync(escStage, { recursive: true, force: true });
+      }
+      rmSync(join(dir, 'escape-link.txt'), { force: true });
+    }
+
+    if (resolveExecutable('gitleaks') !== undefined) {
+      const cleanOutcome = await runRepoGitleaks(dir);
+      assert.equal(cleanOutcome.status, 'PASS', cleanOutcome.output ?? cleanOutcome.detail);
+
+      // Empty repo (0 tracked/unignored files) must fail closed.
+      const emptyRepo = scratch('anc-harness-gitleaks-empty-');
+      try {
+        const initEmpty = await runCommand({ command: ['git', 'init', '-q'], cwd: emptyRepo, timeoutMs: 30_000 });
+        assert.equal(initEmpty.status, 0);
+        writeFileSync(join(emptyRepo, '.gitleaks.toml'), '[extend]\nuseDefault = true\n', 'utf8');
+        writeFileSync(join(emptyRepo, '.gitignore'), '*\n', 'utf8');
+        const emptyOutcome = await runRepoGitleaks(emptyRepo);
+        assert.equal(emptyOutcome.status, 'FAIL');
+        assert.match(emptyOutcome.detail, /0 files/);
+      } finally {
+        rmSync(emptyRepo, { recursive: true, force: true });
+      }
+
+      // Tracked leak must fail with redacted diagnostics naming rule & file, never the secret.
+      writeFileSync(join(dir, 'leaked.txt'), `token=${secret}\n`, 'utf8');
+      const leakOutcome = await runRepoGitleaks(dir);
+      assert.equal(leakOutcome.status, 'FAIL');
+      assert.ok((leakOutcome.output ?? '').includes('github-pat'), `expected redacted rule output, got: ${leakOutcome.output}`);
+      assert.ok((leakOutcome.output ?? '').includes('leaked.txt'), `expected filename in output, got: ${leakOutcome.output}`);
+      assert.ok(!(leakOutcome.output ?? '').includes(secret), 'secret leaked into diagnostics');
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+    rmSync(stage, { recursive: true, force: true });
+  }
+});
+
+test('install-gitleaks.ts resolves targets, checks SHA-256, probes safely, and uses System32 tar.exe on Windows', () => {
+  assert.equal(resolveTarget('linux', 'x64').archive, 'gitleaks_8.30.1_linux_x64.tar.gz');
+  assert.equal(resolveTarget('linux', 'arm64').archive, 'gitleaks_8.30.1_linux_arm64.tar.gz');
+  assert.equal(resolveTarget('win32', 'x64').archive, 'gitleaks_8.30.1_windows_x64.zip');
+  assert.throws(() => resolveTarget('freebsd', 'x64'), /does not support/);
+
+  assert.equal(tarExecutable('linux', {}), 'tar');
+  assert.equal(tarExecutable('win32', { SystemRoot: 'C:\\Windows' }), join('C:\\Windows', 'System32', 'tar.exe'));
+  assert.equal(probeVersion(join(ROOT, 'definitely-missing-gitleaks-bin')), undefined);
+
+  const dir = scratch('anc-harness-gl-inst-');
+  try {
+    const file = join(dir, 'payload.bin');
+    writeFileSync(file, 'abc', 'utf8');
+    const expected = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
+    assert.doesNotThrow(() => verifyChecksum(file, expected));
+    assert.throws(() => verifyChecksum(file, '0'.repeat(64)), /checksum mismatch/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

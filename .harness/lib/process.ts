@@ -15,8 +15,10 @@ export interface CommandOptions {
   readonly timeoutMs: number;
   readonly env?: NodeJS.ProcessEnv;
   readonly inheritStdio?: boolean;
+  /** Byte limit for captured stdout+stderr (`Infinity` preserves complete output). Default: 256 KiB. */
+  readonly maxOutputBytes?: number;
 }
-export interface CommandOutcome { readonly status: number | null; readonly timedOut: boolean; readonly output: string; }
+export interface CommandOutcome { readonly status: number | null; readonly timedOut: boolean; readonly output: string; readonly truncated: boolean; }
 export interface Invocation { readonly file: string; readonly args: readonly string[]; readonly verbatim: boolean; }
 
 export class MissingExecutableError extends Error {
@@ -31,7 +33,7 @@ export class UnsafeShimArgumentsError extends Error {
 
 const DEFAULT_PATHEXT = '.COM;.EXE;.BAT;.CMD';
 const SHIM_EXTS: Readonly<Record<string, true>> = { '.bat': true, '.cmd': true };
-const CMD_UNSAFE = /[&|<>^%!"\r\n]/;
+const CMD_UNSAFE = /[&|<>^%!"\r\n\0]/;
 const CAPTURE_LIMIT = 256 * 1024;
 const TERMINATION_SIGNALS = ['SIGINT', 'SIGTERM'] as const;
 
@@ -106,14 +108,15 @@ export function assertCmdSafeArguments(args: readonly string[]): void {
   for (const arg of args) if (CMD_UNSAFE.test(arg)) throw new UnsafeShimArgumentsError(arg);
 }
 
-/** Quote one argument for cmd.exe `/d /s /c`, including `,`, `;`, `=` delimiters. */
+/** Quote one argument for cmd.exe `/d /s /c`, including empty strings and `,`, `;`, `=` delimiters. */
 export function quoteForCmd(value: string): string {
-  return /[\s&|<>^,;=]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
+  if (value.length === 0) return '""';
+  return /[\s,;=]/.test(value) ? `"${value}"` : value;
 }
 
 export function buildInvocation(resolved: ResolvedExecutable, args: readonly string[], env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Invocation {
   if (platform !== 'win32' || resolved.kind === 'native') return { file: resolved.path, args, verbatim: false };
-  assertCmdSafeArguments(args);
+  assertCmdSafeArguments([resolved.path, ...args]);
   const line = [quoteForCmd(resolved.path), ...args.map(quoteForCmd)].join(' ');
   return { file: environmentValue(env, 'ComSpec') ?? 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], verbatim: true };
 }
@@ -155,12 +158,25 @@ function openCapture(inherit?: boolean): { dir?: string; path?: string; fd?: num
   if (inherit) return {};
   const dir = mkdtempSync(join(tmpdir(), 'anc-proc-'));
   const path = join(dir, 'stdio.log');
-  return { dir, path, fd: openSync(path, 'w') };
+  try {
+    return { dir, path, fd: openSync(path, 'w') };
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    throw error;
+  }
 }
 
 function closeCapture(cap: { dir?: string; fd?: number }, removeDir: boolean): void {
   if (cap.fd !== undefined) { try { closeSync(cap.fd); } catch { /* closed */ } cap.fd = undefined; }
   if (removeDir && cap.dir !== undefined) rmSync(cap.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+}
+
+async function readCapturedAsync(path: string | undefined, maxOutputBytes: number): Promise<{ output: string; truncated: boolean }> {
+  if (path === undefined) return { output: '', truncated: false };
+  const file = Bun.file(path);
+  const truncated = Number.isFinite(maxOutputBytes) && file.size > maxOutputBytes;
+  const raw = truncated ? await file.slice(file.size - maxOutputBytes).text() : await file.text();
+  return { output: normalizeNewlines(raw), truncated };
 }
 
 /** Run a command asynchronously with temp-file stdio capture, hard timeout, and tree-kill. */
@@ -184,9 +200,8 @@ export async function runCommand(options: CommandOptions): Promise<CommandOutcom
     clearTimeout(timer);
     removeSignals();
     closeCapture(cap, false);
-    const file = cap.path !== undefined ? Bun.file(cap.path) : undefined;
-    const output = file !== undefined ? await file.slice(Math.max(0, file.size - CAPTURE_LIMIT)).text() : '';
-    return { status: timedOut ? null : status, timedOut, output: normalizeNewlines(output) };
+    const { output, truncated } = await readCapturedAsync(cap.path, options.maxOutputBytes ?? CAPTURE_LIMIT);
+    return { status: timedOut ? null : status, timedOut, output, truncated };
   } catch (error) {
     clearTimeout(timer);
     removeSignals();
@@ -196,7 +211,11 @@ export async function runCommand(options: CommandOptions): Promise<CommandOutcom
   }
 }
 
-/** Run a short command synchronously with temp-file stdio capture, timeout, and `windowsHide: true`. */
+/**
+ * Run a short, non-timeout-sensitive command synchronously with temp-file stdio
+ * capture and `windowsHide: true`. Callers needing guaranteed process-group
+ * tree-kill on timeout should use async `runCommand()` instead.
+ */
 export function runCommandSync(options: CommandOptions): CommandOutcome {
   const { invocation, env } = resolveInvocation(options);
   const cap = openCapture(options.inheritStdio);
@@ -210,8 +229,13 @@ export function runCommandSync(options: CommandOptions): CommandOutcome {
     });
     closeCapture(cap, false);
     const timedOut = result.exitCode === null && result.signalCode === 'SIGTERM';
-    const raw = cap.path !== undefined ? readFileSync(cap.path, 'utf8') : '';
-    return { status: timedOut ? null : result.exitCode, timedOut, output: normalizeNewlines(raw.length > CAPTURE_LIMIT ? raw.slice(-CAPTURE_LIMIT) : raw) };
+    const limit = options.maxOutputBytes ?? CAPTURE_LIMIT;
+    if (cap.path === undefined) return { status: timedOut ? null : result.exitCode, timedOut, output: '', truncated: false };
+    const size = statSync(cap.path).size;
+    const truncated = Number.isFinite(limit) && size > limit;
+    const buf = readFileSync(cap.path);
+    const raw = (truncated ? buf.subarray(buf.length - limit) : buf).toString('utf8');
+    return { status: timedOut ? null : result.exitCode, timedOut, output: normalizeNewlines(raw), truncated };
   } finally {
     closeCapture(cap, true);
   }

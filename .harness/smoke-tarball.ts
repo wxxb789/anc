@@ -21,6 +21,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -30,7 +31,7 @@ import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { openSnapshot, snapshotMembers } from '../tests/support/snapshot.ts';
 import { R2Fake } from '../tests/support/r2-fake.ts';
-import { productNode, runCommand, runCommandSync } from './lib/process.ts';
+import { productNode, runCommand } from './lib/process.ts';
 import {
   assertSmoke as assert,
   checkShippedPreview,
@@ -57,8 +58,8 @@ const TARBALL = join(
 );
 const SMOKE_TIMEOUT_MS = 300_000;
 
-function run(command: string, args: string[], cwd: string): string {
-  const result = runCommandSync({ command: [command, ...args], cwd, timeoutMs: SMOKE_TIMEOUT_MS });
+async function run(command: string, args: string[], cwd: string): Promise<string> {
+  const result = await runCommand({ command: [command, ...args], cwd, timeoutMs: SMOKE_TIMEOUT_MS });
   if (result.timedOut || result.status !== 0) {
     throw new Error(
       command + ' ' + args.join(' ') + (result.timedOut ? ' timed out' : ' failed with status ' + String(result.status)) + '\n' +
@@ -68,7 +69,7 @@ function run(command: string, args: string[], cwd: string): string {
   return result.output;
 }
 
-function runNpm(args: string[], cwd: string): string {
+async function runNpm(args: string[], cwd: string): Promise<string> {
   return run('npm', args, cwd);
 }
 
@@ -505,17 +506,17 @@ async function verifyPackagedMediaCli(binary: string, source: string): Promise<v
 }
 
 /** Verify secret-scan and missing-image build failures keep output redacted and preserve the last good `dist/`. */
-function verifyFailurePreservation(
+async function verifyFailurePreservation(
   binary: string,
   scratch: string,
   dist: string,
   welcome: string,
   reportPath: string,
-): void {
+): Promise<void> {
   const planted = 'ghp_4fJ9xQ2mN7vL5sT8yR1cW6kP3dH0bA9eZ7uC';
   const sourcePath = join(scratch, 'welcome.md');
   writeFileSync(sourcePath, readFileSync(sourcePath, 'utf8') + `\ntoken=${planted}\n`, 'utf8');
-  const rejected = runCommandSync({
+  const rejected = await runCommand({
     command: [NODE, binary, 'build', '--release'],
     cwd: scratch,
     timeoutMs: SMOKE_TIMEOUT_MS,
@@ -539,7 +540,7 @@ function verifyFailurePreservation(
     readFileSync(join(scratch, 'second.md'), 'utf8') + '\n![a file that is not there](media/zzqmissing.png)\n',
     'utf8',
   );
-  const imageRejected = runCommandSync({
+  const imageRejected = await runCommand({
     command: [NODE, binary, 'build', '--release'],
     cwd: scratch,
     timeoutMs: SMOKE_TIMEOUT_MS,
@@ -556,7 +557,7 @@ function verifyFailurePreservation(
 }
 
 async function main(): Promise<number> {
-  const packOutput = run(NODE, [join(ROOT, 'scripts', 'compile-package.ts')], ROOT);
+  const packOutput = await run(NODE, [join(ROOT, 'scripts', 'compile-package.ts')], ROOT);
   assert(
     packOutput.includes('tarball: ' + TARBALL),
     'packing current sources did not produce the expected tarball',
@@ -566,14 +567,14 @@ async function main(): Promise<number> {
   try {
     await seedForeignCorpus(scratch);
 
-    run('git', ['init', '--quiet'], scratch);
-    run('git', ['config', 'user.name', 'Release Smoke'], scratch);
-    run('git', ['config', 'user.email', 'release-smoke@example.invalid'], scratch);
-    runNpm(['install', TARBALL, '--no-audit', '--no-fund'], scratch);
+    await run('git', ['init', '--quiet'], scratch);
+    await run('git', ['config', 'user.name', 'Release Smoke'], scratch);
+    await run('git', ['config', 'user.email', 'release-smoke@example.invalid'], scratch);
+    await runNpm(['install', TARBALL, '--no-audit', '--no-fund'], scratch);
 
     const binary = join(scratch, 'node_modules', ...MANIFEST.name.split('/'), 'bin', 'anc.mjs');
     assert(existsSync(binary), 'npm did not install the shipped binary');
-    const initOutput = run(NODE, [binary, 'init'], scratch);
+    const initOutput = await run(NODE, [binary, 'init'], scratch);
     assert(initOutput.includes('publish.config.yaml: written'), 'init did not create its configuration template');
     assert(readFileSync(join(scratch, '.gitignore'), 'utf8').includes('/dist/'), 'init did not ignore the build output');
 
@@ -582,11 +583,11 @@ async function main(): Promise<number> {
       'title: Foreign Garden\norigin: https://notes.example.org/\nexclude:\n  - "drafts/**"\nllms: true\n',
       'utf8',
     );
-    const reviewOutput = run(NODE, [binary, 'review'], scratch);
+    const reviewOutput = await run(NODE, [binary, 'review'], scratch);
     assert(reviewOutput.includes('publish set review written: 2 notes'), 'review did not record the public set');
-    run('git', ['add', '--', '.publish-set.json'], scratch);
-    run('git', ['commit', '--quiet', '-m', 'review publish set'], scratch);
-    const buildOutput = run(NODE, [binary, 'build', '--release'], scratch);
+    await run('git', ['add', '--', '.publish-set.json'], scratch);
+    await run('git', ['commit', '--quiet', '-m', 'review publish set'], scratch);
+    const buildOutput = await run(NODE, [binary, 'build', '--release'], scratch);
     const lines = buildOutput.trim().split(/\r?\n/);
     assert(lines.length === 5, 'release build wrote more or fewer than its five documented lines: ' + buildOutput);
     assert(lines[0]?.startsWith('secret scan ok:'), 'release build did not finish its secret scan');
@@ -609,7 +610,7 @@ async function main(): Promise<number> {
     await verifyPackagedR2Phase(binary, scratch);
 
     // --- Secret scan and missing-image failures keep output redacted and preserve `dist/` ---
-    verifyFailurePreservation(binary, scratch, dist, welcome, reportPath);
+    await verifyFailurePreservation(binary, scratch, dist, welcome, reportPath);
 
     // --- Packaged media CLI: upload, check, pull, and the offline round trip ---
     await verifyPackagedMediaCli(binary, scratch);
@@ -622,4 +623,12 @@ async function main(): Promise<number> {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) process.exitCode = await main();
+function isDirectRun(): boolean {
+  const invoked = process.argv[1];
+  if (invoked === undefined) return false;
+  try {
+    return realpathSync.native(invoked) === realpathSync.native(fileURLToPath(import.meta.url));
+  } catch { return false; }
+}
+
+if (isDirectRun()) process.exitCode = await main();

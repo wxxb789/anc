@@ -103,7 +103,7 @@ pnpm run preview        # astro preview over this repo's dist/ (not shipped CLI)
   runner owns the check order, the `PASS`/`FAIL`/`SKIP`/`BOUNDARY` verdict,
   `--list`, and `--json`. `scripts/` stays product runtime and build code that
   the published tarball ships (`bin/anc.mjs` imports it); do not move those
-  modules, `scripts/scan-secrets.ts`, or `.github/scripts/install-gitleaks.sh`
+  modules, `scripts/scan-secrets.ts`, or `.github/scripts/install-gitleaks.ts`
   into `.harness/`.
 - **Package manager:** `pnpm` only for this repository (`packageManager` in
   `package.json` pins the version; symlinked `node_modules` enforces declared

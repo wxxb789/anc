@@ -3,7 +3,8 @@
  * runs every gate against it, and restores the published `dist/` build.
  */
 
-import { dirname, resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { lockDist } from '../scripts/dist-lock.ts';
 import { LOCK_HELD_VARIABLE } from '../scripts/build-site.ts';
@@ -106,6 +107,14 @@ async function restorePublishedBuild(): Promise<void> {
   }
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isDirectRun(): boolean {
+  const invoked = process.argv[1];
+  if (invoked === undefined) return false;
+  try {
+    return realpathSync.native(invoked) === realpathSync.native(fileURLToPath(import.meta.url));
+  } catch { return false; }
+}
+
+if (isDirectRun()) {
   process.exit(await main());
 }

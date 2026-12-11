@@ -55,6 +55,6 @@ jobs:
 
       - run: pnpm exec playwright install --with-deps chromium
 
-      - run: bash .github/scripts/install-gitleaks.sh
+      - run: bun run .github/scripts/install-gitleaks.ts
 
       - run: pnpm run build:fixture

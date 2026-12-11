@@ -10,5 +10,6 @@ useDefault = true
 description = "Synthetic secret fixtures used by secret-scan and tarball-smoke tests"
 paths = [
   '''^\.harness/smoke-tarball\.ts$''',
+  '''^\.harness/tests/lib\.test\.ts$''',
   '''^tests/(agent-output|publish-set-cli|secret-scan|secret-scan-database)\.test\.ts$''',
 ]

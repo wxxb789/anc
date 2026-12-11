@@ -108,9 +108,9 @@ function commandCheck(
   };
 }
 
-function lineEndingCheck(context: CheckContext): CheckOutcome {
+async function lineEndingCheck(context: CheckContext): Promise<CheckOutcome> {
   try {
-    const { trackedFiles, violations } = findLineEndingViolations(context.root, { env: context.env });
+    const { trackedFiles, violations } = await findLineEndingViolations(context.root, { env: context.env });
     if (violations.length > 0) {
       return {
         status: 'FAIL',

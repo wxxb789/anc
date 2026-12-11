@@ -20,7 +20,7 @@
  * then promoting a release that exists.
  */
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -98,7 +98,15 @@ function repositoryUrl(): string {
 
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+function isDirectRun(): boolean {
+  const invoked = process.argv[1];
+  if (invoked === undefined) return false;
+  try {
+    return realpathSync.native(invoked) === realpathSync.native(fileURLToPath(import.meta.url));
+  } catch { return false; }
+}
+
+if (isDirectRun()) {
   const args = process.argv.slice(2);
   const check = args.includes('--check');
   const version = args.find((argument) => !argument.startsWith('--'));

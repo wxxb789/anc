@@ -56,7 +56,7 @@ CI is Linux-only; Windows rules are proven by `.harness/tests/check.test.ts`.
 ## `scripts/` split & dependencies
 
 `scripts/` ships in `package.json:files` (`bin/anc.mjs` imports it) alongside
-build/release scripts and `.github/scripts/install-gitleaks.sh`. Only repo
+build/release scripts and `.github/scripts/install-gitleaks.ts`. Only repo
 harness code lives here (`check.ts`, `build-fixture.ts`, `smoke-tarball*.ts`,
 `release-changelog.ts`); packaging gates assert no `.harness/` file ships.
 Harness runtime deps: none (Bun built-ins + Node stdlib).

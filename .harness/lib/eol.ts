@@ -4,7 +4,7 @@
  * `git ls-files --eol` reports what the committed bytes actually are.
  */
 
-import { runCommandSync } from './process.ts';
+import { runCommand } from './process.ts';
 
 export interface LineEndingScan {
   readonly trackedFiles: number;
@@ -25,17 +25,19 @@ const EOL_METADATA = /^i\/(\S*)\s+w\/\S*\s+attr\//;
  * A repo with no tracked files throws instead of reporting clean: an empty
  * instrument is not a pass.
  */
-export function findLineEndingViolations(
+export async function findLineEndingViolations(
   root: string,
-  options: { readonly env?: NodeJS.ProcessEnv; readonly timeoutMs?: number } = {},
-): LineEndingScan {
-  const outcome = runCommandSync({
+  options: { readonly env?: NodeJS.ProcessEnv; readonly timeoutMs?: number; readonly maxOutputBytes?: number } = {},
+): Promise<LineEndingScan> {
+  const outcome = await runCommand({
     command: ['git', 'ls-files', '--eol'],
     cwd: root,
     timeoutMs: options.timeoutMs ?? 60_000,
     env: options.env,
+    maxOutputBytes: options.maxOutputBytes ?? Number.POSITIVE_INFINITY,
   });
   if (outcome.timedOut) throw new Error('git ls-files --eol timed out');
+  if (outcome.truncated) throw new Error('git ls-files --eol output was truncated; refusing incomplete scan');
   if (outcome.status !== 0) {
     const reason = outcome.output.split('\n').find((line) => line.trim().length > 0) ?? 'no output';
     throw new Error(`git ls-files --eol exited ${outcome.status ?? 'none'}: ${reason}`);
