@@ -106,7 +106,7 @@ export function invokesGate(
   scripts: Readonly<Record<string, string>>,
   checkIds: readonly string[],
 ): boolean {
-  if (/\bnode\s+(?:\.harness|scripts)\//.test(command)) return true;
+  if (/\b(?:node|bun)\s+(?:run\s+)?(?:\.harness|scripts)\//.test(command)) return true;
   const named = /\bpnpm\s+(?:run\s+|exec\s+)?([\w:.-]+)/.exec(command)?.[1];
   if (named !== undefined && named !== 'verify' && Object.hasOwn(scripts, named)) return true;
   const tools = gateTools(scripts);

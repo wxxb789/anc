@@ -1,7 +1,7 @@
 /**
  * The gate over the gates: CI parity for `.harness/check.ts`.
  *
- * `pnpm run verify` is a pointer to `node .harness/check.ts`, and the workflow
+ * `pnpm run verify` is a pointer to `bun run .harness/check.ts`, and the workflow
  * calls that alias rather than restating its checks — but a pointer and a
  * workflow can still drift silently. Someone adds a check to the harness and
  * CI keeps passing without it; someone spells a gate out in YAML "just to be
@@ -101,6 +101,7 @@ const MUTATIONS: readonly [string, (text: string) => string, RegExp][] = [
   ['a type check spelled out through the toolchain', (text) => `${text}\n      - run: pnpm exec astro check`, /restates a gate/],
   ['a test gate spelled out through the toolchain', (text) => `${text}\n      - run: pnpm exec vitest run`, /restates a gate/],
   ['the runner invoked directly', (text) => `${text}\n      - run: node .harness/check.ts --group ci`, /restates a gate/],
+  ['the Bun runner invoked directly', (text) => `${text}\n      - run: bun run .harness/check.ts --group ci`, /restates a gate/],
   ['the build and secret scan restated', (text) => `${text}\n      - run: node scripts/build-site.ts --scan-secrets`, /restates a gate/],
   ['a gate hidden in a block scalar', (text) => `${text}\n      - run: |\n          pnpm run check`, /restates a gate/],
   ['a second alias step', (text) => `${text}\n      - run: pnpm run verify`, /not exactly once/],
@@ -188,8 +189,8 @@ test('verify runs every gate, and the build it measures happens before the tests
   // the drift this file exists to prevent.
   assert.equal(
     SCRIPTS['verify'],
-    'node .harness/check.ts',
-    'package.json `verify` is not the one-line pointer at the harness runner',
+    'bun run .harness/check.ts',
+    'package.json `verify` is not the one-line Bun pointer at the harness runner',
   );
   assert.doesNotMatch(SCRIPTS['verify']!, /&&|;/, 'the verify alias chains commands again');
 
@@ -197,7 +198,7 @@ test('verify runs every gate, and the build it measures happens before the tests
   // one check is swapped for another.
   assert.deepEqual(
     CHECK_IDS,
-    ['lint', 'check', 'scan-secrets', 'test', 'eol'],
+    ['lint', 'check', 'harness-test', 'scan-secrets', 'test', 'eol'],
     'the harness registry lost, renamed, or reordered a gate',
   );
 

@@ -172,6 +172,24 @@ export function resolveExecutable(
   return undefined;
 }
 
+/**
+ * The Node executable a child that runs *shipped* code must be spawned on.
+ *
+ * The harness runs under Bun, where `process.execPath` is Bun; a smoke child
+ * spawned that way would exercise the package on a runtime it does not promise.
+ * Resolve the Node on `PATH` instead, and refuse a `.cmd`/`.bat` shim because
+ * `CreateProcess` cannot start one without the `cmd.exe` wrapper `runCommand`
+ * builds, which these smoke call sites do not use.
+ */
+export function productNode(env: NodeJS.ProcessEnv = process.env): string {
+  const resolved = resolveExecutable('node', { env });
+  if (resolved === undefined) throw new MissingExecutableError('node');
+  if (resolved.kind === 'shim') {
+    throw new Error(`node resolved to a shim (${resolved.path}); put a native node on PATH before the packaged smoke`);
+  }
+  return resolved.path;
+}
+
 /** Refuse an argument `cmd.exe` would reinterpret before a `.cmd`/`.bat` shim ran. */
 export function assertCmdSafeArguments(args: readonly string[]): void {
   for (const argument of args) if (CMD_METACHARACTERS.test(argument)) throw new UnsafeShimArgumentsError(argument);

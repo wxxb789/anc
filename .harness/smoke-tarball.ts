@@ -34,6 +34,7 @@ import { gunzipSync } from 'node:zlib';
 import { openSnapshot, snapshotMembers } from '../tests/support/snapshot.ts';
 import { R2Fake } from '../tests/support/r2-fake.ts';
 import { spawnNpm } from '../scripts/npm-command.ts';
+import { productNode } from './lib/process.ts';
 import {
   assertSmoke as assert,
   checkShippedPreview,
@@ -43,6 +44,13 @@ import {
 } from './smoke-tarball-browser.ts';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
+
+/**
+ * The packaged product runs on Node, not on the interpreter running this file:
+ * under `bun run .harness/smoke-tarball.ts`, `process.execPath` is Bun, and a
+ * smoke that measured Bun would not be measuring the runtime `engines` names.
+ */
+const NODE = productNode();
 const MANIFEST = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as {
   name: string;
   version: string;
@@ -330,7 +338,7 @@ async function verifyPackagedR2Phase(binary: string, scratch: string): Promise<v
       '--out',
       'dist-r2',
     ];
-    const mediaBuild = await runAsync(process.execPath, mediaArgs, scratch, mediaEnvironment);
+    const mediaBuild = await runAsync(NODE, mediaArgs, scratch, mediaEnvironment);
     assert(mediaBuild.status === 0, 'the packaged R2 build failed:\n' + mediaBuild.output);
     assert(!mediaBuild.output.includes('smoke-secret-value'), 'the R2 build printed a credential value');
     const mediaLines = mediaBuild.output.trim().split(/\r?\n/);
@@ -377,7 +385,7 @@ async function verifyPackagedR2Phase(binary: string, scratch: string): Promise<v
       'the packaged R2 build did not verify the public custom domain',
     );
 
-    const repeated = await runAsync(process.execPath, mediaArgs, scratch, mediaEnvironment);
+    const repeated = await runAsync(NODE, mediaArgs, scratch, mediaEnvironment);
     assert(repeated.status === 0, 'the repeated packaged R2 build failed:\n' + repeated.output);
     assert(
       repeated.output.includes('media: 8 referenced, 0 uploaded, 8 already present, 8 verified'),
@@ -394,7 +402,7 @@ async function verifyPackagedR2Phase(binary: string, scratch: string): Promise<v
 /** Verify the packaged `anc media upload`, `check`, and `pull` commands and the offline round trip. */
 async function verifyPackagedMediaCli(binary: string, source: string): Promise<void> {
   const scratch = mkdtempSync(join(tmpdir(), 'publish-media-cli-'));
-  const help = await runAsync(process.execPath, [binary, 'media', '--help'], scratch, {});
+  const help = await runAsync(NODE, [binary, 'media', '--help'], scratch, {});
   assert(help.status === 0, 'the packaged media help failed:\n' + help.output);
   for (const command of ['anc media upload', 'anc media check', 'anc media pull']) {
     assert(help.output.includes(command), 'the packaged media help omits ' + command);
@@ -428,7 +436,7 @@ async function verifyPackagedMediaCli(binary: string, source: string): Promise<v
   const mediaArgs = ['--import', join(ROOT, 'tests', 'support', 'network-trace.mjs'), binary, 'media'];
   try {
     const uploaded = await runAsync(
-      process.execPath,
+      NODE,
       [...mediaArgs, 'upload', 'photo.jpg', '--json'],
       scratch,
       env,
@@ -442,7 +450,7 @@ async function verifyPackagedMediaCli(binary: string, source: string): Promise<v
     assert(item.url.startsWith('https://media.invalid/_assets/'), 'the packaged media upload returned a wrong URL: ' + item.url);
     assert(fake.objects.size === 1, 'the packaged media upload stored a different object count');
 
-    const checked = await runAsync(process.execPath, [...mediaArgs, 'check', '--json'], scratch, env);
+    const checked = await runAsync(NODE, [...mediaArgs, 'check', '--json'], scratch, env);
     assert(checked.status === 0, 'the packaged media check failed:\n' + checked.output);
     const status = JSON.parse(checked.output) as {
       ok: boolean;
@@ -467,12 +475,12 @@ async function verifyPackagedMediaCli(binary: string, source: string): Promise<v
     ].join('\n');
     writeFileSync(join(scratch, 'archived.md'), note, 'utf8');
 
-    const dry = await runAsync(process.execPath, [...mediaArgs, 'pull', '--dry-run', '--json'], scratch, env);
+    const dry = await runAsync(NODE, [...mediaArgs, 'pull', '--dry-run', '--json'], scratch, env);
     assert(dry.status === 0, 'the packaged media pull dry run failed:\n' + dry.output);
     assert(!existsSync(join(scratch, '_assets')), 'the packaged media pull dry run wrote an asset');
     assert(readFileSync(join(scratch, 'archived.md'), 'utf8') === note, 'the packaged media pull dry run rewrote the note');
 
-    const pulled = await runAsync(process.execPath, [...mediaArgs, 'pull', '--json'], scratch, env);
+    const pulled = await runAsync(NODE, [...mediaArgs, 'pull', '--json'], scratch, env);
     assert(pulled.status === 0, 'the packaged media pull failed:\n' + pulled.output);
     const summary = JSON.parse(pulled.output) as {
       assetsPulled: number;
@@ -489,7 +497,7 @@ async function verifyPackagedMediaCli(binary: string, source: string): Promise<v
 
     const offlineTrace = join(scratch, 'media-cli-offline.trace');
     const offline = await runAsync(
-      process.execPath,
+      NODE,
       ['--import', join(ROOT, 'tests', 'support', 'network-trace.mjs'), binary, 'build', '--content', '.', '--out', 'dist-cli'],
       scratch,
       { ANC_NETWORK_TRACE: offlineTrace },
@@ -519,7 +527,7 @@ function verifyFailurePreservation(
   const planted = 'ghp_4fJ9xQ2mN7vL5sT8yR1cW6kP3dH0bA9eZ7uC';
   const sourcePath = join(scratch, 'welcome.md');
   writeFileSync(sourcePath, readFileSync(sourcePath, 'utf8') + `\ntoken=${planted}\n`, 'utf8');
-  const rejected = spawnSync(process.execPath, [binary, 'build', '--release'], {
+  const rejected = spawnSync(NODE, [binary, 'build', '--release'], {
     cwd: scratch,
     encoding: 'utf8',
   });
@@ -542,7 +550,7 @@ function verifyFailurePreservation(
     readFileSync(join(scratch, 'second.md'), 'utf8') + '\n![a file that is not there](media/zzqmissing.png)\n',
     'utf8',
   );
-  const imageRejected = spawnSync(process.execPath, [binary, 'build', '--release'], { cwd: scratch, encoding: 'utf8' });
+  const imageRejected = spawnSync(NODE, [binary, 'build', '--release'], { cwd: scratch, encoding: 'utf8' });
   assert(imageRejected.status !== 0, 'a build whose note embeds a missing image succeeded');
   const imageStreams = imageRejected.stdout + imageRejected.stderr;
   assert(/image reference/.test(imageStreams), 'the failure did not say an image could not be published: ' + imageStreams);
@@ -555,7 +563,7 @@ function verifyFailurePreservation(
 }
 
 async function main(): Promise<number> {
-  const packOutput = run(process.execPath, [join(ROOT, 'scripts', 'compile-package.ts')], ROOT);
+  const packOutput = run(NODE, [join(ROOT, 'scripts', 'compile-package.ts')], ROOT);
   assert(
     packOutput.includes('tarball: ' + TARBALL),
     'packing current sources did not produce the expected tarball',
@@ -572,7 +580,7 @@ async function main(): Promise<number> {
 
     const binary = join(scratch, 'node_modules', ...MANIFEST.name.split('/'), 'bin', 'anc.mjs');
     assert(existsSync(binary), 'npm did not install the shipped binary');
-    const initOutput = run(process.execPath, [binary, 'init'], scratch);
+    const initOutput = run(NODE, [binary, 'init'], scratch);
     assert(initOutput.includes('publish.config.yaml: written'), 'init did not create its configuration template');
     assert(readFileSync(join(scratch, '.gitignore'), 'utf8').includes('/dist/'), 'init did not ignore the build output');
 
@@ -581,11 +589,11 @@ async function main(): Promise<number> {
       'title: Foreign Garden\norigin: https://notes.example.org/\nexclude:\n  - "drafts/**"\nllms: true\n',
       'utf8',
     );
-    const reviewOutput = run(process.execPath, [binary, 'review'], scratch);
+    const reviewOutput = run(NODE, [binary, 'review'], scratch);
     assert(reviewOutput.includes('publish set review written: 2 notes'), 'review did not record the public set');
     run('git', ['add', '--', '.publish-set.json'], scratch);
     run('git', ['commit', '--quiet', '-m', 'review publish set'], scratch);
-    const buildOutput = run(process.execPath, [binary, 'build', '--release'], scratch);
+    const buildOutput = run(NODE, [binary, 'build', '--release'], scratch);
     const lines = buildOutput.trim().split(/\r?\n/);
     assert(lines.length === 5, 'release build wrote more or fewer than its five documented lines: ' + buildOutput);
     assert(lines[0]?.startsWith('secret scan ok:'), 'release build did not finish its secret scan');

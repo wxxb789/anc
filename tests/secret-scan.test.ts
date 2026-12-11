@@ -53,7 +53,7 @@ test('verify and release scan while ordinary preview builds do not require Gitle
   // The gate chain now lives in the harness registry, reached through the one
   // pointer `package.json` carries; the scan is still a registered check that
   // runs before the suite, and `build` still does not require the scanner.
-  assert.equal(SCRIPTS['verify'], 'node .harness/check.ts');
+  assert.equal(SCRIPTS['verify'], 'bun run .harness/check.ts');
   const scan = CHECKS.find((check) => check.id === 'scan-secrets');
   assert.deepEqual(scan?.command, ['node', 'scripts/build-site.ts', '--scan-secrets']);
   const ids = CHECKS.map((check) => check.id);

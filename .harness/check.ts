@@ -6,6 +6,10 @@
  * the repository root this file resolves out of its own URL, which is why the
  * runner behaves the same from the root, a subdirectory, and `$TEMP`.
  *
+ * The runner executes on Bun. The product does not: `scripts/`, `bin/anc.mjs`
+ * and the tests it spawns stay on the Node version `.nvmrc` pins, so a check
+ * that shells out to `node` is measuring the runtime the package promises.
+ *
  * The shipped `anc` CLI is not built here: `scripts/` is product code that
  * `package.json:files` publishes, and this directory is repository harness that
  * the tarball must never carry.
@@ -124,6 +128,9 @@ function lineEndingCheck(context: CheckContext): CheckOutcome {
 export const CHECKS: readonly CheckDefinition[] = [
   commandCheck('lint', 'Lint', 300_000, ['pnpm', 'run', 'lint']),
   commandCheck('check', 'Type check', 600_000, ['pnpm', 'run', 'check']),
+  // `./.harness/tests`, not `.harness/tests`: Bun reads a leading-dot pattern
+  // without `./` as a name filter, matches no file, and exits 1.
+  commandCheck('harness-test', 'Harness self-tests', 600_000, ['bun', 'test', './.harness/tests']),
   commandCheck('scan-secrets', 'Build and secret scan', 1_200_000, [
     'node',
     'scripts/build-site.ts',
@@ -140,9 +147,9 @@ export const GROUPS: Readonly<Record<string, readonly string[]>> = {
 
 export const DEFAULT_GROUP = 'ci';
 
-export const USAGE = `usage: node .harness/check.ts [--group <name>] [--json]
-       node .harness/check.ts --list
-       node .harness/check.ts --help
+export const USAGE = `usage: bun run .harness/check.ts [--group <name>] [--json]
+       bun run .harness/check.ts --list
+       bun run .harness/check.ts --help
 
 Groups: ${Object.keys(GROUPS).join(', ')} (default: ${DEFAULT_GROUP}).`;
 
