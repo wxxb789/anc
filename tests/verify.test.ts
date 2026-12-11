@@ -102,6 +102,8 @@ const MUTATIONS: readonly [string, (text: string) => string, RegExp][] = [
   ['a test gate spelled out through the toolchain', (text) => `${text}\n      - run: pnpm exec vitest run`, /restates a gate/],
   ['the runner invoked directly', (text) => `${text}\n      - run: node .harness/check.ts --group ci`, /restates a gate/],
   ['the Bun runner invoked directly', (text) => `${text}\n      - run: bun run .harness/check.ts --group ci`, /restates a gate/],
+  ['the Bun self-tests spelled out', (text) => `${text}\n      - run: bun test ./.harness/tests`, /restates a gate/],
+  ['a gate run through the Bun script runner', (text) => `${text}\n      - run: bun run lint`, /restates a gate/],
   ['the build and secret scan restated', (text) => `${text}\n      - run: node scripts/build-site.ts --scan-secrets`, /restates a gate/],
   ['a gate hidden in a block scalar', (text) => `${text}\n      - run: |\n          pnpm run check`, /restates a gate/],
   ['a second alias step', (text) => `${text}\n      - run: pnpm run verify`, /not exactly once/],
@@ -563,8 +565,10 @@ test('the residue scan fails on each marker it exists to catch', () => {
  * command it spawns to be slow *and* fail with its own message.
  *
  * The shape is mechanical, so this reads it as data. For every `test(...)` in
- * every test file, the outer budget is the trailing argument (or the global
- * `testTimeout` when absent); the inner budgets are the `timeout:` options and
+ * every test file — the vitest suite under `tests/` and the Bun-run harness
+ * self-tests under `.harness/tests/` — the outer budget is the trailing
+ * argument, the `{ timeout }` option, or the global `testTimeout` when neither
+ * is declared; the inner budgets are the `timeout:` options and
  * `setTimeout(…, N)` bounds in its body. A test whose largest inner budget
  * meets or exceeds its outer one is the defect.
  *
@@ -582,6 +586,8 @@ test('the residue scan fails on each marker it exists to catch', () => {
  * `{ timeout: 8000 }` — is outside every test body and is invisible here. That is
  * the repository's own idiom, so it is the largest gap and it is real today; the
  * six helpers involved all carry short budgets, so none is currently a defect.
+ * `check.test.ts`'s `harness()` is the same gap: its 180 s child kill is invisible
+ * to this window, which is why the tests that call it declare a 240 s outer.
  * Closing it needs a call graph rather than a window, which is a different tool.
  * `page.waitForTimeout(N)` is likewise unread.
  */
@@ -591,14 +597,20 @@ test('no gate budgets an inner wait longer than its own', () => {
   // flat `readdirSync` missed `tests/support/css-cascade.test.ts` — one file of
   // 33, read by the suite and not by this gate.
   const files: string[] = [];
-  const collect = (relative: string): void => {
-    for (const entry of readdirSync(new URL(`tests/${relative}`, ROOT), { withFileTypes: true })) {
-      if (entry.isDirectory()) collect(`${relative}${entry.name}/`);
-      else if (entry.name.endsWith('.test.ts')) files.push(`${relative}${entry.name}`);
+  const collect = (directory: string, relative: string): void => {
+    for (const entry of readdirSync(new URL(`${directory}/${relative}`, ROOT), { withFileTypes: true })) {
+      if (entry.isDirectory()) collect(directory, `${relative}${entry.name}/`);
+      else if (entry.name.endsWith('.test.ts')) files.push(`${directory}/${relative}${entry.name}`);
     }
   };
-  collect('');
+  // `.harness/tests/` runs under Bun rather than vitest, but the budget rule is
+  // the same: a test that spawns the runner must outlive the child it delegates to.
+  for (const directory of ['tests', '.harness/tests']) collect(directory, '');
   assert.ok(files.length > 30, `only ${files.length} test files were found, so this gate read almost nothing`);
+  assert.ok(
+    files.some((file) => file.startsWith('.harness/tests/')),
+    'the harness self-tests were not read, so their budgets went unmeasured',
+  );
 
   const number = (token: string | undefined, constants: Map<string, number>): number | undefined => {
     if (token === undefined) return undefined;
@@ -613,7 +625,7 @@ test('no gate budgets an inner wait longer than its own', () => {
   let parsed = 0;
 
   for (const file of files) {
-    const lines = readFileSync(new URL(`tests/${file}`, ROOT), 'utf8').split('\n');
+    const lines = readFileSync(new URL(file, ROOT), 'utf8').split('\n');
     // File-level `const NAME = 30_000;`, so a budget spelled as a named constant
     // is read rather than skipped. A budget this cannot resolve is skipped
     // rather than assumed, and the counts below are what keep that honest.
@@ -623,7 +635,7 @@ test('no gate budgets an inner wait longer than its own', () => {
       if (declared) constants.set(declared[1]!, Number(declared[2]!.replaceAll('_', '')));
     }
 
-    let open: { name: string; from: number; depth: number } | undefined;
+    let open: { name: string; from: number; depth: number; timeout: number | undefined } | undefined;
     // Brace depth, not a column-zero close. The first version matched any `});`
     // at column 0, which fires inside a test body wherever a helper or an
     // `assert.rejects` callback closes there — measured, `adoption.test.ts` alone
@@ -637,16 +649,26 @@ test('no gate budgets an inner wait longer than its own', () => {
       // dropped both.
       const opened = /^\s*test(?:\.\w+)?\(\s*(['"`])(.*?)\1/.exec(line);
       if (opened !== null && open === undefined) {
-        open = { name: opened[2]!, from: index, depth };
+        // `node:test` (and vitest) may carry the budget in an options object
+        // instead of the trailing argument; both spellings declare the same clock.
+        const options = /^\s*test(?:\.\w+)?\(\s*(['"`])(?:.*?)\1\s*,\s*\{([^}]*)\}/.exec(line)?.[2];
+        const declared = options === undefined ? undefined : /\btimeout:\s*([A-Za-z0-9_]+)/.exec(options)?.[1];
+        open = { name: opened[2]!, from: index, depth, timeout: number(declared, constants) };
       }
       // Counted after the open so the opening line's own `{` is included.
       depth += (line.match(/\{/g) ?? []).length - (line.match(/\}/g) ?? []).length;
       if (open === undefined || depth > open.depth) continue;
 
       const closed = /^\s*\}(?:,\s*([^)]+?)\s*)?\);?$/.exec(line);
-      const outer = closed === null ? GLOBAL_TEST_TIMEOUT : (number(closed[1], constants) ?? GLOBAL_TEST_TIMEOUT);
+      const outer =
+        closed === null
+          ? (open.timeout ?? GLOBAL_TEST_TIMEOUT)
+          : (number(closed[1], constants) ?? open.timeout ?? GLOBAL_TEST_TIMEOUT);
       parsed += 1;
-      const body = lines.slice(open.from, index).join('\n');
+      // From the line after the opening: the opening line declares the outer
+      // clock (an options-object `{ timeout }`), and reading that as an inner
+      // wait makes every options-object budget exceed itself by construction.
+      const body = lines.slice(open.from + 1, index).join('\n');
       // Comments carry measurements in milliseconds all over this repository —
       // "budgeted 120 s each", "`Test timed out in 300000ms`" — and a gate that
       // read those would measure the prose rather than the code. Verified

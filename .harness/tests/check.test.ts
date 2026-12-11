@@ -16,7 +16,7 @@
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -36,6 +36,8 @@ import {
   assertCmdSafeArguments,
   buildInvocation,
   environmentValue,
+  MissingExecutableError,
+  productNode,
   quoteForCmd,
   resolveExecutable,
   runCommand,
@@ -63,7 +65,7 @@ function scratch(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
 }
 
-test('the runner resolves the repository root from its own file, not the caller cwd', { timeout: 120_000 }, () => {
+test('the runner resolves the repository root from its own file, not the caller cwd', { timeout: 240_000 }, () => {
   const repository = scratch('anc-harness-foreign-');
   try {
     for (const cwd of [ROOT, join(ROOT, 'tests'), tmpdir(), repository]) {
@@ -76,7 +78,7 @@ test('the runner resolves the repository root from its own file, not the caller 
   }
 });
 
-test('--json emits one object with the documented schema', { timeout: 120_000 }, () => {
+test('--json emits one object with the documented schema', { timeout: 240_000 }, () => {
   const run = harness(['--json', '--group', 'fast'], tmpdir());
   assert.equal(run.status, 0, `--json --group fast failed: ${run.stderr}`);
   const payload = JSON.parse(run.stdout) as {
@@ -97,7 +99,7 @@ test('--json emits one object with the documented schema', { timeout: 120_000 },
   }
 });
 
-test('a malformed invocation prints usage and exits 2 without running a check', { timeout: 120_000 }, () => {
+test('a malformed invocation prints usage and exits 2 without running a check', { timeout: 240_000 }, () => {
   const cases: readonly string[][] = [
     ['--help', '--bogus'],
     ['--bogus'],
@@ -269,6 +271,20 @@ test('a .cmd shim runs with spaces in its path and in its argument', { timeout: 
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
+});
+
+test('the packaged smoke resolves Node rather than the harness interpreter', { timeout: 60_000 }, () => {
+  const node = productNode();
+  assert.match(
+    basename(node).toLowerCase(),
+    /^node(?:\.exe)?$/,
+    `productNode returned ${node}, which is not a Node executable`,
+  );
+  const probe = runCommandSync({ command: [node, '--version'], cwd: ROOT, timeoutMs: 60_000 });
+  assert.equal(probe.status, 0, `the resolved Node is not runnable:\n${probe.output}`);
+  // Bun prints `1.4.5`; Node prints `v26.15.0`.
+  assert.match(probe.output.trim(), /^v\d+\.\d+\.\d+/, `the resolved executable is not Node: ${probe.output.trim()}`);
+  assert.throws(() => productNode({}), MissingExecutableError, 'a PATH without node resolved one anyway');
 });
 
 test('an exact-case environment entry wins over a case-shifted duplicate', () => {

@@ -247,7 +247,7 @@ private, static HTML delivers pages, and Pagefind owns full-text search.
 
 ```bash
 pnpm install
-pnpm run verify          # lint, check, build+scans, tests, eol (node .harness/check.ts)
+pnpm run verify          # lint, check, build+scans, tests, eol (bun run .harness/check.ts)
 pnpm run build           # the build chain alone
 pnpm run build:fixture   # rebuild against the 32-note corpus
 pnpm run build:example   # build example/ into .tmp/example-dist
@@ -258,7 +258,7 @@ pnpm run smoke:tarball   # install that tarball in a foreign repo and read it
 
 `pnpm run verify` requires the exact Gitleaks version exported by
 `scripts/scan-secrets.ts` on `PATH`; an ordinary `pnpm run build` does not.
-The command is a pointer to `node .harness/check.ts`, which owns the check
+The command is a pointer to `bun run .harness/check.ts`, which owns the check
 order and reports one `GATE:` verdict; see [`.harness/README.md`](.harness/README.md).
 `packageManager` in `package.json` pins the pnpm version, which `corepack enable`
 honours. Dependencies install into a symlinked `node_modules`, so a package not
