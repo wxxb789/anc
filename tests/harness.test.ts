@@ -33,6 +33,7 @@ import {
   environmentValue,
   quoteForCmd,
   resolveExecutable,
+  runCommand,
   runCommandSync,
   splitSearchPath,
   UnsafeShimArgumentsError,
@@ -270,6 +271,25 @@ test('an exact-case environment entry wins over a case-shifted duplicate', () =>
   assert.equal(environmentValue({ path: 'A', Path: 'B' }, 'PATH'), 'B');
   assert.equal(environmentValue({ PATH: '' }, 'PATH'), '');
   assert.equal(environmentValue({}, 'PATH'), undefined);
+});
+
+test('a running check installs, then removes, its termination listeners', async () => {
+  const sigint = process.listenerCount('SIGINT');
+  const sigterm = process.listenerCount('SIGTERM');
+  const pending = runCommand({
+    command: [process.execPath, '-e', '0'],
+    cwd: ROOT,
+    timeoutMs: 60_000,
+  });
+  // `runCommand` spawns and installs the handlers before its first await, and
+  // the child's exit event cannot run until this synchronous block yields.
+  assert.equal(process.listenerCount('SIGINT'), sigint + 1, 'no SIGINT listener was installed for the child');
+  assert.equal(process.listenerCount('SIGTERM'), sigterm + 1, 'no SIGTERM listener was installed for the child');
+
+  const outcome = await pending;
+  assert.equal(outcome.status, 0, outcome.output);
+  assert.equal(process.listenerCount('SIGINT'), sigint, 'the SIGINT listener leaked after the child exited');
+  assert.equal(process.listenerCount('SIGTERM'), sigterm, 'the SIGTERM listener leaked after the child exited');
 });
 
 test('a missing required executable is a harness error, not a failed check', () => {

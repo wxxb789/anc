@@ -224,6 +224,36 @@ function killProcessTree(child: ChildProcess, platform: NodeJS.Platform): void {
   child.kill('SIGKILL');
 }
 
+const TERMINATION_SIGNALS = ['SIGINT', 'SIGTERM'] as const;
+
+/**
+ * Terminate the active child group when the runner itself is interrupted.
+ *
+ * `detached: true` on POSIX is what lets the timeout kill a whole group, and it
+ * also means the child outlives its parent's signals: without this, Ctrl-C
+ * leaves a build or test suite running after the runner exits. The disposer is
+ * idempotent and removes every listener, so a normal run leaks none.
+ */
+function forwardTermination(child: ChildProcess, platform: NodeJS.Platform): () => void {
+  const handlers = new Map<NodeJS.Signals, () => void>();
+  const remove = (): void => {
+    for (const [signal, handler] of handlers) process.off(signal, handler);
+    handlers.clear();
+  };
+  for (const signal of TERMINATION_SIGNALS) {
+    const handler = (): void => {
+      killProcessTree(child, platform);
+      remove();
+      // Re-raise so the runner still exits with the signal's status instead of
+      // swallowing the interrupt and continuing.
+      process.kill(process.pid, signal);
+    };
+    handlers.set(signal, handler);
+    process.on(signal, handler);
+  }
+  return remove;
+}
+
 /** Normalize a child's line endings before anything parses or prints them. */
 export function normalizeNewlines(text: string): string {
   return text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
@@ -255,6 +285,7 @@ export async function runCommand(options: CommandOptions): Promise<CommandOutcom
     detached: platform !== 'win32',
     windowsVerbatimArguments: invocation.verbatim,
   });
+  const removeTerminationHandlers = forwardTermination(child, platform);
 
   let output = '';
   let timedOut = false;
@@ -268,6 +299,7 @@ export async function runCommand(options: CommandOptions): Promise<CommandOutcom
     if (finished) return;
     finished = true;
     for (const timer of timers) clearTimeout(timer);
+    removeTerminationHandlers();
     settle({ status, timedOut, output: normalizeNewlines(output) });
   };
 
