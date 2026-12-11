@@ -1,130 +1,61 @@
 /**
- * Child-process plumbing for every harness check.
- *
- * Two properties are held here because each fails silently when it is wrong on
- * Windows: an executable is resolved through `PATHEXT` instead of by appending
- * `.exe`, and a check that overruns its deadline is terminated as a process
- * tree rather than left holding the pipes this runner reads.
+ * Child-process plumbing for harness checks and smoke scripts: `Bun.which` /
+ * `PATHEXT` resolution (no `shell: true`), safe `cmd.exe /d /s /c` quoting,
+ * temp-file stdio capture (no Windows pipe-inheritance hangs), and tree-kill.
  */
 
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { accessSync, constants, readdirSync, statSync } from 'node:fs';
+import { accessSync, closeSync, constants, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 
-export interface ResolvedExecutable {
-  readonly path: string;
-  readonly kind: 'native' | 'shim';
-}
-
+export interface ResolvedExecutable { readonly path: string; readonly kind: 'native' | 'shim'; }
 export interface CommandOptions {
   readonly command: readonly string[];
   readonly cwd: string;
   readonly timeoutMs: number;
   readonly env?: NodeJS.ProcessEnv;
+  readonly inheritStdio?: boolean;
 }
-
-export interface CommandOutcome {
-  readonly status: number | null;
-  readonly timedOut: boolean;
-  readonly output: string;
-}
+export interface CommandOutcome { readonly status: number | null; readonly timedOut: boolean; readonly output: string; }
+export interface Invocation { readonly file: string; readonly args: readonly string[]; readonly verbatim: boolean; }
 
 export class MissingExecutableError extends Error {
-  constructor(name: string) {
-    super(`missing executable on PATH: ${name}`);
-    this.name = 'MissingExecutableError';
-  }
+  constructor(name: string) { super(`missing executable on PATH: ${name}`); this.name = 'MissingExecutableError'; }
 }
-
 export class UnsafeShimArgumentsError extends Error {
   constructor(argument: string) {
-    super(
-      `refusing to pass ${JSON.stringify(argument)} through cmd.exe: a .cmd/.bat shim cannot ` +
-        'receive & | < > ^ % ! " or a newline without cmd.exe interpreting it',
-    );
+    super(`refusing to pass ${JSON.stringify(argument)} through cmd.exe: unsafe metacharacter`);
     this.name = 'UnsafeShimArgumentsError';
   }
 }
 
-export interface Invocation {
-  readonly file: string;
-  readonly args: readonly string[];
-  /** Whether Node must hand the arguments to `cmd.exe` exactly as written. */
-  readonly verbatim: boolean;
-}
-
-const WINDOWS_DEFAULT_PATHEXT = '.COM;.EXE;.BAT;.CMD';
-const SHIM_EXTENSIONS: Readonly<Record<string, true>> = { '.bat': true, '.cmd': true };
-const CMD_METACHARACTERS = /[&|<>^%!"\r\n]/;
+const DEFAULT_PATHEXT = '.COM;.EXE;.BAT;.CMD';
+const SHIM_EXTS: Readonly<Record<string, true>> = { '.bat': true, '.cmd': true };
+const CMD_UNSAFE = /[&|<>^%!"\r\n]/;
 const CAPTURE_LIMIT = 256 * 1024;
-const TERMINATION_GRACE_MS = 5_000;
+const TERMINATION_SIGNALS = ['SIGINT', 'SIGTERM'] as const;
 
-/**
- * Look up an environment variable whose spelling a host may case differently.
- *
- * An exact-case entry wins, so a caller's `PATH` is not shadowed by the
- * `Path` Windows already had in `process.env`; otherwise the last
- * case-insensitive entry wins, matching what the Windows loader does.
- */
 export function environmentValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
   if (Object.hasOwn(env, name)) return env[name];
   const wanted = name.toLowerCase();
   let found: string | undefined;
-  for (const [key, value] of Object.entries(env)) {
-    if (key.toLowerCase() === wanted) found = value;
-  }
+  for (const [key, value] of Object.entries(env)) if (key.toLowerCase() === wanted) found = value;
   return found;
 }
 
-/** Split a search path, dropping the quotes a Windows installer may leave in it. */
 export function splitSearchPath(value: string, platform: NodeJS.Platform = process.platform): string[] {
-  return value
-    .split(platform === 'win32' ? ';' : ':')
-    .map((entry) => {
-      const trimmed = entry.trim();
-      return trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')
-        ? trimmed.slice(1, -1)
-        : trimmed;
-    })
-    .filter((entry) => entry.length > 0);
+  return value.split(platform === 'win32' ? ';' : ':').map((e) => e.trim().replace(/^"(.*)"$/, '$1')).filter(Boolean);
 }
 
-function windowsExtensions(env: NodeJS.ProcessEnv): string[] {
-  const declared = environmentValue(env, 'PATHEXT') ?? WINDOWS_DEFAULT_PATHEXT;
-  return declared
-    .split(';')
-    .map((extension) => extension.trim().toLowerCase())
-    .filter((extension) => extension.length > 0)
-    .map((extension) => (extension.startsWith('.') ? extension : `.${extension}`));
-}
-
-function isFile(path: string): boolean {
-  try {
-    return statSync(path).isFile();
-  } catch {
-    return false;
-  }
-}
-
-function isExecutableFile(path: string): boolean {
+function isFile(path: string, requireExec: boolean): boolean {
   try {
     if (!statSync(path).isFile()) return false;
-    accessSync(path, constants.X_OK);
+    if (requireExec) accessSync(path, constants.X_OK);
     return true;
-  } catch {
-    return false;
-  }
+  } catch { return false; }
 }
 
-/**
- * Resolve one executable name to a real file.
- *
- * On Windows the bare extensionless name is never accepted: that file is a POSIX
- * shim for Git Bash, and running it from Node fails. `PATHEXT` order decides,
- * matched case-insensitively the way the Windows loader does — reading the
- * directory listing rather than guessing the spelling also lets these rules be
- * tested on a case-sensitive filesystem.
- */
+/** Resolve an executable via `Bun.which` / `PATHEXT`; never picks an extensionless POSIX shim on Windows. */
 export function resolveExecutable(
   name: string,
   options: { readonly env?: NodeJS.ProcessEnv; readonly platform?: NodeJS.Platform } = {},
@@ -132,243 +63,165 @@ export function resolveExecutable(
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
   const windows = platform === 'win32';
-  const extensions = windows ? windowsExtensions(env) : [];
-  const named = extname(name).toLowerCase();
-  const bases = windows && !extensions.includes(named) ? extensions.map((extension) => `${name}${extension}`) : [name];
-
-  const listings = new Map<string, string[] | undefined>();
-  const listing = (directory: string): string[] | undefined => {
-    if (!listings.has(directory)) {
-      try {
-        listings.set(directory, readdirSync(directory));
-      } catch {
-        listings.set(directory, undefined);
-      }
-    }
-    return listings.get(directory);
-  };
-  const existing = (candidate: string): string | undefined => {
-    if (!windows) return isExecutableFile(candidate) ? candidate : undefined;
-    const directory = dirname(candidate);
-    const wanted = basename(candidate).toLowerCase();
-    const entry = listing(directory)?.find((name) => name.toLowerCase() === wanted);
-    if (entry === undefined) return undefined;
-    // The listing carries the real casing, which is what must be executed;
-    // `isFile` keeps a directory named `foo.cmd` from being run as one.
-    const actual = join(directory, entry);
-    return isFile(actual) ? actual : undefined;
-  };
-
   const explicit = name.includes('/') || name.includes('\\');
-  const directories = explicit ? [''] : splitSearchPath(environmentValue(env, 'PATH') ?? '', platform);
-  for (const directory of directories) {
+  const dirs = explicit ? [''] : splitSearchPath(environmentValue(env, 'PATH') ?? '', platform);
+
+  if (platform === process.platform && !explicit && (!windows || environmentValue(env, 'PATHEXT') === undefined)) {
+    const hit = dirs.length > 0 ? Bun.which(name, { PATH: dirs.join(windows ? ';' : ':') }) : null;
+    if (hit !== null && isFile(hit, !windows)) {
+      const ext = extname(hit).toLowerCase();
+      if (!windows || ext.length > 0) return { path: hit, kind: SHIM_EXTS[ext] ? 'shim' : 'native' };
+    }
+  }
+
+  const exts = windows
+    ? (environmentValue(env, 'PATHEXT') ?? DEFAULT_PATHEXT).split(';').map((e) => e.trim().toLowerCase()).filter(Boolean).map((e) => (e.startsWith('.') ? e : `.${e}`))
+    : [];
+  const bases = windows && !exts.includes(extname(name).toLowerCase()) ? exts.map((e) => `${name}${e}`) : [name];
+  const listings = new Map<string, string[] | undefined>();
+  for (const dir of dirs) {
     for (const base of bases) {
-      const candidate = explicit ? resolve(base) : join(directory, base);
-      const found = existing(candidate);
-      if (found === undefined) continue;
-      return { path: found, kind: SHIM_EXTENSIONS[extname(found).toLowerCase()] ? 'shim' : 'native' };
+      const candidate = explicit ? resolve(base) : join(dir, base);
+      if (!windows) { if (isFile(candidate, true)) return { path: candidate, kind: 'native' }; continue; }
+      const parent = dirname(candidate);
+      if (!listings.has(parent)) { try { listings.set(parent, readdirSync(parent)); } catch { listings.set(parent, undefined); } }
+      const entry = listings.get(parent)?.find((item) => item.toLowerCase() === basename(candidate).toLowerCase());
+      if (entry === undefined) continue;
+      const actual = join(parent, entry);
+      if (isFile(actual, false)) return { path: actual, kind: SHIM_EXTS[extname(actual).toLowerCase()] ? 'shim' : 'native' };
     }
   }
   return undefined;
 }
 
-/**
- * The Node executable a child that runs *shipped* code must be spawned on.
- *
- * The harness runs under Bun, where `process.execPath` is Bun; a smoke child
- * spawned that way would exercise the package on a runtime it does not promise.
- * Resolve the Node on `PATH` instead, and refuse a `.cmd`/`.bat` shim because
- * `CreateProcess` cannot start one without the `cmd.exe` wrapper `runCommand`
- * builds, which these smoke call sites do not use.
- */
+/** Resolve native Node on PATH so packaged smoke checks measure Node rather than Bun. */
 export function productNode(env: NodeJS.ProcessEnv = process.env): string {
   const resolved = resolveExecutable('node', { env });
   if (resolved === undefined) throw new MissingExecutableError('node');
-  if (resolved.kind === 'shim') {
-    throw new Error(`node resolved to a shim (${resolved.path}); put a native node on PATH before the packaged smoke`);
-  }
+  if (resolved.kind === 'shim') throw new Error(`node resolved to a shim (${resolved.path}); put a native node on PATH`);
   return resolved.path;
 }
 
-/** Refuse an argument `cmd.exe` would reinterpret before a `.cmd`/`.bat` shim ran. */
 export function assertCmdSafeArguments(args: readonly string[]): void {
-  for (const argument of args) if (CMD_METACHARACTERS.test(argument)) throw new UnsafeShimArgumentsError(argument);
+  for (const arg of args) if (CMD_UNSAFE.test(arg)) throw new UnsafeShimArgumentsError(arg);
 }
 
-/** Quote one argument for the cmd.exe command line a shim needs. */
+/** Quote one argument for cmd.exe `/d /s /c`, including `,`, `;`, `=` delimiters. */
 export function quoteForCmd(value: string): string {
-  return /[\s&|<>^]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
+  return /[\s&|<>^,;=]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
 }
 
-export function buildInvocation(
-  resolved: ResolvedExecutable,
-  args: readonly string[],
-  env: NodeJS.ProcessEnv,
-  platform: NodeJS.Platform,
-): Invocation {
-  if (platform !== 'win32' || resolved.kind === 'native') {
-    return { file: resolved.path, args, verbatim: false };
-  }
+export function buildInvocation(resolved: ResolvedExecutable, args: readonly string[], env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Invocation {
+  if (platform !== 'win32' || resolved.kind === 'native') return { file: resolved.path, args, verbatim: false };
   assertCmdSafeArguments(args);
   const line = [quoteForCmd(resolved.path), ...args.map(quoteForCmd)].join(' ');
-  // `/s` with one pair of outer quotes is the form cmd.exe strips back to the
-  // command it should run; without both, a shim path or argument containing a
-  // space is split. `windowsVerbatimArguments` stops Node quoting it again.
-  return {
-    file: environmentValue(env, 'ComSpec') ?? 'cmd.exe',
-    args: ['/d', '/s', '/c', `"${line}"`],
-    verbatim: true,
-  };
+  return { file: environmentValue(env, 'ComSpec') ?? 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], verbatim: true };
 }
 
-function killProcessTree(child: ChildProcess, platform: NodeJS.Platform): void {
-  const pid = child.pid;
-  if (pid === undefined) return;
+export function killProcessTree(pid: number, platform: NodeJS.Platform = process.platform): void {
   if (platform === 'win32') {
-    const taskkill = resolveExecutable('taskkill', { platform });
-    if (taskkill !== undefined) {
-      spawnSync(taskkill.path, ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-      return;
-    }
-  } else {
-    try {
-      // The child is spawned detached, so its pid is its process-group id.
-      process.kill(-pid, 'SIGKILL');
-      return;
-    } catch {
-      // Fall through to the single-process kill.
-    }
+    Bun.spawnSync([Bun.which('taskkill') ?? 'taskkill', '/PID', String(pid), '/T', '/F'], { stdout: 'ignore', stderr: 'ignore', windowsHide: true });
+    return;
   }
-  child.kill('SIGKILL');
+  try { process.kill(-pid, 'SIGKILL'); } catch { try { process.kill(pid, 'SIGKILL'); } catch { /* exited */ } }
 }
 
-const TERMINATION_SIGNALS = ['SIGINT', 'SIGTERM'] as const;
-
-/**
- * Terminate the active child group when the runner itself is interrupted.
- *
- * `detached: true` on POSIX is what lets the timeout kill a whole group, and it
- * also means the child outlives its parent's signals: without this, Ctrl-C
- * leaves a build or test suite running after the runner exits. The disposer is
- * idempotent and removes every listener, so a normal run leaks none.
- */
-function forwardTermination(child: ChildProcess, platform: NodeJS.Platform): () => void {
+function forwardTermination(pid: number, platform: NodeJS.Platform): () => void {
   const handlers = new Map<NodeJS.Signals, () => void>();
-  const remove = (): void => {
-    for (const [signal, handler] of handlers) process.off(signal, handler);
-    handlers.clear();
-  };
+  const remove = (): void => { for (const [s, h] of handlers) process.off(s, h); handlers.clear(); };
   for (const signal of TERMINATION_SIGNALS) {
-    const handler = (): void => {
-      killProcessTree(child, platform);
-      remove();
-      // Re-raise so the runner still exits with the signal's status instead of
-      // swallowing the interrupt and continuing.
-      process.kill(process.pid, signal);
-    };
+    const handler = (): void => { killProcessTree(pid, platform); remove(); process.kill(process.pid, signal); };
     handlers.set(signal, handler);
     process.on(signal, handler);
   }
   return remove;
 }
 
-/** Normalize a child's line endings before anything parses or prints them. */
-export function normalizeNewlines(text: string): string {
-  return text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
-}
+export function normalizeNewlines(text: string): string { return text.replaceAll('\r\n', '\n').replaceAll('\r', '\n'); }
 
-/** Keep failures printable: one noisy check must not bury the summary. */
 export function boundedLines(output: string, limit = 12): string[] {
-  const lines = normalizeNewlines(output)
-    .split('\n')
-    .map((line) => line.trimEnd())
-    .filter((line) => line.trim().length > 0);
+  const lines = normalizeNewlines(output).split('\n').map((l) => l.trimEnd()).filter((l) => l.trim().length > 0);
   return lines.length <= limit ? lines : [...lines.slice(0, limit), `... ${lines.length - limit} more lines`];
 }
 
-/** Run one check's command, capturing both streams and enforcing a hard deadline. */
-export async function runCommand(options: CommandOptions): Promise<CommandOutcome> {
+function resolveInvocation(options: CommandOptions): { invocation: Invocation; env: NodeJS.ProcessEnv } {
   const env = options.env ?? process.env;
-  const platform = process.platform;
-  const resolved = resolveExecutable(options.command[0]!, { env, platform });
+  const resolved = resolveExecutable(options.command[0]!, { env, platform: process.platform });
   if (resolved === undefined) throw new MissingExecutableError(options.command[0]!);
-  const invocation = buildInvocation(resolved, options.command.slice(1), env, platform);
-  const { promise, resolve: settle } = Promise.withResolvers<CommandOutcome>();
-
-  const child = spawn(invocation.file, [...invocation.args], {
-    cwd: options.cwd,
-    env,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    windowsHide: true,
-    detached: platform !== 'win32',
-    windowsVerbatimArguments: invocation.verbatim,
-  });
-  const removeTerminationHandlers = forwardTermination(child, platform);
-
-  let output = '';
-  let timedOut = false;
-  let finished = false;
-  const timers: NodeJS.Timeout[] = [];
-  const append = (chunk: string): void => {
-    output += chunk;
-    if (output.length > CAPTURE_LIMIT) output = output.slice(-CAPTURE_LIMIT);
-  };
-  const finish = (status: number | null): void => {
-    if (finished) return;
-    finished = true;
-    for (const timer of timers) clearTimeout(timer);
-    removeTerminationHandlers();
-    settle({ status, timedOut, output: normalizeNewlines(output) });
-  };
-
-  child.stdout?.setEncoding('utf8');
-  child.stderr?.setEncoding('utf8');
-  child.stdout?.on('data', append);
-  child.stderr?.on('data', append);
-  child.on('error', (error) => {
-    append(`${error.message}\n`);
-    finish(null);
-  });
-  child.on('close', (code) => finish(code));
-
-  timers.push(
-    setTimeout(() => {
-      timedOut = true;
-      killProcessTree(child, platform);
-      // A grandchild that outlived taskkill /T can still hold the pipes open.
-      timers.push(
-        setTimeout(() => {
-          child.stdout?.destroy();
-          child.stderr?.destroy();
-          finish(null);
-        }, TERMINATION_GRACE_MS),
-      );
-    }, options.timeoutMs),
-  );
-
-  return await promise;
+  return { invocation: buildInvocation(resolved, options.command.slice(1), env, process.platform), env };
 }
 
-/** Run a short command to completion; used for `git`, which spawns no grandchildren. */
+function openCapture(inherit?: boolean): { dir?: string; path?: string; fd?: number } {
+  if (inherit) return {};
+  const dir = mkdtempSync(join(tmpdir(), 'anc-proc-'));
+  const path = join(dir, 'stdio.log');
+  return { dir, path, fd: openSync(path, 'w') };
+}
+
+function closeCapture(cap: { dir?: string; fd?: number }, removeDir: boolean): void {
+  if (cap.fd !== undefined) { try { closeSync(cap.fd); } catch { /* closed */ } cap.fd = undefined; }
+  if (removeDir && cap.dir !== undefined) rmSync(cap.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+}
+
+/** Run a command asynchronously with temp-file stdio capture, hard timeout, and tree-kill. */
+export async function runCommand(options: CommandOptions): Promise<CommandOutcome> {
+  const { invocation, env } = resolveInvocation(options);
+  const cap = openCapture(options.inheritStdio);
+  let timedOut = false;
+  let timer: NodeJS.Timeout | undefined;
+  let removeSignals = (): void => {};
+  try {
+    const child = Bun.spawn([invocation.file, ...invocation.args], {
+      cwd: options.cwd, env,
+      stdin: options.inheritStdio ? 'inherit' : 'ignore',
+      stdout: options.inheritStdio ? 'inherit' : cap.fd,
+      stderr: options.inheritStdio ? 'inherit' : cap.fd,
+      windowsHide: true, detached: process.platform !== 'win32', windowsVerbatimArguments: invocation.verbatim,
+    });
+    removeSignals = forwardTermination(child.pid, process.platform);
+    timer = setTimeout(() => { timedOut = true; killProcessTree(child.pid, process.platform); }, options.timeoutMs);
+    const status = await child.exited;
+    clearTimeout(timer);
+    removeSignals();
+    closeCapture(cap, false);
+    const file = cap.path !== undefined ? Bun.file(cap.path) : undefined;
+    const output = file !== undefined ? await file.slice(Math.max(0, file.size - CAPTURE_LIMIT)).text() : '';
+    return { status: timedOut ? null : status, timedOut, output: normalizeNewlines(output) };
+  } catch (error) {
+    clearTimeout(timer);
+    removeSignals();
+    throw error;
+  } finally {
+    closeCapture(cap, true);
+  }
+}
+
+/** Run a short command synchronously with temp-file stdio capture, timeout, and `windowsHide: true`. */
 export function runCommandSync(options: CommandOptions): CommandOutcome {
-  const env = options.env ?? process.env;
-  const platform = process.platform;
-  const resolved = resolveExecutable(options.command[0]!, { env, platform });
-  if (resolved === undefined) throw new MissingExecutableError(options.command[0]!);
-  const invocation = buildInvocation(resolved, options.command.slice(1), env, platform);
-  const result = spawnSync(invocation.file, [...invocation.args], {
-    cwd: options.cwd,
-    env,
-    encoding: 'utf8',
-    timeout: options.timeoutMs,
-    maxBuffer: CAPTURE_LIMIT,
-    windowsHide: true,
-    windowsVerbatimArguments: invocation.verbatim,
+  const { invocation, env } = resolveInvocation(options);
+  const cap = openCapture(options.inheritStdio);
+  try {
+    const result = Bun.spawnSync([invocation.file, ...invocation.args], {
+      cwd: options.cwd, env,
+      stdin: options.inheritStdio ? 'inherit' : 'ignore',
+      stdout: options.inheritStdio ? 'inherit' : cap.fd,
+      stderr: options.inheritStdio ? 'inherit' : cap.fd,
+      timeout: options.timeoutMs, windowsHide: true, windowsVerbatimArguments: invocation.verbatim,
+    });
+    closeCapture(cap, false);
+    const timedOut = result.exitCode === null && result.signalCode === 'SIGTERM';
+    const raw = cap.path !== undefined ? readFileSync(cap.path, 'utf8') : '';
+    return { status: timedOut ? null : result.exitCode, timedOut, output: normalizeNewlines(raw.length > CAPTURE_LIMIT ? raw.slice(-CAPTURE_LIMIT) : raw) };
+  } finally {
+    closeCapture(cap, true);
+  }
+}
+
+/** Spawn a long-lived child with piped stdio (for preview server smoke); caller owns shutdown via `killProcessTree`. */
+export function spawnManaged(options: { readonly command: readonly string[]; readonly cwd: string; readonly env?: NodeJS.ProcessEnv }) {
+  const { invocation, env } = resolveInvocation({ ...options, timeoutMs: 0 });
+  return Bun.spawn([invocation.file, ...invocation.args], {
+    cwd: options.cwd, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
+    windowsHide: true, detached: process.platform !== 'win32', windowsVerbatimArguments: invocation.verbatim,
   });
-  const timedOut = result.error !== undefined && (result.error as NodeJS.ErrnoException).code === 'ETIMEDOUT';
-  return {
-    status: result.status,
-    timedOut,
-    output: normalizeNewlines(`${result.stdout ?? ''}${result.stderr ?? ''}`),
-  };
 }

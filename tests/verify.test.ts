@@ -200,7 +200,7 @@ test('verify runs every gate, and the build it measures happens before the tests
   // one check is swapped for another.
   assert.deepEqual(
     CHECK_IDS,
-    ['lint', 'check', 'harness-test', 'scan-secrets', 'test', 'eol'],
+    ['lint', 'check', 'harness-test', 'scan-secrets', 'test', 'eol', 'lockfile-hygiene', 'gitleaks'],
     'the harness registry lost, renamed, or reordered a gate',
   );
 

@@ -1,0 +1,14 @@
+# Repository-level Gitleaks configuration for `.harness/check.ts` (`gitleaks` check).
+# Note: `scripts/scan-secrets.ts` scans built `dist/` artifacts with its own strict
+# default-rules config and `--ignore-gitleaks-allow`, so allowlists here apply only
+# to source-tree scanning of synthetic test fixtures.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Synthetic secret fixtures used by secret-scan and tarball-smoke tests"
+paths = [
+  '''^\.harness/smoke-tarball\.ts$''',
+  '''^tests/(agent-output|publish-set-cli|secret-scan|secret-scan-database)\.test\.ts$''',
+]

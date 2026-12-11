@@ -16,15 +16,12 @@
  */
 
 import { createHash } from 'node:crypto';
-import { spawnSync, spawn } from 'node:child_process';
-import { once } from 'node:events';
 import {
   existsSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -33,8 +30,7 @@ import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { openSnapshot, snapshotMembers } from '../tests/support/snapshot.ts';
 import { R2Fake } from '../tests/support/r2-fake.ts';
-import { spawnNpm } from '../scripts/npm-command.ts';
-import { productNode } from './lib/process.ts';
+import { productNode, runCommand, runCommandSync } from './lib/process.ts';
 import {
   assertSmoke as assert,
   checkShippedPreview,
@@ -59,27 +55,21 @@ const TARBALL = join(
   ROOT,
   MANIFEST.name.replace(/^@/, '').replace('/', '-') + '-' + MANIFEST.version + '.tgz',
 );
+const SMOKE_TIMEOUT_MS = 300_000;
 
 function run(command: string, args: string[], cwd: string): string {
-  const result = spawnSync(command, args, { cwd, encoding: 'utf8' });
-  if (result.status !== 0) {
+  const result = runCommandSync({ command: [command, ...args], cwd, timeoutMs: SMOKE_TIMEOUT_MS });
+  if (result.timedOut || result.status !== 0) {
     throw new Error(
-      command + ' ' + args.join(' ') + ' failed with status ' + String(result.status) + '\n' +
-      result.stdout + '\n' + result.stderr,
+      command + ' ' + args.join(' ') + (result.timedOut ? ' timed out' : ' failed with status ' + String(result.status)) + '\n' +
+      result.output,
     );
   }
-  return result.stdout;
+  return result.output;
 }
 
 function runNpm(args: string[], cwd: string): string {
-  const result = spawnNpm(args, cwd);
-  if (result.status !== 0) {
-    throw new Error(
-      'npm ' + args.join(' ') + ' failed with status ' + String(result.status) + '\n' +
-      result.stdout + '\n' + result.stderr,
-    );
-  }
-  return result.stdout;
+  return run('npm', args, cwd);
 }
 
 /**
@@ -95,22 +85,20 @@ async function runAsync(
   cwd: string,
   environment: NodeJS.ProcessEnv,
 ): Promise<{ status: number | null; output: string }> {
-  const child = spawn(command, args, { cwd, env: { ...process.env, ...environment } });
-  const chunks: Buffer[] = [];
-  child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
-  child.stderr.on('data', (chunk: Buffer) => chunks.push(chunk));
-  const [status] = (await once(child, 'exit')) as [number | null];
-  return { status, output: Buffer.concat(chunks).toString('utf8') };
+  const outcome = await runCommand({
+    command: [command, ...args],
+    cwd,
+    timeoutMs: SMOKE_TIMEOUT_MS,
+    env: { ...process.env, ...environment },
+  });
+  if (outcome.timedOut) {
+    throw new Error(command + ' ' + args.join(' ') + ' timed out\n' + outcome.output);
+  }
+  return { status: outcome.status, output: outcome.output };
 }
 
 function filesUnder(root: string): string[] {
-  const files: string[] = [];
-  for (const name of readdirSync(root)) {
-    const path = join(root, name);
-    if (statSync(path).isDirectory()) files.push(...filesUnder(path));
-    else files.push(path);
-  }
-  return files;
+  return [...new Bun.Glob('**/*').scanSync({ cwd: root, dot: true, onlyFiles: true })].map((rel) => join(root, rel));
 }
 
 function artifactText(path: string): { text: string; inflated: boolean } {
@@ -527,12 +515,13 @@ function verifyFailurePreservation(
   const planted = 'ghp_4fJ9xQ2mN7vL5sT8yR1cW6kP3dH0bA9eZ7uC';
   const sourcePath = join(scratch, 'welcome.md');
   writeFileSync(sourcePath, readFileSync(sourcePath, 'utf8') + `\ntoken=${planted}\n`, 'utf8');
-  const rejected = spawnSync(NODE, [binary, 'build', '--release'], {
+  const rejected = runCommandSync({
+    command: [NODE, binary, 'build', '--release'],
     cwd: scratch,
-    encoding: 'utf8',
+    timeoutMs: SMOKE_TIMEOUT_MS,
   });
-  assert(rejected.status !== 0, 'a release carrying a credential passed the scan');
-  const rejectedStreams = rejected.stdout + rejected.stderr;
+  assert(!rejected.timedOut && rejected.status !== 0, 'a release carrying a credential passed the scan');
+  const rejectedStreams = rejected.output;
   assert(
     /secret scan found [1-9]\d* findings?/.test(rejectedStreams),
     'release failure did not report a finding count: ' + rejectedStreams.replaceAll(planted, '<REDACTED>'),
@@ -550,9 +539,13 @@ function verifyFailurePreservation(
     readFileSync(join(scratch, 'second.md'), 'utf8') + '\n![a file that is not there](media/zzqmissing.png)\n',
     'utf8',
   );
-  const imageRejected = spawnSync(NODE, [binary, 'build', '--release'], { cwd: scratch, encoding: 'utf8' });
-  assert(imageRejected.status !== 0, 'a build whose note embeds a missing image succeeded');
-  const imageStreams = imageRejected.stdout + imageRejected.stderr;
+  const imageRejected = runCommandSync({
+    command: [NODE, binary, 'build', '--release'],
+    cwd: scratch,
+    timeoutMs: SMOKE_TIMEOUT_MS,
+  });
+  assert(!imageRejected.timedOut && imageRejected.status !== 0, 'a build whose note embeds a missing image succeeded');
+  const imageStreams = imageRejected.output;
   assert(/image reference/.test(imageStreams), 'the failure did not say an image could not be published: ' + imageStreams);
   assert(!imageStreams.includes('zzqmissing'), 'the failure printed the private image path: ' + imageStreams);
   assert(!imageStreams.includes('second.md'), 'the failure printed the note filename: ' + imageStreams);
