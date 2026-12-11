@@ -95,7 +95,7 @@ jobs:
             console.log('releasing ' + tag);
           "
 
-      - uses: pnpm/setup@fa36a5ef7dcdefc3a7cb25655c122e00cf6e636e # v3.1.2
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
           install: false
 
@@ -107,7 +107,7 @@ jobs:
       #
       # `node-version-file` rather than a literal version, for the same reason
       # `verify.yml` gives: `.nvmrc` is the existing pin.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: pnpm
