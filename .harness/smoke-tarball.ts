@@ -33,7 +33,7 @@ import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { openSnapshot, snapshotMembers } from '../tests/support/snapshot.ts';
 import { R2Fake } from '../tests/support/r2-fake.ts';
-import { spawnNpm } from './npm-command.ts';
+import { spawnNpm } from '../scripts/npm-command.ts';
 import {
   assertSmoke as assert,
   checkShippedPreview,

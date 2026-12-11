@@ -27,8 +27,8 @@
 
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { lockDist } from './dist-lock.ts';
-import { LOCK_HELD_VARIABLE } from './build-site.ts';
+import { lockDist } from '../scripts/dist-lock.ts';
+import { LOCK_HELD_VARIABLE } from '../scripts/build-site.ts';
 
 const FIXTURE_ARTIFACT = 'tests/fixtures/valid-corpus.json';
 

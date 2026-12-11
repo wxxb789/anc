@@ -8,7 +8,7 @@ stale and whose it is.
 
 ```bash
 pnpm install
-pnpm run verify          # lint, check, build, inventory, secret/residue scans, tests
+pnpm run verify          # lint, check, build+scans, tests, eol (node .harness/check.ts)
 pnpm run build:fixture   # the multi-entry corpora the default build skips
 ```
 
@@ -93,7 +93,7 @@ exists:
 
 1. Move the `Unreleased` entries in `CHANGELOG.md` under a heading for the new
    version and date, set `version` in `package.json` to match, and commit.
-   `node scripts/release-changelog.ts <version>` does the CHANGELOG half.
+   `node .harness/release-changelog.ts <version>` does the CHANGELOG half.
 2. On that commit, with a clean tree, run the gates:
 
    ```bash

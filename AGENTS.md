@@ -91,13 +91,20 @@ personal identity, or author-specific defaults (see
 
 ```bash
 pnpm run build          # Astro + Pagefind + output inventory + residue scan
-pnpm run verify         # full gate: lint, check, locked build + scans, tests
+pnpm run verify         # full gate: node .harness/check.ts
 pnpm run build:fixture  # 32-note corpus un-skipping multi-entry gates
 pnpm run pack:tarball   # compile TS to JS and pack installable tarball
 pnpm run smoke:tarball  # end-to-end foreign-repo install + release build gate
 pnpm run preview        # astro preview over this repo's dist/ (not shipped CLI)
 ```
 
+- **Harness:** repo-only checks live in [`.harness/`](.harness/README.md) and
+  `pnpm run verify` is a one-line pointer to `node .harness/check.ts`. The
+  runner owns the check order, the `PASS`/`FAIL`/`SKIP`/`BOUNDARY` verdict,
+  `--list`, and `--json`. `scripts/` stays product runtime and build code that
+  the published tarball ships (`bin/anc.mjs` imports it); do not move those
+  modules, `scripts/scan-secrets.ts`, or `.github/scripts/install-gitleaks.sh`
+  into `.harness/`.
 - **Package manager:** `pnpm` only for this repository (`packageManager` in
   `package.json` pins the version; symlinked `node_modules` enforces declared
   dependencies). Only `pack:tarball` shells `npm pack` in its staging dir.
@@ -106,8 +113,9 @@ pnpm run preview        # astro preview over this repo's dist/ (not shipped CLI)
   `scripts/scan-secrets.ts` on `PATH` (ordinary preview builds do not).
 - **Single merge gate:** run `pnpm run verify` before proposing a merge and
   report the pass count. `.github/workflows/verify.yml` runs `pnpm run verify`
-  directly (`tests/verify.test.ts` guards against drift). Full gate matrix,
-  manual checks, and asserted properties live in
+  once, and `tests/verify.test.ts` parses that workflow with `yaml` and fails if
+  a check is restated or a job/step can be disabled. Full gate matrix, manual
+  checks, and asserted properties live in
   [`docs/agent-reference.md`](docs/agent-reference.md).
 
 ## Documentation index

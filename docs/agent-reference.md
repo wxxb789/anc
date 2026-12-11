@@ -78,10 +78,19 @@ not require an external binary. Both relationships are gated. Cloudflare Pages
 is one deployment target among several and builds nothing this repository owns;
 see [`docs/adoption.md`](adoption.md) for hosting.
 
+`pnpm run verify` is a one-line pointer to `node .harness/check.ts`. The harness
+owns the check ids and order (`lint`, `check`, `scan-secrets`, `test`, `eol`),
+the verdict rules, `--list`, and `--json`; [`.harness/README.md`](../.harness/README.md)
+documents its commands and Windows behavior. `scripts/` remains product runtime
+and build code because `package.json:files` publishes it and `bin/anc.mjs`
+imports it — only repository harness code lives under `.harness/`.
+
 CI (`.github/workflows/verify.yml`) runs `pnpm run verify` rather than restating
-its steps so the two cannot drift; `tests/verify.test.ts` fails if a gate is
-spelled out in the workflow instead. Inspect the actual GitHub Actions run
-rather than assuming workflow presence proves CI passed.
+its steps so the two cannot drift; `tests/verify.test.ts` parses that workflow
+with `yaml` and mutates it to prove every rule, failing if a check is restated
+or a job/step is disabled with `if: false` or `continue-on-error`. Inspect the
+actual GitHub Actions run rather than assuming workflow presence proves CI
+passed.
 
 A second workflow, `.github/workflows/action-parity.yml`, builds a synthetic
 notes repository with the shipped composite Action on its supported runner and
@@ -102,6 +111,8 @@ and to no secret or deployment step.
   by `tests/packaging.test.ts` (asserts no `.ts`, `.map`, `.d.ts`, or surviving
   `.ts` specifier in staged output).
 - **`git diff --check`**: working-tree check at commit time, not build time.
+  `verify`'s `eol` check is the committed counterpart: `git ls-files --eol`
+  must report no tracked file as `i/crlf` or `i/mixed`.
 - **`pnpm run smoke:tarball`**: end-to-end release gate that packs the tree,
   installs with npm into a synthetic foreign git repo, runs shipped `init`,
   `review`, and `build --release`, and verifies public output plus private

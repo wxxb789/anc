@@ -3,11 +3,13 @@
 # There is deliberately no list of gates here. The one thing a workflow file
 # like this reliably gets wrong is drifting from the local command it mirrors: a
 # gate is added to `verify`, nobody remembers the YAML, and the difference is
-# discovered on the day it matters. `pnpm run verify` is one link in
-# `package.json`, so there is nothing to keep in sync — a gate added there is
-# added here. `tests/verify.test.ts` fails if a gate is ever restated as a step
-# below, which is the way the two would most plausibly come apart. It is not the
-# only way — a gate added as a `- uses:` action step is invisible to that check.
+# discovered on the day it matters. `pnpm run verify` is a one-line pointer to
+# `node .harness/check.ts`, so there is nothing to keep in sync — a check added
+# there is added here. `tests/verify.test.ts` parses this file with `yaml` and
+# fails if a gate is ever restated as a step below, or if a job or step is
+# disabled (`if: false`, `continue-on-error`), which is the way the two would
+# most plausibly come apart. It is not the only way — a gate added as a
+# `- uses:` action step is invisible to that check.
 #
 # GitHub runs this workflow for main pushes and pull requests. Keep its result
 # tied to the actual candidate commit rather than treating local checks as CI.
