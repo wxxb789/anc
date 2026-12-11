@@ -21,6 +21,8 @@ import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { findLineEndingViolations } from './lib/eol.ts';
+import { isCiEnvironment, runRepoGitleaks } from './lib/gitleaks.ts';
+import { scanLockfileHygiene } from './lib/lockfile.ts';
 import { boundedLines, MissingExecutableError, runCommand } from './lib/process.ts';
 
 export type CheckStatus = 'PASS' | 'FAIL' | 'SKIP' | 'BOUNDARY';
@@ -76,8 +78,13 @@ const MODULE_PATH = realpathSync.native(fileURLToPath(import.meta.url));
 /** The repository root, resolved from this file rather than from the caller's cwd. */
 export const REPO_ROOT = dirname(dirname(MODULE_PATH));
 
-/** Checks that may legally `SKIP`/`BOUNDARY`; empty, so every check is required. */
+/** Checks that may legally `SKIP`/`BOUNDARY` under `CI=true`; empty, so CI fails closed. */
 export const OPTIONAL_CHECKS: readonly string[] = [];
+
+/** Checks allowed to `SKIP` locally (never under `CI=true`), e.g. when `gitleaks` is absent. */
+export function optionalChecksForEnv(env: NodeJS.ProcessEnv = process.env): readonly string[] {
+  return isCiEnvironment(env) ? OPTIONAL_CHECKS : ['gitleaks'];
+}
 
 function commandCheck(
   id: string,
@@ -101,9 +108,9 @@ function commandCheck(
   };
 }
 
-function lineEndingCheck(context: CheckContext): CheckOutcome {
+async function lineEndingCheck(context: CheckContext): Promise<CheckOutcome> {
   try {
-    const { trackedFiles, violations } = findLineEndingViolations(context.root, { env: context.env });
+    const { trackedFiles, violations } = await findLineEndingViolations(context.root, { env: context.env });
     if (violations.length > 0) {
       return {
         status: 'FAIL',
@@ -114,6 +121,22 @@ function lineEndingCheck(context: CheckContext): CheckOutcome {
     return { status: 'PASS', detail: `${trackedFiles} tracked files, all LF` };
   } catch (error) {
     if (error instanceof MissingExecutableError) throw error;
+    return { status: 'FAIL', detail: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+function lockfileHygieneCheck(context: CheckContext): CheckOutcome {
+  try {
+    const { filesScanned, violations } = scanLockfileHygiene(context.root);
+    if (violations.length > 0) {
+      return {
+        status: 'FAIL',
+        detail: `${violations.length} lockfile hygiene violation(s)`,
+        output: violations.join('\n'),
+      };
+    }
+    return { status: 'PASS', detail: `${filesScanned} lockfile(s) clean` };
+  } catch (error) {
     return { status: 'FAIL', detail: error instanceof Error ? error.message : String(error) };
   }
 }
@@ -130,7 +153,7 @@ export const CHECKS: readonly CheckDefinition[] = [
   commandCheck('check', 'Type check', 600_000, ['pnpm', 'run', 'check']),
   // `./.harness/tests`, not `.harness/tests`: Bun reads a leading-dot pattern
   // without `./` as a name filter, matches no file, and exits 1.
-  commandCheck('harness-test', 'Harness self-tests', 600_000, ['bun', 'test', './.harness/tests']),
+  commandCheck('harness-test', 'Harness self-tests', 600_000, ['bun', 'test', '--parallel', './.harness/tests']),
   commandCheck('scan-secrets', 'Build and secret scan', 1_200_000, [
     'node',
     'scripts/build-site.ts',
@@ -138,11 +161,18 @@ export const CHECKS: readonly CheckDefinition[] = [
   ]),
   commandCheck('test', 'Test suite', 1_800_000, ['pnpm', 'run', 'test']),
   { id: 'eol', title: 'Tracked files use LF endings', timeoutMs: 60_000, run: lineEndingCheck },
+  { id: 'lockfile-hygiene', title: 'Lockfile hygiene', timeoutMs: 30_000, run: lockfileHygieneCheck },
+  {
+    id: 'gitleaks',
+    title: 'Repository secret scan',
+    timeoutMs: 120_000,
+    run: (context) => runRepoGitleaks(context.root, { env: context.env, timeoutMs: 120_000 }),
+  },
 ];
 
 export const GROUPS: Readonly<Record<string, readonly string[]>> = {
   ci: CHECKS.map((check) => check.id),
-  fast: ['lint', 'eol'],
+  fast: ['lint', 'eol', 'lockfile-hygiene'],
 };
 
 export const DEFAULT_GROUP = 'ci';
@@ -312,22 +342,33 @@ export function formatList(): string {
   return lines.join('\n');
 }
 
-export async function main(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
+export interface MainIO {
+  readonly stdout?: (chunk: string) => void;
+  readonly stderr?: (chunk: string) => void;
+}
+
+export async function main(
+  argv: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+  io: MainIO = {},
+): Promise<number> {
+  const writeOut = io.stdout ?? ((chunk: string) => { process.stdout.write(chunk); });
+  const writeErr = io.stderr ?? ((chunk: string) => { process.stderr.write(chunk); });
   let parsed: ParsedArguments;
   try {
     parsed = parseArguments(argv);
   } catch (error) {
     if (!(error instanceof UsageError)) throw error;
-    process.stderr.write(`${error.message}\n\n${USAGE}\n`);
+    writeErr(`${error.message}\n\n${USAGE}\n`);
     return 2;
   }
 
   if (parsed.kind === 'help') {
-    process.stdout.write(`${USAGE}\n`);
+    writeOut(`${USAGE}\n`);
     return 0;
   }
   if (parsed.kind === 'list') {
-    process.stdout.write(`${formatList()}\n`);
+    writeOut(`${formatList()}\n`);
     return 0;
   }
 
@@ -336,11 +377,11 @@ export async function main(argv: readonly string[], env: NodeJS.ProcessEnv = pro
     results = await runChecks(GROUPS[parsed.options.group] ?? [], env);
   } catch (error) {
     if (!(error instanceof MissingExecutableError)) throw error;
-    process.stderr.write(`harness cannot run: ${error.message}\n`);
+    writeErr(`harness cannot run: ${error.message}\n`);
     return 2;
   }
-  const evaluation = evaluate(results);
-  process.stdout.write(`${parsed.options.json ? formatJson(evaluation) : formatHuman(evaluation)}\n`);
+  const evaluation = evaluate(results, { optional: optionalChecksForEnv(env) });
+  writeOut(`${parsed.options.json ? formatJson(evaluation) : formatHuman(evaluation)}\n`);
   return evaluation.ok ? 0 : 1;
 }
 

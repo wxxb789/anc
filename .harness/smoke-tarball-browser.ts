@@ -8,8 +8,6 @@
  */
 
 import { createHash } from 'node:crypto';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import sharp from 'sharp';
@@ -29,7 +27,7 @@ import {
   PNG_TRANSPARENT,
   PNG_UNICODE,
 } from '../tests/support/media.ts';
-import { productNode } from './lib/process.ts';
+import { killProcessTree, productNode, spawnManaged } from './lib/process.ts';
 
 export function assertSmoke(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -355,34 +353,51 @@ async function checkStaticFallback(browser: Browser, server: ServedSite): Promis
 
 /** Verify the installed `anc preview` command serves the built foreign output on loopback. */
 export async function checkShippedPreview(binary: string, scratch: string): Promise<void> {
-  const preview = spawn(
-    productNode(),
-    [binary, 'preview', '--dist', 'dist', '--port', '0'],
-    { cwd: scratch, stdio: ['ignore', 'pipe', 'pipe'] },
-  );
+  const preview = spawnManaged({
+    command: [productNode(), binary, 'preview', '--dist', 'dist', '--port', '0'],
+    cwd: scratch,
+  });
+  let exited = false;
+  const exitPromise = preview.exited.then((code) => {
+    exited = true;
+    return code;
+  });
   try {
     let streams = '';
+    const decoder = new TextDecoder();
     const port = await new Promise<number>((resolvePromise, rejectPromise) => {
+      let settled = false;
+      const settle = (fn: () => void): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        fn();
+      };
       const timer = setTimeout(
-        () => rejectPromise(new Error('preview did not announce a URL within 30s: ' + streams)),
+        () => settle(() => rejectPromise(new Error('preview did not announce a URL within 30s: ' + streams))),
         30_000,
       );
-      preview.stdout.setEncoding('utf8');
-      preview.stdout.on('data', (chunk: string) => {
-        streams += chunk;
-        const match = /^preview: http:\/\/localhost:(\d+)\/$/m.exec(streams);
-        if (match) {
-          clearTimeout(timer);
-          resolvePromise(Number(match[1]));
+      const pump = async (stream: ReadableStream<Uint8Array> | number | null, checkPort: boolean): Promise<void> => {
+        if (stream === null || typeof stream === 'number') return;
+        const reader = stream.getReader();
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            streams += decoder.decode(value, { stream: true });
+            if (checkPort) {
+              const match = /^preview: http:\/\/localhost:(\d+)\/$/m.exec(streams);
+              if (match) settle(() => resolvePromise(Number(match[1])));
+            }
+          }
+        } finally {
+          reader.releaseLock();
         }
-      });
-      preview.stderr.setEncoding('utf8');
-      preview.stderr.on('data', (chunk: string) => {
-        streams += chunk;
-      });
-      preview.once('exit', (code) => {
-        clearTimeout(timer);
-        rejectPromise(new Error('preview exited before announcing a URL (status ' + String(code) + '): ' + streams));
+      };
+      void pump(preview.stdout, true);
+      void pump(preview.stderr, false);
+      void exitPromise.then((code) => {
+        settle(() => rejectPromise(new Error('preview exited before announcing a URL (status ' + String(code) + '): ' + streams)));
       });
     });
 
@@ -423,9 +438,9 @@ export async function checkShippedPreview(binary: string, scratch: string): Prom
     assertSmoke(withheldCopy.status === 404, 'the shipped preview served a withheld note copy');
     await withheldCopy.body?.cancel();
   } finally {
-    if (preview.exitCode === null && preview.signalCode === null) {
-      preview.kill('SIGINT');
-      await once(preview, 'exit');
+    if (!exited) {
+      killProcessTree(preview.pid);
+      await exitPromise;
     }
   }
 }

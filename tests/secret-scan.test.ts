@@ -12,7 +12,7 @@ import { CHECKS } from '../.harness/check.ts';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const DIST = join(ROOT, 'dist');
-const INSTALLER = readFileSync(join(ROOT, '.github', 'scripts', 'install-gitleaks.sh'), 'utf8');
+const INSTALLER = readFileSync(join(ROOT, '.github', 'scripts', 'install-gitleaks.ts'), 'utf8');
 const ACTION = readFileSync(join(ROOT, 'action.yml'), 'utf8');
 const WORKFLOW = readFileSync(join(ROOT, '.github', 'workflows', 'verify.yml'), 'utf8');
 const BINARY = readFileSync(join(ROOT, 'bin', 'anc.mjs'), 'utf8');
@@ -36,15 +36,17 @@ function scratch(): string {
 }
 
 test('CI and the Action install the same checksum-pinned scanner before gated builds', () => {
-  assert.ok(INSTALLER.includes(`version='${GITLEAKS_VERSION}'`));
+  assert.ok(INSTALLER.includes(`VERSION = '${GITLEAKS_VERSION}'`));
   assert.match(INSTALLER, /linux_x64\.tar\.gz/);
   assert.match(INSTALLER, /linux_arm64\.tar\.gz/);
-  assert.equal((INSTALLER.match(/[a-f0-9]{64}/g) ?? []).length, 2, 'installer does not pin both archive hashes');
-  assert.ok(INSTALLER.indexOf('sha256sum --check') < INSTALLER.indexOf('tar --extract'));
-  const versionCheck = INSTALLER.lastIndexOf('gitleaks" version');
-  assert.ok(versionCheck >= 0 && versionCheck < INSTALLER.indexOf('GITHUB_PATH'));
-  assert.ok(ACTION.indexOf('install-gitleaks.sh') < ACTION.indexOf('Build the site'));
-  assert.ok(WORKFLOW.indexOf('install-gitleaks.sh') < WORKFLOW.indexOf('- run: pnpm run verify'));
+  assert.match(INSTALLER, /windows_x64\.zip/);
+  assert.match(INSTALLER, /windows_arm64\.zip/);
+  assert.equal((INSTALLER.match(/[a-f0-9]{64}/g) ?? []).length, 4, 'installer does not pin all 4 archive hashes');
+  assert.ok(INSTALLER.indexOf('verifyChecksum(') < INSTALLER.indexOf('extractBinary('));
+  const versionCheck = INSTALLER.lastIndexOf('probeVersion(binaryPath)');
+  assert.ok(versionCheck >= 0 && versionCheck < INSTALLER.indexOf('appendFileSync(githubPath'));
+  assert.ok(ACTION.indexOf('install-gitleaks.ts') < ACTION.indexOf('Build the site'));
+  assert.ok(WORKFLOW.indexOf('install-gitleaks.ts') < WORKFLOW.indexOf('- run: pnpm run verify'));
   assert.ok(!ACTION.includes(GITLEAKS_VERSION), 'Action duplicates the scanner version');
   assert.ok(!WORKFLOW.includes(GITLEAKS_VERSION), 'workflow duplicates the scanner version');
 });

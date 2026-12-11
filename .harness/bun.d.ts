@@ -1,0 +1,50 @@
+/**
+ * Minimal ambient types for the Bun APIs `.harness/` uses, so `astro check`
+ * and `tsc --noEmit` stay pinned to `@types/node` without adding `@types/bun`.
+ */
+
+interface BunFileLike {
+  readonly size: number;
+  slice(begin?: number, end?: number): BunFileLike;
+  text(): Promise<string>;
+}
+
+interface BunSubprocessLike {
+  readonly pid: number;
+  readonly exited: Promise<number>;
+  readonly stdout: ReadableStream<Uint8Array> | number | null;
+  readonly stderr: ReadableStream<Uint8Array> | number | null;
+  kill(signal?: number | NodeJS.Signals): void;
+}
+
+interface BunSpawnOptionsLike {
+  cwd?: string;
+  env?: Record<string, string | undefined>;
+  stdin?: 'ignore' | 'inherit' | 'pipe';
+  stdout?: 'ignore' | 'inherit' | 'pipe' | number | BunFileLike;
+  stderr?: 'ignore' | 'inherit' | 'pipe' | number | BunFileLike;
+  windowsHide?: boolean;
+  windowsVerbatimArguments?: boolean;
+  detached?: boolean;
+  timeout?: number;
+}
+
+interface BunSpawnSyncResultLike {
+  readonly exitCode: number | null;
+  readonly signalCode: string | null;
+  readonly stdout: Uint8Array;
+  readonly stderr: Uint8Array;
+}
+
+interface BunGlobLike {
+  scanSync(options?: { cwd?: string; dot?: boolean; onlyFiles?: boolean }): IterableIterator<string>;
+}
+
+declare const Bun: {
+  which(command: string, options?: { PATH?: string; cwd?: string }): string | null;
+  file(path: string): BunFileLike;
+  spawn(cmd: readonly string[], options?: BunSpawnOptionsLike): BunSubprocessLike;
+  spawnSync(cmd: readonly string[], options?: BunSpawnOptionsLike): BunSpawnSyncResultLike;
+  Glob: new (pattern: string) => BunGlobLike;
+  YAML: { parse(text: string): unknown };
+};

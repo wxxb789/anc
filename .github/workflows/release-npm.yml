@@ -140,7 +140,7 @@ jobs:
       # drives the built artifact through its own Worker and WASM.
       - run: pnpm exec playwright install --with-deps chromium
 
-      - run: bash .github/scripts/install-gitleaks.sh
+      - run: bun run .github/scripts/install-gitleaks.ts
 
       - run: pnpm run verify
 
