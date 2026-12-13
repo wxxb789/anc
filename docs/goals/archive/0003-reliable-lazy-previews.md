@@ -1,7 +1,7 @@
 # 0003 — Reliable lazy previews
 
 Status: completed 2026-09-16. Created: 2026-09-14. Replaces part of
-[0001](../0001-unified-public-query-model.md).
+[0001](0001-unified-public-query-model.md).
 
 ## Desired outcome
 

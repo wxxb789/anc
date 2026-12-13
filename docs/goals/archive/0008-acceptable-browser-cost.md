@@ -1,6 +1,6 @@
 # 0008 — Acceptable browser cost
 
-Status: completed 2026-11-11. Created: 2026-09-14. Replaces part of [0001](../0001-unified-public-query-model.md).
+Status: completed 2026-11-11. Created: 2026-09-14. Replaces part of [0001](0001-unified-public-query-model.md).
 
 ## Desired outcome
 
