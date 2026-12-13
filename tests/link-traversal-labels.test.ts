@@ -70,9 +70,13 @@ test("the title and the excerpt carry a link's text, never its syntax", async ()
     );
     assert.ok(!hub.excerpt.endsWith('…'), 'the fixture crossed the 200-character cap');
     assert.ok(hub.markdown.includes('[beta](/beta/)'), 'rewritten body carries no link syntax');
+    // Superseded-gate note (2026-08-17 reversal): stripping link syntax never
+    // strips the author's words, so the withheld path stays in both body and excerpt.
     assert.ok(hub.excerpt.includes('drafts/secret'), 'withheld path was stripped from excerpt');
   });
 
+  // Whole-span rewrite path (`![[...]]`) escapes `]` into `\]`; without this
+  // case a mutation deleting the `\]` strip branch stays green.
   await withScratch('exc-escaped-', async (root) => {
     writeTree(root, {
       'beta.md': '# Beta\n\nprose\n',
@@ -187,12 +191,17 @@ test('an escaped bracket renders as one anchor, with the bracket in its text', a
   assert.equal((trailing.html.match(/<a\b/g) ?? []).length, 1, trailing.html);
   assert.match(trailing.html, /<a href="\/t\/">ends with \\<\/a>/);
 
+  // A GFM autolink is a nested `link` node inside the label; escaping into it
+  // would splice `%5C` into the URL.
   const autolink = await renderMarkdown(await run('[[t|a ] b <https://x.invalid/p]q> c]]'));
   assert.match(autolink.html, /href="https:\/\/x\.invalid\/p%5Dq"/);
   assert.ok(!autolink.html.includes('%5C'), `backslash reached URL: ${autolink.html}`);
 });
 
 test('a withheld link with a bracket in its label is still one anchor', async () => {
+  // Superseded-gate note (2026-08-17 reversal): withheld targets share the live
+  // anchor rewrite, so unescaped brackets in their labels would silently leave
+  // the private path as raw prose with zero anchors (measured at `ebd53ff`).
   const run = makeRunner([
     { path: 'src.md', slug: 'src' },
     { path: 'drafts/secret.md', slug: undefined },

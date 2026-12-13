@@ -68,7 +68,15 @@ export interface GraphSiteHarness {
   withPage<T>(body: (page: Page) => Promise<T>): Promise<T>;
 }
 
-/** Build and serve the 65-note graph corpus once per test file and manage Chromium. */
+/**
+ * Build and serve the 65-note graph corpus once per test file and manage Chromium.
+ *
+ * Kept per-file rather than shared across workers: Vitest runs each test file
+ * in an isolated worker (`isolate: true` in `vitest.config.ts`) and schedules
+ * `graph-runtime.test.ts` and `graph-runtime-resilience.test.ts` concurrently,
+ * so each worker owns and cleans up its own temp workspace without cross-worker
+ * build locks or teardown races.
+ */
 export function useGraphSite(): GraphSiteHarness {
   let site!: RunningSite;
   let browser!: Browser;

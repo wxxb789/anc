@@ -322,6 +322,9 @@ test('a truncated graph says so, and every graph offers the way to the rest', ()
       truncated += 1;
     } else {
       assert.ok(!bound[1]!.includes(sentence), `${slug}: draws every neighbour and still states a bound`);
+      // Ablation guard: when nothing is omitted the bound sentence is absent,
+      // so asserting the `<p class="graph-bound">` carries only the expansion
+      // link catches a mutation deleting the `{omitted > 0 && …}` branch.
       assert.match(bound[1]!, /^\s*<a href=/, `${slug}: bound line carries extra text`);
       complete += 1;
     }

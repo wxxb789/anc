@@ -339,17 +339,19 @@ test('the media-provider input is a closed set that fails invalid values loudly'
       { encoding: 'utf8', env: { ...process.env, PUBLISH_MEDIA_PROVIDER: value } },
     );
 
-  assert.match(run('').stdout, /count=0/);
+  const absent = run('');
+  assert.equal(absent.status, 0, `an empty media-provider failed:\n${absent.stderr}`);
+  assert.match(absent.stdout, /count=0/, 'an empty media-provider still passed --media');
   for (const provider of ['r2', 's3']) {
     const accepted = run(provider);
-    assert.equal(accepted.status, 0, accepted.stderr);
-    assert.match(accepted.stdout, /count=2/);
-    assert.ok(accepted.stdout.includes(`args=--media ${provider}`));
+    assert.equal(accepted.status, 0, `media-provider ${provider} failed:\n${accepted.stderr}`);
+    assert.match(accepted.stdout, /count=2/, `media-provider ${provider} did not pass --media and its value`);
+    assert.ok(accepted.stdout.includes(`args=--media ${provider}`), `media-provider ${provider} passed the wrong arguments`);
   }
   const invalid = run('s3; echo do-not-print');
-  assert.equal(invalid.status, 1);
+  assert.equal(invalid.status, 1, 'an unsupported media-provider did not fail the step');
   assert.match(invalid.stderr, /media-provider must be empty, r2, or s3/);
-  assert.ok(!`${invalid.stdout}${invalid.stderr}`.includes('do-not-print'));
+  assert.ok(!`${invalid.stdout}${invalid.stderr}`.includes('do-not-print'), 'the refusal echoed the invalid value');
 });
 
 test('the action refuses a shallow clone', () => {

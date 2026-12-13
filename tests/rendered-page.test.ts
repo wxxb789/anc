@@ -511,6 +511,12 @@ test('the relationship sections are readable and complete with scripting disable
   );
 }, 180_000);
 
+/**
+ * Visibility uses `checkVisibility()`, not `getBoundingClientRect()`: Chromium
+ * hides a closed `<details>` via `content-visibility: hidden` on
+ * `::details-content`, leaving collapsed links with non-zero bounding boxes
+ * while unrendered and unreachable (referenced by `src/styles/graph.css`).
+ */
 test('the collection rail is complete and operable with scripting disabled', async (context) => {
   await dist.withContext(
     context,

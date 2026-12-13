@@ -435,9 +435,9 @@ Valid paints outside the whitelist (`transparent`, a system colour, `hwb()`,
 syntaxes the installed renderer accepts.
 The marker slots admit only `none`/`initial`; `cursor` never suppresses.
 Over-counting is the accepted direction — the expansion count is an upper
-bound, not an exact prediction. `tests/svg-raster.test.ts` pins `fill="bogus"`
-at the same `32766`-instance refusal as `fill="inherit"` and pins the
-whitelisted paints as accepted.
+bound, not an exact prediction. `tests/svg-policy-budgets.test.ts` pins
+`fill="bogus"` at the same `32766`-instance refusal as `fill="inherit"` and
+pins the whitelisted paints as accepted.
 
 **A `<style>` rule's references belong to the elements its selectors match.**
 The matcher uses only the recorded tree — element local name, `id`, `class`, and
@@ -573,10 +573,10 @@ and a pattern, masks, clip paths, static filters, transparency, explicit sizes,
 a `viewBox`-only document, physical `mm` units, Latin text, CJK text, 9–11 px
 text, a `<style>` sheet with class selectors, `symbol`/`use`, and one document
 referenced from more than one note. `tests/svg-raster.test.ts` checks the emitted
-bytes, format, 2× pixel size, logical layout size, aspect ratio and
-duplicate/rebind behavior; it also renders a one-sided `width` plus `viewBox` at
-the inferred aspect and proves the `<use>` expansion budget refuses a 33-declaration
-chain before rendering. `tests/svg-display.test.ts` decodes the corpus in Chromium
+bytes, format, 2× pixel size, logical layout size, aspect ratio, one-sided
+`width` plus `viewBox` inference, and duplicate/rebind behavior; `tests/svg-policy-budgets.test.ts`
+proves the `<use>` expansion budget refuses a 33-declaration chain before
+rendering. `tests/svg-display.test.ts` decodes the corpus in Chromium
 at 1×/2× and measures a real screenshot for strong edge transitions.
 
 Negative fixtures, each failing the build with the reason named above:

@@ -3,83 +3,27 @@
  * browser-backed suites (`rendered-page*`, `search*`).
  */
 
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { extname, join, normalize } from 'node:path';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { afterAll, beforeAll, type TestContext } from 'vitest';
-import type { AddressInfo } from 'node:net';
 import type { Browser, BrowserContext, BrowserContextOptions, ConsoleMessage, Page } from 'playwright';
 
-import { shippedHeaders } from './browser-site.ts';
+import { serveDist, type RequestHook, type ServedSite } from './browser-site.ts';
 
 const ROOT = new URL('../../', import.meta.url);
 export const DIST_DIR = fileURLToPath(new URL('dist/', ROOT));
 
-const MIME_BY_EXT: Readonly<Record<string, string>> = {
-  '.html': 'text/html; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.ico': 'image/x-icon',
-  '.txt': 'text/plain; charset=utf-8',
-  '.pf_meta': 'application/octet-stream',
-  '.pf_fragment': 'application/octet-stream',
-  '.pf_index': 'application/octet-stream',
-  '.pagefind': 'application/octet-stream',
-  '.wasm': 'application/wasm',
-};
+export type { RequestHook };
 
-export type RequestHook = (
-  pathname: string,
-  request: IncomingMessage,
-  response: ServerResponse,
-  headers: Readonly<Record<string, string>>,
-) => boolean | Promise<boolean>;
-
-/** Serve `dist/` on loopback with `public/_headers` and an optional request interceptor. */
-export async function serveBuiltDist(onRequest?: RequestHook): Promise<Server> {
-  const headers = shippedHeaders();
-  const server = createServer(async (request, response) => {
-    let pathname: string;
-    try {
-      pathname = decodeURIComponent(new URL(request.url ?? '/', 'http://localhost').pathname);
-    } catch {
-      response.writeHead(400, headers);
-      response.end('bad request');
-      return;
-    }
-
-    if (onRequest !== undefined && (await onRequest(pathname, request, response, headers))) {
-      return;
-    }
-
-    let file = join(DIST_DIR, normalize(pathname));
-    if (file !== DIST_DIR.replace(/[/\\]$/, '') && !file.startsWith(DIST_DIR)) {
-      response.writeHead(403, headers);
-      response.end('forbidden');
-      return;
-    }
-
-    try {
-      if (statSync(file).isDirectory()) file = join(file, 'index.html');
-      const body = readFileSync(file);
-      response.writeHead(200, {
-        ...headers,
-        'Content-Type': MIME_BY_EXT[extname(file)] ?? 'application/octet-stream',
-      });
-      response.end(body);
-    } catch {
-      response.writeHead(404, headers);
-      response.end('not found');
-    }
-  });
-
-  const { promise, resolve } = Promise.withResolvers<Server>();
-  server.listen(0, '127.0.0.1', () => resolve(server));
-  return promise;
+/** Wait for the `#link-preview` panel to reach the requested visibility state. */
+export function waitForPreview(page: Page, shown: boolean, timeout = 5_000): Promise<unknown> {
+  return page.waitForFunction(
+    (expected) => document.querySelector<HTMLElement>('#link-preview')?.hidden === !expected,
+    shown,
+    { timeout },
+  );
 }
 
 /** Launch Chromium if Playwright's binary is installed; otherwise report the install hint. */
@@ -130,7 +74,7 @@ export interface DistBrowserHarness {
  * Manage one Chromium instance + loopback `dist/` server across a test file.
  */
 export function useDistBrowser(onRequest?: RequestHook): DistBrowserHarness {
-  let server: Server | undefined;
+  let served: ServedSite | undefined;
   let origin = '';
   let launched: { browser: Browser } | { unavailable: string } | undefined;
   let routes: string[] = [];
@@ -147,13 +91,13 @@ export function useDistBrowser(onRequest?: RequestHook): DistBrowserHarness {
     launched = await launchChromium();
     if ('unavailable' in launched) return;
 
-    server = await serveBuiltDist(onRequest);
-    origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    served = await serveDist(DIST_DIR, onRequest === undefined ? {} : { onRequest });
+    origin = served.origin;
   }, 120_000);
 
   afterAll(async () => {
     if (launched !== undefined && 'browser' in launched) await launched.browser.close();
-    server?.close();
+    await served?.close();
   }, 180_000);
 
   const requireBrowser = (context: TestContext): Browser => {

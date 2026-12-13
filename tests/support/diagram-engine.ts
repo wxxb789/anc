@@ -71,6 +71,12 @@ export function corpusDiagrams(): { path: string; source: string }[] {
   return diagrams;
 }
 
+/**
+ * Census corpus: 23-type matrix, branch fixtures, real corpus diagrams, and two
+ * load-bearing authored-paint probes (`AUTHORED_PAINT` produces `--_w`,
+ * `--pele-bold-weight`, and `--pele-fg-on-light`; `fill:#111111` produces
+ * `--pele-fg-on-dark`).
+ */
 export function censusSources(): string[] {
   return [
     ...Object.values(DIAGRAMS),

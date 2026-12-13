@@ -428,12 +428,20 @@ test('concurrent renders do not contaminate each other', async () => {
 });
 
 test('highlighting does not depend on what other pages the build rendered first', async () => {
+  // Prism's grammar registry is a process-wide singleton, and components such
+  // as `jsdoc`, `js-extras`, and `css-extras` permanently mutate other grammars
+  // when loaded. Without eager loading at module init, identical `js` fences
+  // render differently depending on page order — a silent determinism break.
   const probe = '```js\n/** @param a */\nreturn 1;\n```\n';
   const before = await renderMarkdown(probe);
   for (const contaminant of ['jsdoc', 'js-extras', 'js-templates', 'css-extras', 'phpdoc']) {
     await renderMarkdown(`\`\`\`${contaminant}\nx\n\`\`\`\n`);
   }
-  assert.equal((await renderMarkdown(probe)).html, before.html);
+  assert.equal(
+    (await renderMarkdown(probe)).html,
+    before.html,
+    'rendering a different language changed a js fence',
+  );
 });
 
 test('the shipped artifact renders clean of residue markers', async () => {

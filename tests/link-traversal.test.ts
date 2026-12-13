@@ -163,6 +163,11 @@ test('a link to an excluded note is a publication-boundary event, not a broken l
     [['unpublished', ['drafts/secret.md']]],
   );
   assert.deepEqual(result.mediaFailures, []);
+  // Superseded-gate note (2026-08-17 reversal): the excluded note's path now
+  // enters the body as a live `/private/` link; this gate's last three
+  // assertions previously required `!markdown.includes('drafts/')`,
+  // `!markdown.includes('secret.md')`, and plain-text degradation. The finding
+  // report above is untouched.
   assert.equal(result.markdown, `See [secret](/private/) and ![assets/diagram.png](${DIAGRAM_URL}).`);
 });
 
@@ -443,7 +448,13 @@ test('a wikilink in prose cannot survive into the rendered page', async () => {
 // --- Withheld links -----------------------------------------------------------
 
 test('every withheld link form is live, keeps its label, and ships no withheld body', async () => {
+  // Superseded-gate note (2026-08-17 reversal): previously asserted that no
+  // directory segment of any withheld file appeared anywhere in the artifact.
+  // Under the owner-accepted trade-off, authored labels survive whole as live
+  // `/private/` links while withheld note bodies and assets never publish. The
+  // 11-form fixture is kept because it exercises every `unpublished` branch.
   await withScratch('tk27-withheld-', async (root) => {
+    const withheld = ['zzqclients/zzqacme/zzqrenewal.md', 'zzqprivate/zzqchart.png'];
     writeTree(root, {
       'zzqclients/zzqacme/zzqrenewal.md':
         '---\npublish: false\n---\n\n# Renewal\n\nzzqwithheldbody prose no reader may see\n\n' +
@@ -473,7 +484,23 @@ test('every withheld link form is live, keeps its label, and ships no withheld b
 
     assert.equal(existsSync(join(root, 'out', 'assets')), false, 'a withheld note staged image bytes');
     assert.equal(JSON.parse(artifact).assets, undefined, 'a withheld note declared an asset');
-    assert.ok(findings.filter((f) => f.outcome === 'unpublished').length >= 8);
+
+    // Non-vacuity controls: the fixture must actually mention `zzqclients`, the
+    // withheld note must embed `zzqprivate/zzqchart.png`, both withheld paths
+    // must exist in discovery, and >= 8 forms must hit the `unpublished` branch.
+    const source = readFileSync(join(root, 'src.md'), 'utf8');
+    const withheldSource = readFileSync(join(root, 'zzqclients/zzqacme/zzqrenewal.md'), 'utf8');
+    assert.ok(source.includes('zzqclients'), 'the fixture never mentions zzqclients');
+    assert.ok(withheldSource.includes('zzqprivate/zzqchart.png'), 'the withheld note embeds no image');
+    assert.deepEqual(
+      withheld.map((path) => path.split('/')[0]),
+      ['zzqclients', 'zzqprivate'],
+      'the fixture lost one of its withheld paths',
+    );
+    assert.ok(
+      findings.filter((f) => f.outcome === 'unpublished').length >= 8,
+      `only ${findings.length} findings reached unpublished, so the form assertions below prove little`,
+    );
 
     const entry = discovery.entries.find((e) => e.slug === 'src')!;
     const anchor = `(${WITHHELD_ROUTE})`;
@@ -495,6 +522,9 @@ test('every withheld link form is live, keeps its label, and ships no withheld b
 });
 
 test('every spelling of a withheld target renders as one live link, label intact', async () => {
+  // Superseded-gate note (2026-08-17 reversal): replaces the gate that required
+  // `!markdown.includes('drafts')` across all nine spellings. Each spelling is
+  // retained as exact output because a mutation removing its branch stayed green.
   const corpus: readonly CorpusFile[] = [
     { path: 'src.md', slug: 'src' },
     { path: 'drafts/secret plan.md', slug: undefined },

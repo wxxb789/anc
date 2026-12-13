@@ -140,6 +140,11 @@ test('a lost merged language leaves the rest of the search working', async (cont
             `losing the merged "${language}" index failed the whole search for "${homeLang}"`,
           );
 
+          // Load-bearing: Pagefind registers a merged partition synchronously
+          // before its first await and flat-maps `search()` across all
+          // registered instances, so a failed merge can poison the primary
+          // index while status still reads idle; `rows > 0` proves primary
+          // queries still return results.
           await page.fill('#search-input', homeQuery);
           await page.waitForTimeout(1_500);
           const rows = await page.$$eval('#search-results a', (links) => links.length);

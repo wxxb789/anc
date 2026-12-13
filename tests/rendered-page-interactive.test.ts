@@ -10,7 +10,7 @@ import type { Page } from 'playwright';
 import { entries, getEntry } from '../src/lib/content.ts';
 import { localGraph } from '../src/lib/graph.ts';
 import { noteRoute } from '../src/lib/routes.ts';
-import { useDistBrowser } from './support/dist-browser.ts';
+import { useDistBrowser, waitForPreview } from './support/dist-browser.ts';
 
 const NARROWEST_PX = 320;
 const VIEWPORT_HEIGHT_PX = 800;
@@ -31,14 +31,6 @@ async function findFirstNoteLink(
     if (href !== '') return { route: candidate, target: href };
   }
   assert.fail('no built route carries a note link');
-}
-
-function waitForPreview(page: Page, shown: boolean): Promise<unknown> {
-  return page.waitForFunction(
-    (expected) => document.querySelector<HTMLElement>('#link-preview')?.hidden === !expected,
-    shown,
-    { timeout: 5_000 },
-  );
 }
 
 function isPreviewHidden(page: Page): Promise<boolean> {
@@ -521,6 +513,13 @@ test('the keyboard reaches every graph node, in the order the layout documents',
   );
 }, 120_000);
 
+/**
+ * Measured with `checkVisibility()` under `media: print`, never a bounding box:
+ * a closed `<details>` hides its body via `content-visibility: hidden` on
+ * `::details-content` while keeping non-zero box geometry (same trap recorded
+ * for the explorer rail in `tests/rendered-page.test.ts`). Both screen-hidden
+ * and print-visible directions are asserted.
+ */
 test('the graph table prints even when its disclosure is closed', async (context) => {
   const drawn = entries.filter((entry) => localGraph(entry, getEntry).edges.length > 0);
   context.skip(drawn.length === 0, 'no note draws a graph on this corpus — run `pnpm run build:fixture`');

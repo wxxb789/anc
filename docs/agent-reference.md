@@ -17,8 +17,8 @@ left the host. Under the current rule, the authored link label may enter the
 published article and its derived public text, while the SQLite projection
 contains only published nodes and public metadata (downloaded lazily; never an
 inventory of excluded paths). The reasoning behind the old rule is kept in the
-superseded-gate notes of `tests/link-traversal.test.ts` and
-`tests/backlink-surfaces.test.ts`.
+superseded-gate notes of `tests/link-traversal.test.ts`,
+`tests/link-traversal-labels.test.ts`, and `tests/backlink-surfaces.test.ts`.
 
 Two invariants follow directly:
 
@@ -140,7 +140,7 @@ and to no secret or deployment step.
   proving the previous site is restored and no candidate directory survives
   (`tests/promote-output.test.ts`). A read-only package root builds from a
   temporary workspace with no `.anc-build-*` created inside it
-  (`tests/adoption.test.ts`; skipped only where the platform ignores directory
+  (`tests/adoption-scale.test.ts`; skipped only where the platform ignores directory
   modes).
 - **Published images & SVG** (goals 0009–0014):
   - Every `/_assets/` file is declared by the content artifact, hashes to the
