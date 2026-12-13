@@ -364,16 +364,18 @@ hosting and post-deployment checks remain separately scoped external actions.
 - Move a completed goal, with date/commit/PR/results and material limitations, to
   `docs/goals/archive/` under the same filename. Update incoming links and relative
   links inside it. Do not move an unfinished goal into the completed archive.
-- A superseded or abandoned goal records its decision and successors outside that
-  archive. Keep it out of the active table and do not retain duplicate obligations.
+- A superseded or abandoned goal records its decision and successors in
+  `docs/goals/archive/` under its own superseded table, never in the completed
+  table, and retains no duplicate obligations.
 - Goals reference core design. Changing architecture requires updating its owning
   document and the affected validation, not silently changing a goal's wording.
 - Do not create new goal-driven development documents in historical `docs/plans/`.
 
 ## Superseded goals
 
-[0001 — Unified public query model](0001-unified-public-query-model.md) was split
-on 2026-09-14 into 0002–0008 without declaring completion. Its number is retained.
+[0001 — Unified public query model](archive/0001-unified-public-query-model.md)
+was split on 2026-09-14 into 0002–0008 without declaring completion and archived
+as superseded once all seven successors completed. Its number is retained.
 
 [0002](archive/0002-consistent-static-relationships.md),
 [0003](archive/0003-reliable-lazy-previews.md) and
