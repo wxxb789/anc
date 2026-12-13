@@ -73,10 +73,11 @@ personal identity, or author-specific defaults (see
   `NNNN-short-name.md` (next unused number across `docs/goals/` and
   `docs/goals/archive/`). State one independently assessable outcome, observable
   pass condition, command/artifact/browser check, and failure control.
-- Reference `docs/core-design/` instead of duplicating schemas. Mark split goals
-  `superseded` (linking all successors) outside `archive/`. Move completed goals
-  to `docs/goals/archive/` with recorded commit/PR and verification evidence;
-  never reuse numbers. Do not put new goals in `docs/plans/`.
+- Reference `docs/core-design/` instead of duplicating schemas. Move completed
+  goals to `docs/goals/archive/` with recorded commit/PR and verification
+  evidence. Record split `superseded` goals (linking all successors) in
+  `docs/goals/archive/` under a separate superseded table (never in the
+  completed table); never reuse numbers. Do not put new goals in `docs/plans/`.
 
 ## Workspace hygiene
 
