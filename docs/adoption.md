@@ -901,7 +901,7 @@ with 0 console errors, 0 page errors, 0 failed requests, and 0 non-GET requests 
 responses. **No tag on that site has more than two notes**, so no continuation was offered there:
 the leg examined all 6 tag routes and said so on an `INFO browser-tags-continuation` line, and
 the continuation half, the per-route and per-window membership rules, the empty-tag-index pass,
-and the non-GET refusal are exercised by the fixture gate in `tests/check-deployed-site.test.ts`
+and the non-GET refusal are exercised by the fixture gate in `tests/check-deployed-site-browser.test.ts`
 instead of being quietly skipped.
 
 A rough GitHub Pages workflow, given the four caveats above:

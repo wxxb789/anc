@@ -84,8 +84,8 @@ export default getViteConfig({
      * `tests/math-and-diagrams.test.ts`'s across-processes gate on its own
      * budget rather than lifting `testTimeout`.
      *
-     * **The gap this closes was real and cost a red run.** `search.test.ts` does
-     * its browser teardown in `afterAll` and carried 60 s, which is the one
+     * **The gap this closes was real and cost a red run.** `search` browser
+     * teardown (`tests/support/dist-browser.ts`'s `afterAll`) carried 60 s, which is the one
      * budget a `testTimeout` rise does not touch: `Hook timed out in 60000ms`,
      * on a run whose 693 tests all passed. A hook budget is not a test budget,
      * and a file whose work is in a hook is governed by the one you did not set.

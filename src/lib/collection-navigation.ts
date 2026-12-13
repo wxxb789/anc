@@ -109,7 +109,7 @@ export interface ExplorerGroup {
  * Twelve bounds markup, but does not by itself guarantee marker visibility:
  * titles wrap and preceding collection summaries consume height. Keep the reader
  * near the window's centre, including at the collection's end, and verify the
- * actual layout with the 1280×720 browser gate in `tests/adoption.test.ts`.
+ * actual layout with the 1280×720 browser gate in `tests/adoption-scale.test.ts`.
  */
 export const GROUP_WINDOW = 12;
 

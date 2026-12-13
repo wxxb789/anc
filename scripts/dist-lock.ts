@@ -93,7 +93,7 @@ function read(path: string): Held | undefined {
  * **There is deliberately no age cap.** An earlier version declared a holder
  * dead after ten minutes, justified by "a full build is ~60 s". The holder is
  * not a build — it is the whole suite, which has two gates budgeted at
- * `600_000` ms (`tests/adoption.test.ts`) and roughly twenty at `120_000`. The
+ * `600_000` ms (`tests/adoption-scale.test.ts`) and roughly twenty at `120_000`. The
  * cap was checked *before* the liveness test, so a demonstrably running suite
  * on a slow host had its lock taken and its `dist/` emptied underneath it: the
  * exact failure this module exists to prevent, introduced by the guard against

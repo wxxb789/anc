@@ -17,7 +17,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { createReadStream, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -67,6 +67,11 @@ const CONTENT_TYPES: Record<string, string> = {
   '.jpg': 'image/jpeg',
   '.png': 'image/png',
   '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.pf_meta': 'application/octet-stream',
+  '.pf_fragment': 'application/octet-stream',
+  '.pf_index': 'application/octet-stream',
+  '.pagefind': 'application/octet-stream',
 };
 
 export const WORKER_CHUNK_PATTERN = /\/_astro\/snapshot-worker-[\w-]+\.js$/;
@@ -212,15 +217,22 @@ export function buildSiteWithMedia(
  * default and a validator, so a caller can demonstrate that HTML and stable
  * Pagefind metadata revalidate rather than inheriting `immutable`.
  */
+export type RequestHook = (
+  pathname: string,
+  request: IncomingMessage,
+  response: ServerResponse,
+  headers: Readonly<Record<string, string>>,
+) => boolean | Promise<boolean>;
+
 export async function serveDist(
   initial: string,
-  options: { headersFile?: string } = {},
+  options: { headersFile?: string; onRequest?: RequestHook } = {},
 ): Promise<ServedSite> {
   // Parsed once per server: every request applies the same rules, and a browser
   // gate makes hundreds of them.
   const rules = headerRules(readFileSync(options.headersFile ?? SOURCE_HEADERS, 'utf8'));
   let current = initial;
-  const running = createServer((request, response) => {
+  const running = createServer(async (request, response) => {
     let pathname: string;
     try {
       pathname = decodeURIComponent(new URL(request.url ?? '/', 'http://localhost').pathname);
@@ -231,6 +243,9 @@ export async function serveDist(
     }
     if (pathname.endsWith('/')) pathname += 'index.html';
     const headers = applyRules(rules, pathname);
+    if (options.onRequest !== undefined && (await options.onRequest(pathname, request, response, headers))) {
+      return;
+    }
     const root = resolve(current);
     const file = resolve(root, `.${pathname}`);
     // Directory boundary, not a string prefix: `/tmp/x/dist2/...` starts with
@@ -242,12 +257,17 @@ export async function serveDist(
       return;
     }
     try {
+      let target = file;
+      let stat = statSync(target);
+      if (stat.isDirectory()) {
+        target = join(target, 'index.html');
+        stat = statSync(target);
+      }
       // Streamed, not read whole: the oversized-data gates deliberately serve a
       // snapshot of `maxSnapshotBytes + 1` (~64 MiB), and buffering it would
       // block the server's event loop for the duration of every such request.
       // The catch swallows the client's cap-abort, which is the expected
       // premature close in those gates.
-      const stat = statSync(file);
       if (headers['Cache-Control'] === undefined) headers['Cache-Control'] = PLATFORM_REVALIDATION;
       const etag = `W/"${stat.size}-${Math.trunc(stat.mtimeMs)}"`;
       if (request.headers['if-none-match'] === etag) {
@@ -257,11 +277,11 @@ export async function serveDist(
       }
       response.writeHead(200, {
         ...headers,
-        'Content-Type': CONTENT_TYPES[extname(file)] ?? 'application/octet-stream',
+        'Content-Type': CONTENT_TYPES[extname(target)] ?? 'application/octet-stream',
         'Content-Length': String(stat.size),
         ETag: etag,
       });
-      void pipeline(createReadStream(file), response).catch(() => {
+      void pipeline(createReadStream(target), response).catch(() => {
         // The client aborted, or the file vanished after the stat; either way
         // the response is already unusable and there is nothing to report.
       });

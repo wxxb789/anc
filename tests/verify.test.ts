@@ -579,17 +579,17 @@ test('the residue scan fails on each marker it exists to catch', () => {
  * text. The property asserted is the one that can be read honestly: no single
  * delegated wait may outlive the gate waiting on it.
  *
- * ### What it does not see, measured rather than assumed
+ * ### Support helpers and remaining blind spots
  *
- * A budget routed through a module-level helper — `search.test.ts`'s `openSearch`
- * carries `{ timeout: 20_000 }`, `preview-server.test.ts`'s `fetchPath` carries
- * `{ timeout: 8000 }` — is outside every test body and is invisible here. That is
- * the repository's own idiom, so it is the largest gap and it is real today; the
- * six helpers involved all carry short budgets, so none is currently a defect.
- * `check.test.ts`'s `harness()` is the same gap: its 180 s child kill is invisible
- * to this window, which is why the tests that call it declare a 240 s outer.
- * Closing it needs a call graph rather than a window, which is a different tool.
- * `page.waitForTimeout(N)` is likewise unread.
+ * Helper functions imported from `tests/support/*.ts` (such as
+ * `tests/support/search.ts`'s `openSearch`/`waitStatusEquals`/`waitStatusNot`
+ * and `tests/support/graph-runtime.ts`'s `waitForStatus`/`waitForAnswer`/
+ * `waitForCenter`/`waitForReplyCount`) are scanned for `timeout:` options,
+ * `timeout = N` parameter defaults, and `setTimeout(…, N)` bounds, and any call
+ * inside a test body contributes that helper's maximum inner budget to the
+ * enclosing test. File-local module helpers (e.g. `preview-server.test.ts`'s
+ * `fetchPath` or `.harness/tests/check.test.ts`'s `harness()`) and
+ * `page.waitForTimeout(N)` remain outside this window.
  */
 test('no gate budgets an inner wait longer than its own', () => {
   const GLOBAL_TEST_TIMEOUT = 90_000;
@@ -619,21 +619,91 @@ test('no gate budgets an inner wait longer than its own', () => {
     return constants.get(bare);
   };
 
+  const stripComments = (source: string): string =>
+    source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+
+  const extractConstants = (lines: readonly string[]): Map<string, number> => {
+    const constants = new Map<string, number>();
+    for (const line of lines) {
+      const declared = /^(?:export\s+)?const ([A-Z][A-Z0-9_]*) = ([0-9_]+);/.exec(line);
+      if (declared) constants.set(declared[1]!, Number(declared[2]!.replaceAll('_', '')));
+    }
+    return constants;
+  };
+
+  // Cache per support file: exported helper name -> largest inner timeout (ms).
+  const supportHelperCache = new Map<string, Map<string, number>>();
+  const readSupportHelpers = (supportFile: string): Map<string, number> => {
+    const cached = supportHelperCache.get(supportFile);
+    if (cached !== undefined) return cached;
+    const lines = readFileSync(new URL(supportFile, ROOT), 'utf8').split('\n');
+    const constants = extractConstants(lines);
+    const helpers = new Map<string, number>();
+    for (let i = 0; i < lines.length; i += 1) {
+      const header =
+        /^(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\(/.exec(lines[i]!) ??
+        /^(?:export\s+)?const\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:async\s+)?\(/.exec(lines[i]!);
+      if (header === null) continue;
+      const name = header[1]!;
+      let end = i;
+      if (!(lines[i]!.trimEnd().endsWith(';') && !lines[i]!.includes('{'))) {
+        while (end < lines.length && !(end > i && /^\};?$/.test(lines[end]!))) end += 1;
+      }
+      const code = stripComments(lines.slice(i, end + 1).join('\n'));
+      const values: number[] = [];
+      for (const found of code.matchAll(/\btimeout:\s*([A-Za-z0-9_]+)/g)) {
+        const value = number(found[1], constants);
+        if (value !== undefined) values.push(value);
+      }
+      for (const found of code.matchAll(/\btimeout\s*=\s*([A-Za-z0-9_]+)/g)) {
+        const value = number(found[1], constants);
+        if (value !== undefined) values.push(value);
+      }
+      for (const found of code.matchAll(/\bsetTimeout\([^;]*?,\s*([0-9_]{4,})\s*\)/g)) {
+        values.push(Number(found[1]!.replaceAll('_', '')));
+      }
+      if (values.length > 0) helpers.set(name, Math.max(...values));
+      i = end;
+    }
+    supportHelperCache.set(supportFile, helpers);
+    return helpers;
+  };
+
+  const importedSupportHelpers = (file: string, source: string): Map<string, number> => {
+    const imported = new Map<string, number>();
+    for (const match of source.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"]([^'"]+)['"]/g)) {
+      const spec = match[2]!;
+      if (!spec.startsWith('.') || !spec.includes('support/')) continue;
+      const resolved = new URL(spec, new URL(file, ROOT)).href;
+      if (!resolved.startsWith(ROOT.href)) continue;
+      const rel = resolved.slice(ROOT.href.length);
+      const available = readSupportHelpers(rel);
+      for (const part of match[1]!.split(',')) {
+        const trimmed = part.trim();
+        if (trimmed === '' || trimmed.startsWith('type ')) continue;
+        const [orig, alias] = trimmed.includes(' as ')
+          ? trimmed.split(' as ', 2).map((s) => s.trim())
+          : [trimmed, trimmed];
+        const budget = available.get(orig!);
+        if (budget !== undefined) imported.set(alias!, budget);
+      }
+    }
+    return imported;
+  };
+
   const offenders: string[] = [];
   /** Counted per extractor, because a sum cannot tell one of them from both. */
-  const examined = { option: 0, setTimeout: 0 };
+  const examined = { option: 0, setTimeout: 0, supportHelper: 0 };
   let parsed = 0;
 
   for (const file of files) {
-    const lines = readFileSync(new URL(file, ROOT), 'utf8').split('\n');
+    const source = readFileSync(new URL(file, ROOT), 'utf8');
+    const lines = source.split('\n');
     // File-level `const NAME = 30_000;`, so a budget spelled as a named constant
     // is read rather than skipped. A budget this cannot resolve is skipped
     // rather than assumed, and the counts below are what keep that honest.
-    const constants = new Map<string, number>();
-    for (const line of lines) {
-      const declared = /^const ([A-Z][A-Z0-9_]*) = ([0-9_]+);/.exec(line);
-      if (declared) constants.set(declared[1]!, Number(declared[2]!.replaceAll('_', '')));
-    }
+    const constants = extractConstants(lines);
+    const supportHelpers = importedSupportHelpers(file, source);
 
     let open: { name: string; from: number; depth: number; timeout: number | undefined } | undefined;
     // Brace depth, not a column-zero close. The first version matched any `});`
@@ -645,7 +715,7 @@ test('no gate budgets an inner wait longer than its own', () => {
     let depth = 0;
     for (const [index, line] of lines.entries()) {
       // Indented too: `content-contract.test.ts` has one inside a loop and
-      // `adoption.test.ts` has a `describe` block, and an anchored `^test(`
+      // `adoption-scale.test.ts` has a `describe` block, and an anchored `^test(`
       // dropped both.
       const opened = /^\s*test(?:\.\w+)?\(\s*(['"`])(.*?)\1/.exec(line);
       if (opened !== null && open === undefined) {
@@ -674,7 +744,7 @@ test('no gate budgets an inner wait longer than its own', () => {
       // read those would measure the prose rather than the code. Verified
       // load-bearing: planting such a comment produces a false positive without
       // this and none with it.
-      const code = body.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+      const code = stripComments(body);
       const inner: number[] = [];
       for (const found of code.matchAll(/\btimeout:\s*([A-Za-z0-9_]+)/g)) {
         const value = number(found[1], constants);
@@ -690,6 +760,13 @@ test('no gate budgets an inner wait longer than its own', () => {
       for (const found of code.matchAll(/\bsetTimeout\([^;]*?,\s*([0-9_]{4,})\s*\)/g)) {
         inner.push(Number(found[1]!.replaceAll('_', '')));
         examined.setTimeout += 1;
+      }
+      for (const [helperName, budget] of supportHelpers) {
+        const call = new RegExp(`\\b${helperName}\\s*\\(`, 'g');
+        for (const _ of code.matchAll(call)) {
+          inner.push(budget);
+          examined.supportHelper += 1;
+        }
       }
 
       if (inner.length > 0) {
@@ -716,6 +793,7 @@ test('no gate budgets an inner wait longer than its own', () => {
   assert.ok(parsed > 500, `only ${parsed} tests were parsed at all, so the window never closed properly`);
   assert.ok(examined.option >= 20, `only ${examined.option} \`timeout:\` options were read`);
   assert.ok(examined.setTimeout >= 2, `only ${examined.setTimeout} \`setTimeout\` bounds were read`);
+  assert.ok(examined.supportHelper >= 20, `only ${examined.supportHelper} support-helper timeout calls were read`);
   assert.deepEqual(offenders, [], `a gate cannot fail with its own message:\n${offenders.join('\n')}`);
 });
 

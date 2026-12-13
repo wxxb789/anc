@@ -86,7 +86,7 @@ interface PreviewState {
  * anchors, and the *first* Tab on the page opened a panel describing the page
  * itself and pointed the skip link's `aria-describedby` at it. A preview of the
  * open page is not information, it is noise in front of the one control a
- * keyboard reader meets first. `tests/rendered-page.test.ts` gates it over the
+ * keyboard reader meets first. `tests/rendered-page-interactive.test.ts` gates it over the
  * real anchors on real note pages — counted there rather than trusted from
  * here, and it fails when this line is deleted.
  *
@@ -187,7 +187,7 @@ async function show(state: PreviewState, { link, slug }: PreviewLink): Promise<v
     // Not hypothetical markup: the collection pager in
     // `src/pages/notes/[slug].astro` wraps `<span class="pager-direction">`
     // and `<span class="pager-title">` in every anchor, and the fixture corpus
-    // builds **50** of them. `tests/rendered-page.test.ts` gates it on those
+    // builds **50** of them. `tests/rendered-page-interactive.test.ts` gates it on those
     // real anchors.
     state.current = undefined;
     return;
