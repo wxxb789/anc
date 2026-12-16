@@ -14,7 +14,7 @@ Node `.nvmrc` pins under `pnpm`; packaged smoke resolves native `node` on PATH.
 | Command | Runs |
 | --- | --- |
 | `pnpm run verify` | all checks in order (`ci` group) |
-| `bun run .harness/check.ts --group fast` | `lint`, `eol`, `lockfile-hygiene` |
+| `bun run .harness/check.ts --group fast` | `lint`, `eol`, `lockfile-hygiene`, `source-loc` |
 | `bun test --parallel ./.harness/tests` | harness self-tests (`./` required by Bun) |
 | `bun run .harness/check.ts --list` | check ids, titles, and groups |
 | `bun run .harness/check.ts --json` | `{schema_version, ok, partial, checks}` |
@@ -34,7 +34,8 @@ exit `2` without running checks.
 | `scan-secrets` | `node scripts/build-site.ts --scan-secrets` (`gitleaks 8.30.1` over `dist/`) |
 | `test` | `vitest run` — product suite (reads `dist/` built above) |
 | `eol` | `git ls-files --eol` reports no `i/crlf` or `i/mixed` tracked file |
-| `lockfile-hygiene` | `pnpm-lock.yaml` has no corporate mirrors or `sha1-` hashes |
+| `lockfile-hygiene` | `pnpm-lock.yaml` has no corporate mirrors (`visualstudio.com`, `pkgs.dev.azure.com`, `dev.azure.com`, `packagefeedproxy`, `ms-feed`) or `sha1-` hashes |
+| `source-loc` | tracked hand-written source files stay `<= 1,000` LOC (excluding generated, vendored, fixture, and build outputs) |
 | `gitleaks` | `gitleaks dir` with committed `.gitleaks.toml` (`SKIP` locally if absent; `FAIL` under `CI=true`) |
 
 ## Verdict & waivers

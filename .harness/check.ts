@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 
 import { findLineEndingViolations } from './lib/eol.ts';
 import { isCiEnvironment, runRepoGitleaks } from './lib/gitleaks.ts';
+import { findSourceLocViolations, MAX_SOURCE_LOC } from './lib/loc.ts';
 import { scanLockfileHygiene } from './lib/lockfile.ts';
 import { boundedLines, MissingExecutableError, runCommand } from './lib/process.ts';
 
@@ -141,6 +142,23 @@ function lockfileHygieneCheck(context: CheckContext): CheckOutcome {
   }
 }
 
+async function sourceLocCheck(context: CheckContext): Promise<CheckOutcome> {
+  try {
+    const { filesScanned, violations } = await findSourceLocViolations(context.root, { env: context.env });
+    if (violations.length > 0) {
+      return {
+        status: 'FAIL',
+        detail: `${violations.length} source file(s) exceed ${MAX_SOURCE_LOC} LOC`,
+        output: violations.join('\n'),
+      };
+    }
+    return { status: 'PASS', detail: `${filesScanned} source file(s) <= ${MAX_SOURCE_LOC} LOC` };
+  } catch (error) {
+    if (error instanceof MissingExecutableError) throw error;
+    return { status: 'FAIL', detail: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 /**
  * Every gate, in the order it runs.
  *
@@ -162,6 +180,7 @@ export const CHECKS: readonly CheckDefinition[] = [
   commandCheck('test', 'Test suite', 1_800_000, ['pnpm', 'run', 'test']),
   { id: 'eol', title: 'Tracked files use LF endings', timeoutMs: 60_000, run: lineEndingCheck },
   { id: 'lockfile-hygiene', title: 'Lockfile hygiene', timeoutMs: 30_000, run: lockfileHygieneCheck },
+  { id: 'source-loc', title: `Hand-written source files <= ${MAX_SOURCE_LOC} LOC`, timeoutMs: 60_000, run: sourceLocCheck },
   {
     id: 'gitleaks',
     title: 'Repository secret scan',
@@ -172,7 +191,7 @@ export const CHECKS: readonly CheckDefinition[] = [
 
 export const GROUPS: Readonly<Record<string, readonly string[]>> = {
   ci: CHECKS.map((check) => check.id),
-  fast: ['lint', 'eol', 'lockfile-hygiene'],
+  fast: ['lint', 'eol', 'lockfile-hygiene', 'source-loc'],
 };
 
 export const DEFAULT_GROUP = 'ci';
