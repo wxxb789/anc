@@ -86,7 +86,7 @@ test('--json emits one object with the documented schema', { timeout: 240_000 },
   assert.equal(payload.schema_version, 1);
   assert.equal(payload.ok, true);
   assert.deepEqual(payload.partial, []);
-  assert.deepEqual(payload.checks.map((check) => check['id']), ['lint', 'eol', 'lockfile-hygiene']);
+  assert.deepEqual(payload.checks.map((check) => check['id']), ['lint', 'eol', 'lockfile-hygiene', 'source-loc']);
   for (const check of payload.checks) {
     assert.deepEqual(Object.keys(check).sort(), ['detail', 'id', 'ms', 'status']);
     assert.equal(check['status'], 'PASS');

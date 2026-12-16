@@ -3,7 +3,7 @@
  *
  * Fails closed if no committed lockfile exists or if any entry references a
  * corporate mirror (`visualstudio.com`, `pkgs.dev.azure.com`, `dev.azure.com`,
- * `packagefeedproxy`), a legacy `sha1-` integrity hash, or a `tarball` URL
+ * `packagefeedproxy`, `ms-feed`), a legacy `sha1-` integrity hash, or a `tarball` URL
  * pointing outside `https://registry.npmjs.org/` (parsed via `Bun.YAML.parse`
  * for `pnpm-lock.yaml`, failing closed on invalid YAML).
  */
@@ -23,6 +23,7 @@ const FORBIDDEN_PATTERNS: readonly { readonly label: string; readonly pattern: R
   { label: 'corporate mirror (pkgs.dev.azure.com)', pattern: /pkgs\.dev\.azure\.com/i },
   { label: 'corporate mirror (dev.azure.com)', pattern: /(?<!pkgs\.)dev\.azure\.com/i },
   { label: 'corporate mirror (packagefeedproxy)', pattern: /packagefeedproxy/i },
+  { label: 'corporate mirror (ms-feed)', pattern: /ms-feed/i },
   { label: 'SHA-1 integrity hash (sha1-)', pattern: /\bsha1-[A-Za-z0-9+/=]+/ },
 ];
 
