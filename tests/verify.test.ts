@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
+import ts from 'typescript';
 import { parse as parseYaml } from 'yaml';
 
 import { CHECKS, DEFAULT_GROUP, GROUPS } from '../.harness/check.ts';
@@ -553,6 +554,260 @@ test('the residue scan fails on each marker it exists to catch', () => {
   }
 });
 
+const GLOBAL_TEST_TIMEOUT = 90_000;
+
+interface SupportHelperBudget {
+  /** 0-based index of the helper's `timeout` parameter, when it has one. */
+  timeoutParameter: number | undefined;
+  /** Budget when the call omits that parameter (or the helper has no parameter). */
+  defaultBudget: number;
+  /** Largest wait inside the helper that its `timeout` parameter cannot change. */
+  fixedBudget: number;
+}
+
+interface InnerWait {
+  value: number;
+  line: number;
+  kind: string;
+}
+
+interface TimeoutBudgetScan {
+  parsed: number;
+  examined: { option: number; setTimeout: number; supportHelper: number; callSiteOverride: number };
+  offenders: string[];
+}
+
+const createTimeoutBudgetScanner = () => {
+  const supportCache = new Map<string, Map<string, SupportHelperBudget>>();
+  const examined = { option: 0, setTimeout: 0, supportHelper: 0, callSiteOverride: 0 };
+  const offenders: string[] = [];
+  let parsed = 0;
+  const numericValue = (node: ts.Node | undefined, constants: ReadonlyMap<string, number>): number | undefined => {
+    if (node === undefined) return undefined;
+    if (ts.isNumericLiteral(node)) return Number(node.getText().replaceAll('_', ''));
+    if (ts.isParenthesizedExpression(node)) return numericValue(node.expression, constants);
+    if (ts.isIdentifier(node)) return constants.get(node.text);
+    return undefined;
+  };
+  const readConstants = (sourceFile: ts.SourceFile): Map<string, number> => {
+    const constants = new Map<string, number>();
+    for (const statement of sourceFile.statements) {
+      if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) continue;
+      for (const declaration of statement.declarationList.declarations) {
+        if (!ts.isIdentifier(declaration.name) || declaration.initializer === undefined) continue;
+        const value = numericValue(declaration.initializer, constants);
+        if (value !== undefined) constants.set(declaration.name.text, value);
+      }
+    }
+    return constants;
+  };
+  const propertyName = (name: ts.PropertyName): string | undefined =>
+    ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name) ? name.text : undefined;
+  const isSetTimeoutCall = (node: ts.CallExpression): boolean => {
+    const callee = node.expression;
+    if (ts.isIdentifier(callee)) return callee.text === 'setTimeout';
+    return ts.isPropertyAccessExpression(callee) && callee.name.text === 'setTimeout';
+  };
+
+  const isTestCallee = (expression: ts.Expression): boolean => {
+    if (ts.isIdentifier(expression)) return expression.text === 'test';
+    if (ts.isPropertyAccessExpression(expression)) return isTestCallee(expression.expression);
+    if (ts.isCallExpression(expression)) return isTestCallee(expression.expression);
+    return false;
+  };
+  const readSupportHelpers = (supportFile: string): Map<string, SupportHelperBudget> => {
+    const cached = supportCache.get(supportFile);
+    if (cached !== undefined) return cached;
+    const sourceFile = ts.createSourceFile(
+      supportFile,
+      readFileSync(new URL(supportFile, ROOT), 'utf8'),
+      ts.ScriptTarget.ESNext,
+      true,
+      ts.ScriptKind.TS,
+    );
+    const constants = readConstants(sourceFile);
+    const helpers = new Map<string, SupportHelperBudget>();
+
+    const addHelper = (
+      name: string,
+      parameters: readonly ts.ParameterDeclaration[],
+      body: ts.Node | undefined,
+    ): void => {
+      let timeoutParameter: number | undefined;
+      let timeoutName: string | undefined;
+      let defaultTimeout: number | undefined;
+      parameters.forEach((parameter, index) => {
+        if (!ts.isIdentifier(parameter.name) || parameter.name.text !== 'timeout') return;
+        timeoutParameter = index;
+        timeoutName = parameter.name.text;
+        if (parameter.initializer !== undefined) defaultTimeout = numericValue(parameter.initializer, constants);
+      });
+      let fixedBudget = 0;
+      const visit = (node: ts.Node): void => {
+        if (ts.isPropertyAssignment(node) && propertyName(node.name) === 'timeout') {
+          const parameterized =
+            timeoutName !== undefined && ts.isIdentifier(node.initializer) && node.initializer.text === timeoutName;
+          if (!parameterized) {
+            const value = numericValue(node.initializer, constants);
+            if (value !== undefined) fixedBudget = Math.max(fixedBudget, value);
+          }
+        } else if (ts.isShorthandPropertyAssignment(node) && node.name.text === 'timeout' && timeoutName === undefined) {
+          const value = constants.get(node.name.text);
+          if (value !== undefined) fixedBudget = Math.max(fixedBudget, value);
+        } else if (ts.isCallExpression(node) && isSetTimeoutCall(node)) {
+          const value = numericValue(node.arguments[1], constants);
+          if (value !== undefined && value >= 1_000) fixedBudget = Math.max(fixedBudget, value);
+        }
+        ts.forEachChild(node, visit);
+      };
+      if (body !== undefined) visit(body);
+      if (timeoutParameter === undefined && fixedBudget === 0) return;
+      helpers.set(name, {
+        timeoutParameter,
+        defaultBudget: Math.max(defaultTimeout ?? 0, fixedBudget),
+        fixedBudget,
+      });
+    };
+
+    for (const statement of sourceFile.statements) {
+      if (ts.isFunctionDeclaration(statement) && statement.name !== undefined) {
+        addHelper(statement.name.text, statement.parameters, statement.body);
+      } else if (ts.isVariableStatement(statement)) {
+        for (const declaration of statement.declarationList.declarations) {
+          if (!ts.isIdentifier(declaration.name) || declaration.initializer === undefined) continue;
+          const initializer = declaration.initializer;
+          if (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer)) {
+            addHelper(declaration.name.text, initializer.parameters, initializer.body);
+          }
+        }
+      }
+    }
+    supportCache.set(supportFile, helpers);
+    return helpers;
+  };
+
+  const importedSupportHelpers = (file: string, sourceFile: ts.SourceFile): Map<string, SupportHelperBudget> => {
+    const imported = new Map<string, SupportHelperBudget>();
+    for (const statement of sourceFile.statements) {
+      if (!ts.isImportDeclaration(statement) || statement.importClause === undefined) continue;
+      if (statement.importClause.isTypeOnly) continue;
+      const specifier = statement.moduleSpecifier;
+      if (!ts.isStringLiteral(specifier)) continue;
+      const spec = specifier.text;
+      if (!spec.startsWith('.') || !spec.includes('support/')) continue;
+      const resolved = new URL(spec, new URL(file, ROOT));
+      if (!resolved.href.startsWith(ROOT.href)) continue;
+      const supportFile = decodeURIComponent(resolved.href.slice(ROOT.href.length));
+      const named = statement.importClause.namedBindings;
+      if (named === undefined || !ts.isNamedImports(named)) continue;
+      const available = readSupportHelpers(supportFile);
+      for (const element of named.elements) {
+        if (element.isTypeOnly) continue;
+        const original = (element.propertyName ?? element.name).text;
+        const local = element.name.text;
+        const budget = available.get(original);
+        if (budget !== undefined) imported.set(local, budget);
+      }
+    }
+    return imported;
+  };
+
+  const scanFile = (file: string, source: string): void => {
+    const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TS);
+    const constants = readConstants(sourceFile);
+    const supportHelpers = importedSupportHelpers(file, sourceFile);
+    const lineOf = (node: ts.Node): number =>
+      sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
+
+    const scanTest = (
+      call: ts.CallExpression,
+      name: string,
+      callback: ts.ArrowFunction | ts.FunctionExpression,
+    ): void => {
+      let outer: number | undefined;
+      for (const argument of call.arguments.slice(1)) {
+        if (argument === callback) continue;
+        if (ts.isObjectLiteralExpression(argument)) {
+          for (const property of argument.properties) {
+            if (!ts.isPropertyAssignment(property) || propertyName(property.name) !== 'timeout') continue;
+            const value = numericValue(property.initializer, constants);
+            if (value !== undefined) outer = value;
+          }
+        } else {
+          const value = numericValue(argument, constants);
+          if (value !== undefined) outer = value;
+        }
+      }
+      const outerBudget = outer ?? GLOBAL_TEST_TIMEOUT;
+      const inner: InnerWait[] = [];
+      const visit = (node: ts.Node): void => {
+        if (ts.isPropertyAssignment(node) && propertyName(node.name) === 'timeout') {
+          const value = numericValue(node.initializer, constants);
+          if (value !== undefined) {
+            inner.push({ value, line: lineOf(node), kind: '`timeout:` option' });
+            examined.option += 1;
+          }
+        } else if (ts.isCallExpression(node) && isSetTimeoutCall(node)) {
+          const value = numericValue(node.arguments[1], constants);
+          if (value !== undefined && value >= 1_000) {
+            inner.push({ value, line: lineOf(node), kind: '`setTimeout` bound' });
+            examined.setTimeout += 1;
+          }
+        } else if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+          const helper = supportHelpers.get(node.expression.text);
+          if (helper !== undefined) {
+            const argument =
+              helper.timeoutParameter === undefined ? undefined : node.arguments[helper.timeoutParameter];
+            const explicit = numericValue(argument, constants);
+            if (explicit !== undefined) examined.callSiteOverride += 1;
+            const value = Math.max(explicit ?? helper.defaultBudget, helper.fixedBudget);
+            if (value > 0) {
+              inner.push({
+                value,
+                line: lineOf(node),
+                kind:
+                  explicit === undefined
+                    ? `support helper \`${node.expression.text}\``
+                    : `support helper \`${node.expression.text}\` call-site timeout`,
+              });
+              examined.supportHelper += 1;
+            }
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(callback.body);
+      if (inner.length === 0) return;
+      const largest = inner.reduce((current, candidate) => (candidate.value > current.value ? candidate : current));
+      if (largest.value >= outerBudget) {
+        offenders.push(
+          `${file}:${largest.line} > ${name}: ${largest.kind} waits ${largest.value} ms inside a ${outerBudget} ms budget`,
+        );
+      }
+    };
+
+    const findTests = (node: ts.Node): void => {
+      if (ts.isCallExpression(node) && isTestCallee(node.expression)) {
+        const first = node.arguments[0];
+        const isName = first !== undefined && (ts.isStringLiteral(first) || ts.isNoSubstitutionTemplateLiteral(first));
+        const callback = node.arguments.find(
+          (argument): argument is ts.ArrowFunction | ts.FunctionExpression =>
+            ts.isArrowFunction(argument) || ts.isFunctionExpression(argument),
+        );
+        if (isName && callback !== undefined) {
+          parsed += 1;
+          scanTest(node, first.text, callback);
+          return;
+        }
+      }
+      ts.forEachChild(node, findTests);
+    };
+    findTests(sourceFile);
+  };
+
+  return { addFile: scanFile, finish: (): TimeoutBudgetScan => ({ parsed, examined, offenders }) };
+};
+
 /**
  * A gate's own clock cannot beat the clock it delegates to.
  *
@@ -564,13 +819,14 @@ test('the residue scan fails on each marker it exists to catch', () => {
  * announce gate waited 25 s under a 40 s outer, which left no room for the
  * command it spawns to be slow *and* fail with its own message.
  *
- * The shape is mechanical, so this reads it as data. For every `test(...)` in
- * every test file — the vitest suite under `tests/` and the Bun-run harness
- * self-tests under `.harness/tests/` — the outer budget is the trailing
- * argument, the `{ timeout }` option, or the global `testTimeout` when neither
- * is declared; the inner budgets are the `timeout:` options and
- * `setTimeout(…, N)` bounds in its body. A test whose largest inner budget
- * meets or exceeds its outer one is the defect.
+ * The shape is mechanical, so the TypeScript compiler parses each file as AST
+ * rather than matching text. For every `test(...)` in every test file — the
+ * vitest suite under `tests/` and the Bun-run harness self-tests under
+ * `.harness/tests/` — the outer budget is the trailing argument, the
+ * `{ timeout }` option, or the global `testTimeout` when neither is declared;
+ * the inner budgets are the `timeout:` options and `setTimeout(…, N)` bounds in
+ * its body. A test whose largest inner budget meets or exceeds its outer one
+ * is the defect.
  *
  * **Not a sum, a maximum**, and that is a deliberate weakening: two sequential
  * children of 60 s each under a 100 s outer is a real hazard this will not
@@ -584,15 +840,23 @@ test('the residue scan fails on each marker it exists to catch', () => {
  * Helper functions imported from `tests/support/*.ts` (such as
  * `tests/support/search.ts`'s `openSearch`/`waitStatusEquals`/`waitStatusNot`
  * and `tests/support/graph-runtime.ts`'s `waitForStatus`/`waitForAnswer`/
- * `waitForCenter`/`waitForReplyCount`) are scanned for `timeout:` options,
- * `timeout = N` parameter defaults, and `setTimeout(…, N)` bounds, and any call
- * inside a test body contributes that helper's maximum inner budget to the
- * enclosing test. File-local module helpers (e.g. `preview-server.test.ts`'s
- * `fetchPath` or `.harness/tests/check.test.ts`'s `harness()`) and
- * `page.waitForTimeout(N)` remain outside this window.
+ * `waitForCenter`/`waitForReplyCount`) are parsed from their TypeScript
+ * signatures and scanned for `timeout:` options, `timeout = N` parameter
+ * defaults, and `setTimeout(…, N)` bounds. Each call inside a test body is
+ * measured at the helper's `timeout` parameter position: a numeric-literal or
+ * file-level-constant override replaces the helper's default, so an oversized
+ * `waitForStatus(page, loc, 200_000)` cannot hide behind the helper's default
+ * budget. Calls without an override contribute the helper's maximum inner
+ * budget.
+ *
+ * Remaining blind spots: file-local module helpers (e.g.
+ * `preview-server.test.ts`'s `fetchPath` or `.harness/tests/check.test.ts`'s
+ * `harness()`), `page.waitForTimeout(N)`, timeout expressions other than
+ * numeric literals and file-level constants (including shorthand `{ timeout }`
+ * options in test bodies), helper-to-helper calls inside `tests/support/*.ts`,
+ * and hook `timeout:` options remain outside this window.
  */
 test('no gate budgets an inner wait longer than its own', () => {
-  const GLOBAL_TEST_TIMEOUT = 90_000;
   // Recursive, because `vitest.config.ts` includes `tests/**/*.test.ts` and a
   // flat `readdirSync` missed `tests/support/css-cascade.test.ts` — one file of
   // 33, read by the suite and not by this gate.
@@ -612,172 +876,9 @@ test('no gate budgets an inner wait longer than its own', () => {
     'the harness self-tests were not read, so their budgets went unmeasured',
   );
 
-  const number = (token: string | undefined, constants: Map<string, number>): number | undefined => {
-    if (token === undefined) return undefined;
-    const bare = token.trim();
-    if (/^[0-9_]+$/.test(bare)) return Number(bare.replaceAll('_', ''));
-    return constants.get(bare);
-  };
-
-  const stripComments = (source: string): string =>
-    source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-
-  const extractConstants = (lines: readonly string[]): Map<string, number> => {
-    const constants = new Map<string, number>();
-    for (const line of lines) {
-      const declared = /^(?:export\s+)?const ([A-Z][A-Z0-9_]*) = ([0-9_]+);/.exec(line);
-      if (declared) constants.set(declared[1]!, Number(declared[2]!.replaceAll('_', '')));
-    }
-    return constants;
-  };
-
-  // Cache per support file: exported helper name -> largest inner timeout (ms).
-  const supportHelperCache = new Map<string, Map<string, number>>();
-  const readSupportHelpers = (supportFile: string): Map<string, number> => {
-    const cached = supportHelperCache.get(supportFile);
-    if (cached !== undefined) return cached;
-    const lines = readFileSync(new URL(supportFile, ROOT), 'utf8').split('\n');
-    const constants = extractConstants(lines);
-    const helpers = new Map<string, number>();
-    for (let i = 0; i < lines.length; i += 1) {
-      const header =
-        /^(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\(/.exec(lines[i]!) ??
-        /^(?:export\s+)?const\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:async\s+)?\(/.exec(lines[i]!);
-      if (header === null) continue;
-      const name = header[1]!;
-      let end = i;
-      if (!(lines[i]!.trimEnd().endsWith(';') && !lines[i]!.includes('{'))) {
-        while (end < lines.length && !(end > i && /^\};?$/.test(lines[end]!))) end += 1;
-      }
-      const code = stripComments(lines.slice(i, end + 1).join('\n'));
-      const values: number[] = [];
-      for (const found of code.matchAll(/\btimeout:\s*([A-Za-z0-9_]+)/g)) {
-        const value = number(found[1], constants);
-        if (value !== undefined) values.push(value);
-      }
-      for (const found of code.matchAll(/\btimeout\s*=\s*([A-Za-z0-9_]+)/g)) {
-        const value = number(found[1], constants);
-        if (value !== undefined) values.push(value);
-      }
-      for (const found of code.matchAll(/\bsetTimeout\([^;]*?,\s*([0-9_]{4,})\s*\)/g)) {
-        values.push(Number(found[1]!.replaceAll('_', '')));
-      }
-      if (values.length > 0) helpers.set(name, Math.max(...values));
-      i = end;
-    }
-    supportHelperCache.set(supportFile, helpers);
-    return helpers;
-  };
-
-  const importedSupportHelpers = (file: string, source: string): Map<string, number> => {
-    const imported = new Map<string, number>();
-    for (const match of source.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"]([^'"]+)['"]/g)) {
-      const spec = match[2]!;
-      if (!spec.startsWith('.') || !spec.includes('support/')) continue;
-      const resolved = new URL(spec, new URL(file, ROOT)).href;
-      if (!resolved.startsWith(ROOT.href)) continue;
-      const rel = resolved.slice(ROOT.href.length);
-      const available = readSupportHelpers(rel);
-      for (const part of match[1]!.split(',')) {
-        const trimmed = part.trim();
-        if (trimmed === '' || trimmed.startsWith('type ')) continue;
-        const [orig, alias] = trimmed.includes(' as ')
-          ? trimmed.split(' as ', 2).map((s) => s.trim())
-          : [trimmed, trimmed];
-        const budget = available.get(orig!);
-        if (budget !== undefined) imported.set(alias!, budget);
-      }
-    }
-    return imported;
-  };
-
-  const offenders: string[] = [];
-  /** Counted per extractor, because a sum cannot tell one of them from both. */
-  const examined = { option: 0, setTimeout: 0, supportHelper: 0 };
-  let parsed = 0;
-
-  for (const file of files) {
-    const source = readFileSync(new URL(file, ROOT), 'utf8');
-    const lines = source.split('\n');
-    // File-level `const NAME = 30_000;`, so a budget spelled as a named constant
-    // is read rather than skipped. A budget this cannot resolve is skipped
-    // rather than assumed, and the counts below are what keep that honest.
-    const constants = extractConstants(lines);
-    const supportHelpers = importedSupportHelpers(file, source);
-
-    let open: { name: string; from: number; depth: number; timeout: number | undefined } | undefined;
-    // Brace depth, not a column-zero close. The first version matched any `});`
-    // at column 0, which fires inside a test body wherever a helper or an
-    // `assert.rejects` callback closes there — measured, `adoption.test.ts` alone
-    // truncated at nine such lines. Every truncation ended the window early, so
-    // the *real* trailing budget was never read and the global was assumed
-    // instead: an error whose direction is toward green.
-    let depth = 0;
-    for (const [index, line] of lines.entries()) {
-      // Indented too: `content-contract.test.ts` has one inside a loop and
-      // `adoption-scale.test.ts` has a `describe` block, and an anchored `^test(`
-      // dropped both.
-      const opened = /^\s*test(?:\.\w+)?\(\s*(['"`])(.*?)\1/.exec(line);
-      if (opened !== null && open === undefined) {
-        // `node:test` (and vitest) may carry the budget in an options object
-        // instead of the trailing argument; both spellings declare the same clock.
-        const options = /^\s*test(?:\.\w+)?\(\s*(['"`])(?:.*?)\1\s*,\s*\{([^}]*)\}/.exec(line)?.[2];
-        const declared = options === undefined ? undefined : /\btimeout:\s*([A-Za-z0-9_]+)/.exec(options)?.[1];
-        open = { name: opened[2]!, from: index, depth, timeout: number(declared, constants) };
-      }
-      // Counted after the open so the opening line's own `{` is included.
-      depth += (line.match(/\{/g) ?? []).length - (line.match(/\}/g) ?? []).length;
-      if (open === undefined || depth > open.depth) continue;
-
-      const closed = /^\s*\}(?:,\s*([^)]+?)\s*)?\);?$/.exec(line);
-      const outer =
-        closed === null
-          ? (open.timeout ?? GLOBAL_TEST_TIMEOUT)
-          : (number(closed[1], constants) ?? open.timeout ?? GLOBAL_TEST_TIMEOUT);
-      parsed += 1;
-      // From the line after the opening: the opening line declares the outer
-      // clock (an options-object `{ timeout }`), and reading that as an inner
-      // wait makes every options-object budget exceed itself by construction.
-      const body = lines.slice(open.from + 1, index).join('\n');
-      // Comments carry measurements in milliseconds all over this repository —
-      // "budgeted 120 s each", "`Test timed out in 300000ms`" — and a gate that
-      // read those would measure the prose rather than the code. Verified
-      // load-bearing: planting such a comment produces a false positive without
-      // this and none with it.
-      const code = stripComments(body);
-      const inner: number[] = [];
-      for (const found of code.matchAll(/\btimeout:\s*([A-Za-z0-9_]+)/g)) {
-        const value = number(found[1], constants);
-        if (value !== undefined) { inner.push(value); examined.option += 1; }
-      }
-      // `[^;]*?` rather than `[\s\S]*?`: the lazy any-character form crossed
-      // statement boundaries, so a short `setTimeout(tick, 200)` followed later
-      // in the body by any four-digit number in parentheses was reported as an
-      // inner budget that no line declares. Measured — it fabricated one.
-      // Braces cannot be excluded as well: the real case
-      // (`preview-server.test.ts:702`) passes an arrow function as the callback,
-      // so a brace-free form reads none of the two bounds in the suite.
-      for (const found of code.matchAll(/\bsetTimeout\([^;]*?,\s*([0-9_]{4,})\s*\)/g)) {
-        inner.push(Number(found[1]!.replaceAll('_', '')));
-        examined.setTimeout += 1;
-      }
-      for (const [helperName, budget] of supportHelpers) {
-        const call = new RegExp(`\\b${helperName}\\s*\\(`, 'g');
-        for (const _ of code.matchAll(call)) {
-          inner.push(budget);
-          examined.supportHelper += 1;
-        }
-      }
-
-      if (inner.length > 0) {
-        const largest = Math.max(...inner);
-        if (largest >= outer) {
-          offenders.push(`${file} > ${open.name}: waits ${largest} ms inside a ${outer} ms budget`);
-        }
-      }
-      open = undefined;
-    }
-  }
+  const scanner = createTimeoutBudgetScanner();
+  for (const file of files) scanner.addFile(file, readFileSync(new URL(file, ROOT), 'utf8'));
+  const scan = scanner.finish();
 
   // Non-vacuity, and it has to be **per extractor**. The first version asserted
   // one count over both, and measured, deleting the whole `setTimeout` half left
@@ -786,15 +887,39 @@ test('no gate budgets an inner wait longer than its own', () => {
   // `docs/gate-reading.md` case 4: a control that cannot distinguish an intact
   // instrument from a half-blinded one is measuring neither.
   //
-  // Measured on the tree that wrote this: 33 files, 628 tests parsed, 33
-  // `timeout:` options and 2 `setTimeout` bounds read. The thresholds sit below
-  // those so a gate added tomorrow does not redden them, and far enough above
-  // zero that a broken extractor cannot satisfy one.
-  assert.ok(parsed > 500, `only ${parsed} tests were parsed at all, so the window never closed properly`);
-  assert.ok(examined.option >= 20, `only ${examined.option} \`timeout:\` options were read`);
-  assert.ok(examined.setTimeout >= 2, `only ${examined.setTimeout} \`setTimeout\` bounds were read`);
-  assert.ok(examined.supportHelper >= 20, `only ${examined.supportHelper} support-helper timeout calls were read`);
-  assert.deepEqual(offenders, [], `a gate cannot fail with its own message:\n${offenders.join('\n')}`);
+  // Measured on the tree that wrote this: 133 files, 1485 tests parsed, 86
+  // `timeout:` options, 3 `setTimeout` bounds, 49 support-helper calls, and 14
+  // call-site timeout overrides read. The thresholds sit below those so a gate
+  // added tomorrow does not redden them, and far enough above zero that a
+  // broken extractor cannot satisfy one.
+  assert.ok(scan.parsed > 500, `only ${scan.parsed} tests were parsed at all, so the window never closed properly`);
+  assert.ok(scan.examined.option >= 20, `only ${scan.examined.option} \`timeout:\` options were read`);
+  assert.ok(scan.examined.setTimeout >= 2, `only ${scan.examined.setTimeout} \`setTimeout\` bounds were read`);
+  assert.ok(scan.examined.supportHelper >= 20, `only ${scan.examined.supportHelper} support-helper timeout calls were read`);
+  assert.ok(
+    scan.examined.callSiteOverride >= 7,
+    `only ${scan.examined.callSiteOverride} support-helper call-site timeout overrides were read`,
+  );
+  assert.deepEqual(scan.offenders, [], `a gate cannot fail with its own message:\n${scan.offenders.join('\n')}`);
+});
+
+test('a support-helper call-site timeout override larger than its test budget is rejected', () => {
+  const scanner = createTimeoutBudgetScanner();
+  scanner.addFile(
+    'tests/__timeout_override_probe__.test.ts',
+    [
+      "import { waitForStatus } from './support/graph-runtime.ts';",
+      '',
+      "test('oversized wait', async ({ page }) => {",
+      "  await waitForStatus(page, 'loading', 200_000);",
+      '}, 120_000);',
+    ].join('\n'),
+  );
+  const scan = scanner.finish();
+  assert.equal(scan.offenders.length, 1);
+  assert.match(scan.offenders[0]!, /^tests\/__timeout_override_probe__\.test\.ts:4\b/);
+  assert.match(scan.offenders[0]!, /waitForStatus/);
+  assert.match(scan.offenders[0]!, /waits 200000 ms inside a 120000 ms budget/);
 });
 
 /**

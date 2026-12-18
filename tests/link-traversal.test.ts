@@ -497,9 +497,10 @@ test('every withheld link form is live, keeps its label, and ships no withheld b
       ['zzqclients', 'zzqprivate'],
       'the fixture lost one of its withheld paths',
     );
+    const unpublished = findings.filter((f) => f.outcome === 'unpublished').length;
     assert.ok(
-      findings.filter((f) => f.outcome === 'unpublished').length >= 8,
-      `only ${findings.length} findings reached unpublished, so the form assertions below prove little`,
+      unpublished >= 8,
+      `only ${unpublished} findings reached unpublished, so the form assertions below prove little`,
     );
 
     const entry = discovery.entries.find((e) => e.slug === 'src')!;
