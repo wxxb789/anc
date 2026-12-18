@@ -23,6 +23,7 @@ import { parse as parseYaml } from 'yaml';
 
 import { CHECKS, DEFAULT_GROUP, GROUPS } from '../.harness/check.ts';
 import { scanResidue } from '../scripts/scan-residue.ts';
+import { createTimeoutBudgetScanner } from './support/timeout-budget.ts';
 import { parseWorkflow, validateVerifyWorkflow } from './support/workflow-parity.ts';
 
 const ROOT = new URL('../', import.meta.url);
@@ -564,13 +565,14 @@ test('the residue scan fails on each marker it exists to catch', () => {
  * announce gate waited 25 s under a 40 s outer, which left no room for the
  * command it spawns to be slow *and* fail with its own message.
  *
- * The shape is mechanical, so this reads it as data. For every `test(...)` in
- * every test file — the vitest suite under `tests/` and the Bun-run harness
- * self-tests under `.harness/tests/` — the outer budget is the trailing
- * argument, the `{ timeout }` option, or the global `testTimeout` when neither
- * is declared; the inner budgets are the `timeout:` options and
- * `setTimeout(…, N)` bounds in its body. A test whose largest inner budget
- * meets or exceeds its outer one is the defect.
+ * The shape is mechanical, so the TypeScript compiler parses each file as AST
+ * rather than matching text. For every `test(...)` in every test file — the
+ * vitest suite under `tests/` and the Bun-run harness self-tests under
+ * `.harness/tests/` — the outer budget is the trailing argument, the
+ * `{ timeout }` option, or the global `testTimeout` when neither is declared;
+ * the inner budgets are the `timeout:` options and `setTimeout(…, N)` bounds in
+ * its body. A test whose largest inner budget meets or exceeds its outer one
+ * is the defect.
  *
  * **Not a sum, a maximum**, and that is a deliberate weakening: two sequential
  * children of 60 s each under a 100 s outer is a real hazard this will not
@@ -584,15 +586,27 @@ test('the residue scan fails on each marker it exists to catch', () => {
  * Helper functions imported from `tests/support/*.ts` (such as
  * `tests/support/search.ts`'s `openSearch`/`waitStatusEquals`/`waitStatusNot`
  * and `tests/support/graph-runtime.ts`'s `waitForStatus`/`waitForAnswer`/
- * `waitForCenter`/`waitForReplyCount`) are scanned for `timeout:` options,
- * `timeout = N` parameter defaults, and `setTimeout(…, N)` bounds, and any call
- * inside a test body contributes that helper's maximum inner budget to the
- * enclosing test. File-local module helpers (e.g. `preview-server.test.ts`'s
- * `fetchPath` or `.harness/tests/check.test.ts`'s `harness()`) and
- * `page.waitForTimeout(N)` remain outside this window.
+ * `waitForCenter`/`waitForReplyCount`) are parsed from their TypeScript
+ * signatures and scanned for `timeout:` options, `timeout = N` parameter
+ * defaults, and `setTimeout(…, N)` bounds. Each call inside a test body is
+ * measured at the helper's `timeout` parameter position: a numeric-literal or
+ * file-level-constant override replaces the helper's default, so an oversized
+ * `waitForStatus(page, loc, 200_000)` cannot hide behind the helper's default
+ * budget. Calls without an override contribute the helper's maximum inner
+ * budget.
+ *
+ * Remaining blind spots: file-local module helpers (e.g.
+ * `preview-server.test.ts`'s `fetchPath` or `.harness/tests/check.test.ts`'s
+ * `harness()`), namespace and default imports of support helpers,
+ * property-access callees such as `g.waitForStatus(...)`, helper timeout
+ * parameters not named `timeout` (such as `timeoutMs`), destructured
+ * `{ timeout = N }` parameter defaults, `page.waitForTimeout(N)`, timeout
+ * expressions other than numeric literals and file-level constants (including
+ * shorthand `{ timeout }` options in test bodies), helper-to-helper calls
+ * inside `tests/support/*.ts`, and hook `timeout:` options remain outside this
+ * window.
  */
 test('no gate budgets an inner wait longer than its own', () => {
-  const GLOBAL_TEST_TIMEOUT = 90_000;
   // Recursive, because `vitest.config.ts` includes `tests/**/*.test.ts` and a
   // flat `readdirSync` missed `tests/support/css-cascade.test.ts` — one file of
   // 33, read by the suite and not by this gate.
@@ -612,172 +626,9 @@ test('no gate budgets an inner wait longer than its own', () => {
     'the harness self-tests were not read, so their budgets went unmeasured',
   );
 
-  const number = (token: string | undefined, constants: Map<string, number>): number | undefined => {
-    if (token === undefined) return undefined;
-    const bare = token.trim();
-    if (/^[0-9_]+$/.test(bare)) return Number(bare.replaceAll('_', ''));
-    return constants.get(bare);
-  };
-
-  const stripComments = (source: string): string =>
-    source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-
-  const extractConstants = (lines: readonly string[]): Map<string, number> => {
-    const constants = new Map<string, number>();
-    for (const line of lines) {
-      const declared = /^(?:export\s+)?const ([A-Z][A-Z0-9_]*) = ([0-9_]+);/.exec(line);
-      if (declared) constants.set(declared[1]!, Number(declared[2]!.replaceAll('_', '')));
-    }
-    return constants;
-  };
-
-  // Cache per support file: exported helper name -> largest inner timeout (ms).
-  const supportHelperCache = new Map<string, Map<string, number>>();
-  const readSupportHelpers = (supportFile: string): Map<string, number> => {
-    const cached = supportHelperCache.get(supportFile);
-    if (cached !== undefined) return cached;
-    const lines = readFileSync(new URL(supportFile, ROOT), 'utf8').split('\n');
-    const constants = extractConstants(lines);
-    const helpers = new Map<string, number>();
-    for (let i = 0; i < lines.length; i += 1) {
-      const header =
-        /^(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\(/.exec(lines[i]!) ??
-        /^(?:export\s+)?const\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:async\s+)?\(/.exec(lines[i]!);
-      if (header === null) continue;
-      const name = header[1]!;
-      let end = i;
-      if (!(lines[i]!.trimEnd().endsWith(';') && !lines[i]!.includes('{'))) {
-        while (end < lines.length && !(end > i && /^\};?$/.test(lines[end]!))) end += 1;
-      }
-      const code = stripComments(lines.slice(i, end + 1).join('\n'));
-      const values: number[] = [];
-      for (const found of code.matchAll(/\btimeout:\s*([A-Za-z0-9_]+)/g)) {
-        const value = number(found[1], constants);
-        if (value !== undefined) values.push(value);
-      }
-      for (const found of code.matchAll(/\btimeout\s*=\s*([A-Za-z0-9_]+)/g)) {
-        const value = number(found[1], constants);
-        if (value !== undefined) values.push(value);
-      }
-      for (const found of code.matchAll(/\bsetTimeout\([^;]*?,\s*([0-9_]{4,})\s*\)/g)) {
-        values.push(Number(found[1]!.replaceAll('_', '')));
-      }
-      if (values.length > 0) helpers.set(name, Math.max(...values));
-      i = end;
-    }
-    supportHelperCache.set(supportFile, helpers);
-    return helpers;
-  };
-
-  const importedSupportHelpers = (file: string, source: string): Map<string, number> => {
-    const imported = new Map<string, number>();
-    for (const match of source.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"]([^'"]+)['"]/g)) {
-      const spec = match[2]!;
-      if (!spec.startsWith('.') || !spec.includes('support/')) continue;
-      const resolved = new URL(spec, new URL(file, ROOT)).href;
-      if (!resolved.startsWith(ROOT.href)) continue;
-      const rel = resolved.slice(ROOT.href.length);
-      const available = readSupportHelpers(rel);
-      for (const part of match[1]!.split(',')) {
-        const trimmed = part.trim();
-        if (trimmed === '' || trimmed.startsWith('type ')) continue;
-        const [orig, alias] = trimmed.includes(' as ')
-          ? trimmed.split(' as ', 2).map((s) => s.trim())
-          : [trimmed, trimmed];
-        const budget = available.get(orig!);
-        if (budget !== undefined) imported.set(alias!, budget);
-      }
-    }
-    return imported;
-  };
-
-  const offenders: string[] = [];
-  /** Counted per extractor, because a sum cannot tell one of them from both. */
-  const examined = { option: 0, setTimeout: 0, supportHelper: 0 };
-  let parsed = 0;
-
-  for (const file of files) {
-    const source = readFileSync(new URL(file, ROOT), 'utf8');
-    const lines = source.split('\n');
-    // File-level `const NAME = 30_000;`, so a budget spelled as a named constant
-    // is read rather than skipped. A budget this cannot resolve is skipped
-    // rather than assumed, and the counts below are what keep that honest.
-    const constants = extractConstants(lines);
-    const supportHelpers = importedSupportHelpers(file, source);
-
-    let open: { name: string; from: number; depth: number; timeout: number | undefined } | undefined;
-    // Brace depth, not a column-zero close. The first version matched any `});`
-    // at column 0, which fires inside a test body wherever a helper or an
-    // `assert.rejects` callback closes there — measured, `adoption.test.ts` alone
-    // truncated at nine such lines. Every truncation ended the window early, so
-    // the *real* trailing budget was never read and the global was assumed
-    // instead: an error whose direction is toward green.
-    let depth = 0;
-    for (const [index, line] of lines.entries()) {
-      // Indented too: `content-contract.test.ts` has one inside a loop and
-      // `adoption-scale.test.ts` has a `describe` block, and an anchored `^test(`
-      // dropped both.
-      const opened = /^\s*test(?:\.\w+)?\(\s*(['"`])(.*?)\1/.exec(line);
-      if (opened !== null && open === undefined) {
-        // `node:test` (and vitest) may carry the budget in an options object
-        // instead of the trailing argument; both spellings declare the same clock.
-        const options = /^\s*test(?:\.\w+)?\(\s*(['"`])(?:.*?)\1\s*,\s*\{([^}]*)\}/.exec(line)?.[2];
-        const declared = options === undefined ? undefined : /\btimeout:\s*([A-Za-z0-9_]+)/.exec(options)?.[1];
-        open = { name: opened[2]!, from: index, depth, timeout: number(declared, constants) };
-      }
-      // Counted after the open so the opening line's own `{` is included.
-      depth += (line.match(/\{/g) ?? []).length - (line.match(/\}/g) ?? []).length;
-      if (open === undefined || depth > open.depth) continue;
-
-      const closed = /^\s*\}(?:,\s*([^)]+?)\s*)?\);?$/.exec(line);
-      const outer =
-        closed === null
-          ? (open.timeout ?? GLOBAL_TEST_TIMEOUT)
-          : (number(closed[1], constants) ?? open.timeout ?? GLOBAL_TEST_TIMEOUT);
-      parsed += 1;
-      // From the line after the opening: the opening line declares the outer
-      // clock (an options-object `{ timeout }`), and reading that as an inner
-      // wait makes every options-object budget exceed itself by construction.
-      const body = lines.slice(open.from + 1, index).join('\n');
-      // Comments carry measurements in milliseconds all over this repository —
-      // "budgeted 120 s each", "`Test timed out in 300000ms`" — and a gate that
-      // read those would measure the prose rather than the code. Verified
-      // load-bearing: planting such a comment produces a false positive without
-      // this and none with it.
-      const code = stripComments(body);
-      const inner: number[] = [];
-      for (const found of code.matchAll(/\btimeout:\s*([A-Za-z0-9_]+)/g)) {
-        const value = number(found[1], constants);
-        if (value !== undefined) { inner.push(value); examined.option += 1; }
-      }
-      // `[^;]*?` rather than `[\s\S]*?`: the lazy any-character form crossed
-      // statement boundaries, so a short `setTimeout(tick, 200)` followed later
-      // in the body by any four-digit number in parentheses was reported as an
-      // inner budget that no line declares. Measured — it fabricated one.
-      // Braces cannot be excluded as well: the real case
-      // (`preview-server.test.ts:702`) passes an arrow function as the callback,
-      // so a brace-free form reads none of the two bounds in the suite.
-      for (const found of code.matchAll(/\bsetTimeout\([^;]*?,\s*([0-9_]{4,})\s*\)/g)) {
-        inner.push(Number(found[1]!.replaceAll('_', '')));
-        examined.setTimeout += 1;
-      }
-      for (const [helperName, budget] of supportHelpers) {
-        const call = new RegExp(`\\b${helperName}\\s*\\(`, 'g');
-        for (const _ of code.matchAll(call)) {
-          inner.push(budget);
-          examined.supportHelper += 1;
-        }
-      }
-
-      if (inner.length > 0) {
-        const largest = Math.max(...inner);
-        if (largest >= outer) {
-          offenders.push(`${file} > ${open.name}: waits ${largest} ms inside a ${outer} ms budget`);
-        }
-      }
-      open = undefined;
-    }
-  }
+  const scanner = createTimeoutBudgetScanner();
+  for (const file of files) scanner.addFile(file, readFileSync(new URL(file, ROOT), 'utf8'));
+  const scan = scanner.finish();
 
   // Non-vacuity, and it has to be **per extractor**. The first version asserted
   // one count over both, and measured, deleting the whole `setTimeout` half left
@@ -786,15 +637,75 @@ test('no gate budgets an inner wait longer than its own', () => {
   // `docs/gate-reading.md` case 4: a control that cannot distinguish an intact
   // instrument from a half-blinded one is measuring neither.
   //
-  // Measured on the tree that wrote this: 33 files, 628 tests parsed, 33
-  // `timeout:` options and 2 `setTimeout` bounds read. The thresholds sit below
-  // those so a gate added tomorrow does not redden them, and far enough above
-  // zero that a broken extractor cannot satisfy one.
-  assert.ok(parsed > 500, `only ${parsed} tests were parsed at all, so the window never closed properly`);
-  assert.ok(examined.option >= 20, `only ${examined.option} \`timeout:\` options were read`);
-  assert.ok(examined.setTimeout >= 2, `only ${examined.setTimeout} \`setTimeout\` bounds were read`);
-  assert.ok(examined.supportHelper >= 20, `only ${examined.supportHelper} support-helper timeout calls were read`);
-  assert.deepEqual(offenders, [], `a gate cannot fail with its own message:\n${offenders.join('\n')}`);
+  // Measured on the tree that wrote this: 133 files, 1490 tests parsed, 86
+  // `timeout:` options, 3 `setTimeout` bounds, 49 support-helper calls, and 14
+  // call-site timeout overrides read. The thresholds sit below those so a gate
+  // added tomorrow does not redden them, and far enough above zero that a
+  // broken extractor cannot satisfy one.
+  assert.ok(scan.parsed > 500, `only ${scan.parsed} tests were parsed at all, so the window never closed properly`);
+  assert.ok(scan.examined.option >= 20, `only ${scan.examined.option} \`timeout:\` options were read`);
+  assert.ok(scan.examined.setTimeout >= 2, `only ${scan.examined.setTimeout} \`setTimeout\` bounds were read`);
+  assert.ok(scan.examined.supportHelper >= 20, `only ${scan.examined.supportHelper} support-helper timeout calls were read`);
+  assert.ok(
+    scan.examined.callSiteOverride >= 7,
+    `only ${scan.examined.callSiteOverride} support-helper call-site timeout overrides were read`,
+  );
+  assert.deepEqual(scan.offenders, [], `a gate cannot fail with its own message:\n${scan.offenders.join('\n')}`);
+});
+
+test('a support-helper call-site timeout override larger than its test budget is rejected', () => {
+  // Depends on `waitForStatus(page, expected, timeout = 20_000)` in
+  // `tests/support/graph-runtime.ts` accepting its override at index 2.
+  const probe = (override: number): string[] => {
+    const scanner = createTimeoutBudgetScanner();
+    scanner.addFile(
+      'tests/__timeout_override_probe__.test.ts',
+      [
+        "import { waitForStatus } from './support/graph-runtime.ts';",
+        '',
+        "test('override wait', async ({ page }) => {",
+        `  await waitForStatus(page, 'loading', ${override});`,
+        '}, 120_000);',
+      ].join('\n'),
+    );
+    return scanner.finish().offenders;
+  };
+
+  // Negative control: one millisecond under the outer budget passes.
+  assert.deepEqual(probe(119_999), [], 'an override strictly under the test budget should pass');
+
+  // Boundary and oversized overrides fail (`largest.value >= outerBudget`).
+  for (const override of [120_000, 200_000]) {
+    const offenders = probe(override);
+    assert.equal(offenders.length, 1, `expected ${override} ms under a 120_000 ms budget to fail`);
+    assert.match(offenders[0]!, /^tests\/__timeout_override_probe__\.test\.ts:4\b/);
+    assert.match(offenders[0]!, /waitForStatus/);
+    assert.match(offenders[0]!, new RegExp(`waits ${override} ms inside a 120000 ms budget`));
+  }
+});
+
+test('a template-literal-named test with an oversized call-site timeout override is rejected', () => {
+  // Depends on `waitForStatus(page, expected, timeout = 20_000)` in
+  // `tests/support/graph-runtime.ts` accepting its override at index 2.
+  const scanner = createTimeoutBudgetScanner();
+  scanner.addFile(
+    'tests/__template_name_probe__.test.ts',
+    [
+      "import { waitForStatus } from './support/graph-runtime.ts';",
+      "const variant = 'slow';",
+      '',
+      'test(`oversized wait for ${variant}`, async ({ page }) => {',
+      "  await waitForStatus(page, 'loading', 200_000);",
+      '}, 120_000);',
+    ].join('\n'),
+  );
+  const scan = scanner.finish();
+  assert.equal(scan.parsed, 1, 'template-literal-named test was not parsed');
+  assert.equal(scan.offenders.length, 1);
+  assert.match(scan.offenders[0]!, /^tests\/__template_name_probe__\.test\.ts:5\b/);
+  assert.match(scan.offenders[0]!, /oversized wait for \$\{variant\}/);
+  assert.match(scan.offenders[0]!, /waitForStatus/);
+  assert.match(scan.offenders[0]!, /waits 200000 ms inside a 120000 ms budget/);
 });
 
 /**
