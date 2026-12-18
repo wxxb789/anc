@@ -19,11 +19,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
-import ts from 'typescript';
 import { parse as parseYaml } from 'yaml';
 
 import { CHECKS, DEFAULT_GROUP, GROUPS } from '../.harness/check.ts';
 import { scanResidue } from '../scripts/scan-residue.ts';
+import { createTimeoutBudgetScanner } from './support/timeout-budget.ts';
 import { parseWorkflow, validateVerifyWorkflow } from './support/workflow-parity.ts';
 
 const ROOT = new URL('../', import.meta.url);
@@ -554,260 +554,6 @@ test('the residue scan fails on each marker it exists to catch', () => {
   }
 });
 
-const GLOBAL_TEST_TIMEOUT = 90_000;
-
-interface SupportHelperBudget {
-  /** 0-based index of the helper's `timeout` parameter, when it has one. */
-  timeoutParameter: number | undefined;
-  /** Budget when the call omits that parameter (or the helper has no parameter). */
-  defaultBudget: number;
-  /** Largest wait inside the helper that its `timeout` parameter cannot change. */
-  fixedBudget: number;
-}
-
-interface InnerWait {
-  value: number;
-  line: number;
-  kind: string;
-}
-
-interface TimeoutBudgetScan {
-  parsed: number;
-  examined: { option: number; setTimeout: number; supportHelper: number; callSiteOverride: number };
-  offenders: string[];
-}
-
-const createTimeoutBudgetScanner = () => {
-  const supportCache = new Map<string, Map<string, SupportHelperBudget>>();
-  const examined = { option: 0, setTimeout: 0, supportHelper: 0, callSiteOverride: 0 };
-  const offenders: string[] = [];
-  let parsed = 0;
-  const numericValue = (node: ts.Node | undefined, constants: ReadonlyMap<string, number>): number | undefined => {
-    if (node === undefined) return undefined;
-    if (ts.isNumericLiteral(node)) return Number(node.getText().replaceAll('_', ''));
-    if (ts.isParenthesizedExpression(node)) return numericValue(node.expression, constants);
-    if (ts.isIdentifier(node)) return constants.get(node.text);
-    return undefined;
-  };
-  const readConstants = (sourceFile: ts.SourceFile): Map<string, number> => {
-    const constants = new Map<string, number>();
-    for (const statement of sourceFile.statements) {
-      if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) continue;
-      for (const declaration of statement.declarationList.declarations) {
-        if (!ts.isIdentifier(declaration.name) || declaration.initializer === undefined) continue;
-        const value = numericValue(declaration.initializer, constants);
-        if (value !== undefined) constants.set(declaration.name.text, value);
-      }
-    }
-    return constants;
-  };
-  const propertyName = (name: ts.PropertyName): string | undefined =>
-    ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name) ? name.text : undefined;
-  const isSetTimeoutCall = (node: ts.CallExpression): boolean => {
-    const callee = node.expression;
-    if (ts.isIdentifier(callee)) return callee.text === 'setTimeout';
-    return ts.isPropertyAccessExpression(callee) && callee.name.text === 'setTimeout';
-  };
-
-  const isTestCallee = (expression: ts.Expression): boolean => {
-    if (ts.isIdentifier(expression)) return expression.text === 'test';
-    if (ts.isPropertyAccessExpression(expression)) return isTestCallee(expression.expression);
-    if (ts.isCallExpression(expression)) return isTestCallee(expression.expression);
-    return false;
-  };
-  const readSupportHelpers = (supportFile: string): Map<string, SupportHelperBudget> => {
-    const cached = supportCache.get(supportFile);
-    if (cached !== undefined) return cached;
-    const sourceFile = ts.createSourceFile(
-      supportFile,
-      readFileSync(new URL(supportFile, ROOT), 'utf8'),
-      ts.ScriptTarget.ESNext,
-      true,
-      ts.ScriptKind.TS,
-    );
-    const constants = readConstants(sourceFile);
-    const helpers = new Map<string, SupportHelperBudget>();
-
-    const addHelper = (
-      name: string,
-      parameters: readonly ts.ParameterDeclaration[],
-      body: ts.Node | undefined,
-    ): void => {
-      let timeoutParameter: number | undefined;
-      let timeoutName: string | undefined;
-      let defaultTimeout: number | undefined;
-      parameters.forEach((parameter, index) => {
-        if (!ts.isIdentifier(parameter.name) || parameter.name.text !== 'timeout') return;
-        timeoutParameter = index;
-        timeoutName = parameter.name.text;
-        if (parameter.initializer !== undefined) defaultTimeout = numericValue(parameter.initializer, constants);
-      });
-      let fixedBudget = 0;
-      const visit = (node: ts.Node): void => {
-        if (ts.isPropertyAssignment(node) && propertyName(node.name) === 'timeout') {
-          const parameterized =
-            timeoutName !== undefined && ts.isIdentifier(node.initializer) && node.initializer.text === timeoutName;
-          if (!parameterized) {
-            const value = numericValue(node.initializer, constants);
-            if (value !== undefined) fixedBudget = Math.max(fixedBudget, value);
-          }
-        } else if (ts.isShorthandPropertyAssignment(node) && node.name.text === 'timeout' && timeoutName === undefined) {
-          const value = constants.get(node.name.text);
-          if (value !== undefined) fixedBudget = Math.max(fixedBudget, value);
-        } else if (ts.isCallExpression(node) && isSetTimeoutCall(node)) {
-          const value = numericValue(node.arguments[1], constants);
-          if (value !== undefined && value >= 1_000) fixedBudget = Math.max(fixedBudget, value);
-        }
-        ts.forEachChild(node, visit);
-      };
-      if (body !== undefined) visit(body);
-      if (timeoutParameter === undefined && fixedBudget === 0) return;
-      helpers.set(name, {
-        timeoutParameter,
-        defaultBudget: Math.max(defaultTimeout ?? 0, fixedBudget),
-        fixedBudget,
-      });
-    };
-
-    for (const statement of sourceFile.statements) {
-      if (ts.isFunctionDeclaration(statement) && statement.name !== undefined) {
-        addHelper(statement.name.text, statement.parameters, statement.body);
-      } else if (ts.isVariableStatement(statement)) {
-        for (const declaration of statement.declarationList.declarations) {
-          if (!ts.isIdentifier(declaration.name) || declaration.initializer === undefined) continue;
-          const initializer = declaration.initializer;
-          if (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer)) {
-            addHelper(declaration.name.text, initializer.parameters, initializer.body);
-          }
-        }
-      }
-    }
-    supportCache.set(supportFile, helpers);
-    return helpers;
-  };
-
-  const importedSupportHelpers = (file: string, sourceFile: ts.SourceFile): Map<string, SupportHelperBudget> => {
-    const imported = new Map<string, SupportHelperBudget>();
-    for (const statement of sourceFile.statements) {
-      if (!ts.isImportDeclaration(statement) || statement.importClause === undefined) continue;
-      if (statement.importClause.isTypeOnly) continue;
-      const specifier = statement.moduleSpecifier;
-      if (!ts.isStringLiteral(specifier)) continue;
-      const spec = specifier.text;
-      if (!spec.startsWith('.') || !spec.includes('support/')) continue;
-      const resolved = new URL(spec, new URL(file, ROOT));
-      if (!resolved.href.startsWith(ROOT.href)) continue;
-      const supportFile = decodeURIComponent(resolved.href.slice(ROOT.href.length));
-      const named = statement.importClause.namedBindings;
-      if (named === undefined || !ts.isNamedImports(named)) continue;
-      const available = readSupportHelpers(supportFile);
-      for (const element of named.elements) {
-        if (element.isTypeOnly) continue;
-        const original = (element.propertyName ?? element.name).text;
-        const local = element.name.text;
-        const budget = available.get(original);
-        if (budget !== undefined) imported.set(local, budget);
-      }
-    }
-    return imported;
-  };
-
-  const scanFile = (file: string, source: string): void => {
-    const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TS);
-    const constants = readConstants(sourceFile);
-    const supportHelpers = importedSupportHelpers(file, sourceFile);
-    const lineOf = (node: ts.Node): number =>
-      sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
-
-    const scanTest = (
-      call: ts.CallExpression,
-      name: string,
-      callback: ts.ArrowFunction | ts.FunctionExpression,
-    ): void => {
-      let outer: number | undefined;
-      for (const argument of call.arguments.slice(1)) {
-        if (argument === callback) continue;
-        if (ts.isObjectLiteralExpression(argument)) {
-          for (const property of argument.properties) {
-            if (!ts.isPropertyAssignment(property) || propertyName(property.name) !== 'timeout') continue;
-            const value = numericValue(property.initializer, constants);
-            if (value !== undefined) outer = value;
-          }
-        } else {
-          const value = numericValue(argument, constants);
-          if (value !== undefined) outer = value;
-        }
-      }
-      const outerBudget = outer ?? GLOBAL_TEST_TIMEOUT;
-      const inner: InnerWait[] = [];
-      const visit = (node: ts.Node): void => {
-        if (ts.isPropertyAssignment(node) && propertyName(node.name) === 'timeout') {
-          const value = numericValue(node.initializer, constants);
-          if (value !== undefined) {
-            inner.push({ value, line: lineOf(node), kind: '`timeout:` option' });
-            examined.option += 1;
-          }
-        } else if (ts.isCallExpression(node) && isSetTimeoutCall(node)) {
-          const value = numericValue(node.arguments[1], constants);
-          if (value !== undefined && value >= 1_000) {
-            inner.push({ value, line: lineOf(node), kind: '`setTimeout` bound' });
-            examined.setTimeout += 1;
-          }
-        } else if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
-          const helper = supportHelpers.get(node.expression.text);
-          if (helper !== undefined) {
-            const argument =
-              helper.timeoutParameter === undefined ? undefined : node.arguments[helper.timeoutParameter];
-            const explicit = numericValue(argument, constants);
-            if (explicit !== undefined) examined.callSiteOverride += 1;
-            const value = Math.max(explicit ?? helper.defaultBudget, helper.fixedBudget);
-            if (value > 0) {
-              inner.push({
-                value,
-                line: lineOf(node),
-                kind:
-                  explicit === undefined
-                    ? `support helper \`${node.expression.text}\``
-                    : `support helper \`${node.expression.text}\` call-site timeout`,
-              });
-              examined.supportHelper += 1;
-            }
-          }
-        }
-        ts.forEachChild(node, visit);
-      };
-      visit(callback.body);
-      if (inner.length === 0) return;
-      const largest = inner.reduce((current, candidate) => (candidate.value > current.value ? candidate : current));
-      if (largest.value >= outerBudget) {
-        offenders.push(
-          `${file}:${largest.line} > ${name}: ${largest.kind} waits ${largest.value} ms inside a ${outerBudget} ms budget`,
-        );
-      }
-    };
-
-    const findTests = (node: ts.Node): void => {
-      if (ts.isCallExpression(node) && isTestCallee(node.expression)) {
-        const first = node.arguments[0];
-        const isName = first !== undefined && (ts.isStringLiteral(first) || ts.isNoSubstitutionTemplateLiteral(first));
-        const callback = node.arguments.find(
-          (argument): argument is ts.ArrowFunction | ts.FunctionExpression =>
-            ts.isArrowFunction(argument) || ts.isFunctionExpression(argument),
-        );
-        if (isName && callback !== undefined) {
-          parsed += 1;
-          scanTest(node, first.text, callback);
-          return;
-        }
-      }
-      ts.forEachChild(node, findTests);
-    };
-    findTests(sourceFile);
-  };
-
-  return { addFile: scanFile, finish: (): TimeoutBudgetScan => ({ parsed, examined, offenders }) };
-};
-
 /**
  * A gate's own clock cannot beat the clock it delegates to.
  *
@@ -851,10 +597,14 @@ const createTimeoutBudgetScanner = () => {
  *
  * Remaining blind spots: file-local module helpers (e.g.
  * `preview-server.test.ts`'s `fetchPath` or `.harness/tests/check.test.ts`'s
- * `harness()`), `page.waitForTimeout(N)`, timeout expressions other than
- * numeric literals and file-level constants (including shorthand `{ timeout }`
- * options in test bodies), helper-to-helper calls inside `tests/support/*.ts`,
- * and hook `timeout:` options remain outside this window.
+ * `harness()`), namespace and default imports of support helpers,
+ * property-access callees such as `g.waitForStatus(...)`, helper timeout
+ * parameters not named `timeout` (such as `timeoutMs`), destructured
+ * `{ timeout = N }` parameter defaults, `page.waitForTimeout(N)`, timeout
+ * expressions other than numeric literals and file-level constants (including
+ * shorthand `{ timeout }` options in test bodies), helper-to-helper calls
+ * inside `tests/support/*.ts`, and hook `timeout:` options remain outside this
+ * window.
  */
 test('no gate budgets an inner wait longer than its own', () => {
   // Recursive, because `vitest.config.ts` includes `tests/**/*.test.ts` and a
@@ -887,7 +637,7 @@ test('no gate budgets an inner wait longer than its own', () => {
   // `docs/gate-reading.md` case 4: a control that cannot distinguish an intact
   // instrument from a half-blinded one is measuring neither.
   //
-  // Measured on the tree that wrote this: 133 files, 1485 tests parsed, 86
+  // Measured on the tree that wrote this: 133 files, 1490 tests parsed, 86
   // `timeout:` options, 3 `setTimeout` bounds, 49 support-helper calls, and 14
   // call-site timeout overrides read. The thresholds sit below those so a gate
   // added tomorrow does not redden them, and far enough above zero that a
@@ -904,20 +654,56 @@ test('no gate budgets an inner wait longer than its own', () => {
 });
 
 test('a support-helper call-site timeout override larger than its test budget is rejected', () => {
+  // Depends on `waitForStatus(page, expected, timeout = 20_000)` in
+  // `tests/support/graph-runtime.ts` accepting its override at index 2.
+  const probe = (override: number): string[] => {
+    const scanner = createTimeoutBudgetScanner();
+    scanner.addFile(
+      'tests/__timeout_override_probe__.test.ts',
+      [
+        "import { waitForStatus } from './support/graph-runtime.ts';",
+        '',
+        "test('override wait', async ({ page }) => {",
+        `  await waitForStatus(page, 'loading', ${override});`,
+        '}, 120_000);',
+      ].join('\n'),
+    );
+    return scanner.finish().offenders;
+  };
+
+  // Negative control: one millisecond under the outer budget passes.
+  assert.deepEqual(probe(119_999), [], 'an override strictly under the test budget should pass');
+
+  // Boundary and oversized overrides fail (`largest.value >= outerBudget`).
+  for (const override of [120_000, 200_000]) {
+    const offenders = probe(override);
+    assert.equal(offenders.length, 1, `expected ${override} ms under a 120_000 ms budget to fail`);
+    assert.match(offenders[0]!, /^tests\/__timeout_override_probe__\.test\.ts:4\b/);
+    assert.match(offenders[0]!, /waitForStatus/);
+    assert.match(offenders[0]!, new RegExp(`waits ${override} ms inside a 120000 ms budget`));
+  }
+});
+
+test('a template-literal-named test with an oversized call-site timeout override is rejected', () => {
+  // Depends on `waitForStatus(page, expected, timeout = 20_000)` in
+  // `tests/support/graph-runtime.ts` accepting its override at index 2.
   const scanner = createTimeoutBudgetScanner();
   scanner.addFile(
-    'tests/__timeout_override_probe__.test.ts',
+    'tests/__template_name_probe__.test.ts',
     [
       "import { waitForStatus } from './support/graph-runtime.ts';",
+      "const variant = 'slow';",
       '',
-      "test('oversized wait', async ({ page }) => {",
+      'test(`oversized wait for ${variant}`, async ({ page }) => {',
       "  await waitForStatus(page, 'loading', 200_000);",
       '}, 120_000);',
     ].join('\n'),
   );
   const scan = scanner.finish();
+  assert.equal(scan.parsed, 1, 'template-literal-named test was not parsed');
   assert.equal(scan.offenders.length, 1);
-  assert.match(scan.offenders[0]!, /^tests\/__timeout_override_probe__\.test\.ts:4\b/);
+  assert.match(scan.offenders[0]!, /^tests\/__template_name_probe__\.test\.ts:5\b/);
+  assert.match(scan.offenders[0]!, /oversized wait for \$\{variant\}/);
   assert.match(scan.offenders[0]!, /waitForStatus/);
   assert.match(scan.offenders[0]!, /waits 200000 ms inside a 120000 ms budget/);
 });
