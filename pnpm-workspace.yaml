@@ -18,3 +18,7 @@ allowBuilds:
   # records that it was reviewed rather than leaving it unreviewed; the entry
   # changes nothing at install time.
   aws4fetch: false
+
+overrides:
+  # Astro's check compiler still embeds emnapi core 1.x; the build compiler uses 2.x.
+  '@napi-rs/wasm-runtime@1.2.4>@emnapi/runtime': 1.11.3
