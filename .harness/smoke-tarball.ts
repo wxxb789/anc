@@ -178,8 +178,12 @@ function verifyBuiltArtifact(
   const shared = welcomeImages.filter((url) => secondHtml.includes(url));
   assert(shared.length === 1, 'the two foreign notes share ' + shared.length + ' image URLs, not one');
 
+  // The control marker is projected as plain text into the `<head>` description
+  // metadata, so only the delivered body can prove the rendered markup splits it.
+  const bodyStart = welcome.indexOf('<body');
+  assert(bodyStart >= 0, 'the packaged note page carries no body element');
   assert(
-    !welcome.includes('INDEX-CONTROL-JOINED-TEXT'),
+    !welcome.slice(bodyStart).includes('INDEX-CONTROL-JOINED-TEXT'),
     'the Pagefind control degraded into a raw HTML substring',
   );
   // Independent disclosure scan (parity counterpart to `.github/scripts/assert-action-artifact.ts`).
