@@ -7,6 +7,8 @@ project makes no backward-compatibility promise.
 
 ## [Unreleased]
 
+## [0.0.7] - 2026-12-29
+
 ### Added
 
 - Seven built-in theme presets — `garden` (the default), `songban`, `cyanotype`, `zettel`,
@@ -333,6 +335,7 @@ project makes no backward-compatibility promise.
   not been published to npm.
 
 [Unreleased]: https://github.com/wxxb789/anc/commits/main
+[0.0.7]: https://github.com/wxxb789/anc/compare/v0.0.5...v0.0.7
 [0.0.5]: https://github.com/wxxb789/anc/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/wxxb789/anc/compare/v0.0.3...v0.0.4
 [0.0.3]: https://github.com/wxxb789/anc/compare/v0.0.2...v0.0.3
