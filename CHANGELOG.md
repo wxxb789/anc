@@ -7,13 +7,83 @@ project makes no backward-compatibility promise.
 
 ## [Unreleased]
 
+### Added
+
+- Seven built-in theme presets — `garden` (the default), `songban`, `cyanotype`, `zettel`,
+  `marginalia`, `instrument`, and `interchange` — selected by a new `theme:` key in
+  `publish.config.yaml`, each defining light and dark token palettes and typography that meet a
+  WCAG 2.2 AA contrast floor. A preset and the reader's colour-scheme polarity are separate
+  attributes (`data-theme` and `data-scheme`), so following the system preference no longer changes
+  which aesthetic is shown. The build writes the publisher's preset into the static page, so a
+  scripting-disabled reader still receives it, and a translated reader control switches presets or
+  returns to the publisher default. No preset adds a webfont or relaxes the CSP.
+- Reading components rendered at build time from ordinary Markdown and standard fenced blocks:
+  `csv` and `tsv` fences become semantic tables (RFC 4180 quoting, ragged rows padded, an
+  unterminated quote fails the build) inside the same focusable scroll region as GFM tables, with a
+  capability-gated expand/sort/filter module; `timeline` fences become an ordered timeline list;
+  `math` and `chem` fences become formula cards carrying an optional title and label, with
+  chemistry typeset through mhchem and a copy control for the TeX source; `> [!kind]-` and
+  `> [!kind]+` callouts render as native, script-free `<details>`; and a full-size image viewer
+  opens on a content image. Every construct keeps a readable scripting-disabled path, and a page
+  loads a feature stylesheet or module only when its own content uses it.
+- Three embed surfaces that stay plain fenced blocks: `cards` renders published notes and external
+  links as a build-time card grid; `graph` renders a bounded induced subgraph as build-time SVG
+  with an equivalent disclosure table and offers interactivity through the existing lazy Worker
+  only after an explicit action; `geojson` and `map` render Web Mercator SVG offline with a
+  feature table and a local pan/zoom viewer, and contact a tile server only when the site
+  configures `map.tiles` and the block opts in. None of them changes the SQLite schema or adds a
+  public structured artifact.
+- `anc media upload`, `anc media check`, and `anc media pull` apply the build's own image pipeline
+  — validation, metadata strip, WebP policy, SVG rasterization, content-addressed naming,
+  conditional upload, public readback — through any S3-compatible bucket; `provider: r2 | s3`,
+  `region`, and `addressing: path | virtual` cover Cloudflare R2, AWS S3, Alibaba OSS, Tencent
+  COS, Backblaze B2, MinIO, and Garage with no storage SDK. `pull` verifies each object's SHA-256
+  and rewrites Markdown back to relative local paths, so the site still builds offline.
+- `schema/publish-config.schema.json`, generated from the configuration validator's exported
+  constants and gated against drift, is committed, shipped in the package, and exposed as the
+  `./schema/publish-config.schema.json` export for editors. Setting `llms: true` in
+  `publish.config.yaml` publishes `/llms.txt` and one `/notes/<slug>.md` per published note,
+  projected from the validated compiler IR; without the key, no such route exists.
+
 ### Changed
 
+- Math is rendered to native MathML at build time and only in the delivered HTML. Display math,
+  inline math and formula cards share that path, so a scripting-disabled reader reads typeset
+  formulas instead of TeX source, no Temml bundle reaches the browser, and Pagefind no longer
+  needs a math exclusion. The client math mode, its scripts, the client-runtime plugin path, and
+  the vendored-chunk provenance machinery built for them are gone; renderer output carrying an
+  `id`, an empty anchor, or an authored colour fails the build.
+- The build scales near-linearly to 10,000 published notes. `/`, `/recent/`, `/tags/<key>/`, and
+  `/collections/<key>/` paginate into static `…/page/<n>/` documents with canonical and
+  `rel="prev"`/`rel="next"` links, bounding every generated HTML document while every note stays
+  reachable without JavaScript. Output promotion copies beside `--out`, swaps by rename, and
+  restores the previous site when a copy or swap fails; a read-only package root falls back to the
+  OS temporary directory. An oversized git history no longer drops every created date, because
+  `git log` is streamed instead of read through a fixed 64 MiB buffer.
+- Related-note ranking is exact at linear cost: the top five keep the previous order for every
+  corpus with no SQLite schema change, and the six paginated snapshot statements order by the
+  `nodes.id` integer key instead of sorting joined rows by slug.
+- Published raster images lose their EXIF, GPS, XMP, and IPTC metadata even when the container is
+  kept as passthrough; an oriented still is re-encoded in its own container, an ICC profile is
+  preserved, and an animated WebP carrying orientation is refused rather than published unrotated.
+  `/about/` and `/privacy/` follow the configured site language instead of always rendering
+  English. Every rendered table sits in a focusable horizontal scroll region, so a wide table no
+  longer overflows a 320 px viewport. `/_assets/*` and the hashed `/wasm/sqlite3.*.wasm` module
+  carry `Cache-Control: public, max-age=31536000, immutable`. The author-specific `msw/` path rule
+  is gone, so a note that merely discusses Mock Service Worker builds.
 - A note's title and excerpt are projected from the parsed Markdown document rather than stripped
   by pattern, and they are derived after link resolution from the same document the page renders. A
   `#` line inside a fenced or indented code block is no longer read as a heading, emphasis markers
   no longer reach a plain-text excerpt, and a math span is removed without stranding the punctuation
   around it. A note that declares no title and carries no `h1` still publishes under its slug.
+- The locked production tree moves to `astro` 7.4.14, `sharp` 0.35.6, and `temml` 0.14.1, with
+  routine minor-and-patch updates across the dev toolchain and Dependabot's pinned actions.
+
+### Removed
+
+- The client math runtime leaves the package: `scripts/vendor-provenance.ts`, the math client
+  scripts, and the `MATH_EXEMPT` residue exemption are deleted. `style-src 'self'` is unchanged and
+  the build still emits no `style` attribute, `<style>` element, or inline script.
 
 ## [0.0.5] - 2026-11-16
 
