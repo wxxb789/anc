@@ -7,8 +7,6 @@ project makes no backward-compatibility promise.
 
 ## [Unreleased]
 
-## [0.0.6] - 2026-12-29
-
 ### Added
 
 - Seven built-in theme presets — `garden` (the default), `songban`, `cyanotype`, `zettel`,
@@ -80,6 +78,9 @@ project makes no backward-compatibility promise.
   around it. A note that declares no title and carries no `h1` still publishes under its slug.
 - The locked production tree moves to `astro` 7.4.14, `sharp` 0.35.6, and `temml` 0.14.1, with
   routine minor-and-patch updates across the dev toolchain and Dependabot's pinned actions.
+- Release qualification only: the tarball smoke asserts its Pagefind positive control against the
+  delivered `<body>`, because the projected note excerpt now places the joined marker in the
+  page's description metadata. The published package is unchanged by this fix.
 
 ### Removed
 
@@ -332,7 +333,6 @@ project makes no backward-compatibility promise.
   not been published to npm.
 
 [Unreleased]: https://github.com/wxxb789/anc/commits/main
-[0.0.6]: https://github.com/wxxb789/anc/compare/v0.0.5...v0.0.6
 [0.0.5]: https://github.com/wxxb789/anc/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/wxxb789/anc/compare/v0.0.3...v0.0.4
 [0.0.3]: https://github.com/wxxb789/anc/compare/v0.0.2...v0.0.3
