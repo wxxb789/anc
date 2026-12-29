@@ -7,6 +7,13 @@ project makes no backward-compatibility promise.
 
 ## [Unreleased]
 
+### Fixed
+
+- A bound graph's edge deduplication key no longer embeds a raw NUL byte in the emitted Worker
+  chunk. The separator is built without a control character, so every shipped text artifact stays
+  text to `grep`, `git diff`, and a host script that reads the chunk; `tests/built-output.test.ts`
+  gates the absence across the built HTML, CSS, JS, JSON, XML, and text files.
+
 ## [0.0.7] - 2026-12-29
 
 ### Added
