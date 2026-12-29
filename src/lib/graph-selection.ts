@@ -46,7 +46,9 @@ export function inducedEdges(
   const result: SelectionEdge[] = [];
   for (const edge of edges) {
     if (!selected.has(edge.from) || !selected.has(edge.to) || edge.from === edge.to) continue;
-    const key = `${edge.from}\u0000${edge.to}`;
+    // No control-character separator: a bundled literal NUL makes the emitted
+    // Worker chunk binary to grep, to git diff, and to a reviewer's editor.
+    const key = JSON.stringify([edge.from, edge.to]);
     if (seen.has(key)) continue;
     seen.add(key);
     result.push({ from: edge.from, to: edge.to });

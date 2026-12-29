@@ -395,6 +395,23 @@ test('no shipped script carries U+FFFD', () => {
 });
 
 /**
+ * No shipped text artifact carries a raw NUL byte.
+ *
+ * A `\u0000` separator in a source string is emitted by the bundler as the raw
+ * byte, which makes the chunk binary to grep, to git diff, and to a consumer's
+ * own deployment scripts — the blog workflow greps the Worker chunk for its
+ * snapshot name and broke on it.
+ */
+test('no shipped text artifact carries a raw NUL byte', () => {
+  const extensions = ['.html', '.css', '.js', '.json', '.xml', '.txt', '.webmanifest'];
+  const artifacts = extensions.flatMap((extension) => builtFiles(extension).filter(OURS));
+  assert.ok(artifacts.length > 0, 'the build emitted no text artifact, so the absence was never checked');
+  for (const file of artifacts) {
+    assert.ok(!readFileSync(file).includes(0), `${file}: carries a raw NUL byte`);
+  }
+});
+
+/**
  * No page downloads a math renderer.
  *
  * Math is final MathML in the markup, so a reader pays no bytes and a
