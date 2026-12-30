@@ -57,13 +57,25 @@ test('every obfuscated javascript: URL variant is stripped', async () => {
   for (const href of [
     'javascript:window.alert(1)', 'JaVaScRiPt:window.alert(1)', '&#106;avascript:window.alert(1)',
     '&#x6a;avascript:window.alert(1)', 'javascript&colon;window.alert(1)', 'java\tscript:window.alert(1)',
-    'java\nscript:window.alert(1)', '\0javascript:window.alert(1)', '   javascript:window.alert(1)',
+    'java\nscript:window.alert(1)', '   javascript:window.alert(1)',
     'JAVASCRIPT:window.alert(1)', 'vbscript:msgbox(1)',
     'data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==', 'file:///etc/passwd', '//evil.example/path',
   ]) {
     const { html } = await renderMarkdown(`<a href="${href}">x</a>\n<img src="${href}" alt="y">\n`);
     assert.doesNotMatch(html, /\shref=|\ssrc=/, JSON.stringify(href));
   }
+});
+
+test('a NUL-prefixed URL becomes an inert relative reference, not a javascript: URL', async () => {
+  // satteri 0.12 substitutes U+FFFD for U+0000 (as the HTML tokenizer does), so
+  // `\0javascript:` no longer has a scheme: the anchor keeps a harmless relative
+  // href, while the image trips the unpublished-local reference gate.
+  const { html } = await renderMarkdown('<a href="\0javascript:window.alert(1)">x</a>\n');
+  assert.match(html, /<a href="\uFFFDjavascript:window\.alert\(1\)">x<\/a>/);
+  await assert.rejects(
+    renderMarkdown('<img src="\0javascript:window.alert(1)" alt="y">\n'),
+    /a local image reference reached the renderer without being published/,
+  );
 });
 
 test('form controls are neutralized into inert checkboxes', () => {
@@ -317,7 +329,7 @@ test('tight and loose list items produce the same figure, without double wrappin
 test('the raw-image matrix keeps the lead claims iff the sanitizer keeps the src', async () => {
   for (const src of [
     'javascript:alert(1)', 'JaVaScRiPt:alert(1)', '&#106;avascript:alert(1)', 'javascript&colon;alert(1)',
-    'java\tscript:alert(1)', '\0javascript:alert(1)', '   javascript:alert(1)', '//evil.example/x.png',
+    'java\tscript:alert(1)', '   javascript:alert(1)', '//evil.example/x.png',
     '\\\\evil.example/x.png', 'data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==',
     'data:image/png;base64,iVBORw0KGgo=', 'http://example.test/x.png', 'https://example.test/x.png',
     'mailto:someone@example.test', 'ftp://example.test/x.png', 'blob:https://example.test/x',
@@ -328,7 +340,7 @@ test('the raw-image matrix keeps the lead claims iff the sanitizer keeps the src
     assert.equal(kept, /\sloading=/.test(tag) && /\sdecoding=/.test(tag), `${src}: ${tag}`);
     if (!kept) assert.doesNotMatch(tag, /\swidth=|\sheight=/);
   }
-  for (const src of ['', '   ', 'java<!-- -->script:alert(1)']) {
+  for (const src of ['', '   ', 'java<!-- -->script:alert(1)', '\0javascript:alert(1)']) {
     await assert.rejects(renderMarkdown(`<img src="${src}" alt="probe">\n`), /without being published/);
   }
 });
