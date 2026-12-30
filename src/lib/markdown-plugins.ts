@@ -889,7 +889,7 @@ export function imageFigurePlugin(): HastPluginDefinition {
     return { image, title };
   };
 
-  const figureFor = (image: ElementNode, title: string): HastNode => {
+  const figureFor = (image: ElementNode, title: string): ElementNode => {
     const { title: _caption, ...properties } = image.properties ?? {};
     return {
       type: 'element',
