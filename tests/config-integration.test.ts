@@ -1,14 +1,13 @@
 /**
- * Configuration integration boundaries: handoff to `discover()`, end-to-end
- * exclusion withholding through `bin/anc.mjs`, `astro.config.mjs` origin/error
- * handling, and build-time env variable propagation (`language`, `theme`).
+ * Configuration integration boundaries: handoff to `discover()`,
+ * `astro.config.mjs` error handling, and build-time env variable propagation
+ * (`language`, `theme`). Exclusion through the shipped build is in
+ * `tests/adoption.test.ts`; the configured origin in `tests/site-identity.test.ts`.
  */
 
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { gunzipSync } from 'node:zlib';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
@@ -27,15 +26,9 @@ import {
   siteTheme,
 } from '../src/lib/themes.ts';
 import { discover } from '../scripts/markdown-to-artifact.ts';
+import { ROOT } from './support/cli.ts';
 import { withScratch, writeText, writeTree } from './support/scratch.ts';
 
-const ROOT = fileURLToPath(new URL('../', import.meta.url));
-
-function filesUnder(root: string): string[] {
-  return readdirSync(root, { withFileTypes: true }).flatMap((entry) =>
-    entry.isDirectory() ? filesUnder(join(root, entry.name)) : [join(root, entry.name)],
-  );
-}
 
 /** Temporarily override env keys, restoring their exact prior presence/value on exit. */
 async function withEnv(
@@ -93,88 +86,6 @@ test('a configured pattern matching nothing fails, naming the configuration file
   });
 });
 
-test('a configured exclusion withholds the file from dist/, end to end', async () => {
-  await withScratch('tk30-e2e-', async (directory) => {
-    const notes = join(directory, 'notes');
-    const out = join(directory, 'out');
-    writeTree(notes, {
-      [CONFIG_FILENAME]: 'exclude:\n  - "drafts/**"\n',
-      'public.md': '# Public\n\nAn ordinary note.\n',
-      'drafts/secret.md': '# Secret\n\nzzqexcludedleak here.\n',
-    });
-
-    const probe = spawnSync(
-      process.execPath,
-      [join(ROOT, 'bin/anc.mjs'), 'build', '--content', notes, '--out', out],
-      { cwd: directory, encoding: 'utf8' },
-    );
-    assert.equal(probe.status, 0, `the build failed:\n${probe.stdout}\n${probe.stderr}`);
-
-    assert.equal(
-      filesUnder(notes).filter((f) => readFileSync(f, 'utf8').includes('zzqexcludedleak')).length,
-      1,
-      'fixture missing needle',
-    );
-
-    const searchable = (file: string): string => {
-      const raw = readFileSync(file);
-      try {
-        return `${raw.toString('utf8')}\n${gunzipSync(raw).toString('utf8')}`;
-      } catch {
-        return raw.toString('utf8');
-      }
-    };
-    const outFiles = filesUnder(out);
-    const leaked = outFiles.filter((file) => {
-      try {
-        return searchable(file).includes('zzqexcludedleak');
-      } catch {
-        return false;
-      }
-    });
-    assert.deepEqual(
-      leaked.map((f) => f.slice(out.length + 1).replaceAll('\\', '/')),
-      [],
-      'the excluded note reached the published site',
-    );
-
-    const gzipped = outFiles.filter((file) => {
-      const bytes = readFileSync(file);
-      return bytes[0] === 0x1f && bytes[1] === 0x8b;
-    });
-    assert.ok(gzipped.length > 0, 'the build produced no gzipped file');
-    assert.ok(
-      gzipped.some(
-        (file) => !readFileSync(file, 'utf8').includes('An ordinary note') && searchable(file).includes('An ordinary note'),
-      ),
-      'decompression did not reach the search index',
-    );
-    assert.match(probe.stdout, /content: 3 discovered, 1 published, 2 dropped/, probe.stdout);
-    assert.deepEqual(readdirSync(join(out, 'notes')), ['public']);
-  });
-}, 300_000);
-
-test('a configured origin reaches astro.config.mjs, and an absent one does not', async () => {
-  await withScratch('tk30-origin-', async (directory) => {
-    const read = (): string => {
-      const probe = spawnSync(
-        process.execPath,
-        ['--experimental-strip-types', '-e', "import('./astro.config.mjs').then((m) => console.log(m.default.site));"],
-        { cwd: ROOT, encoding: 'utf8', env: { ...process.env, PUBLISH_CONFIG_DIR: directory } },
-      );
-      assert.equal(probe.status, 0, `loading astro.config.mjs failed: ${probe.stderr}`);
-      return probe.stdout.trim();
-    };
-
-    const fallback = read();
-    assert.ok(fallback.length > 0, 'astro.config.mjs exported no site');
-    writeText(directory, CONFIG_FILENAME, 'origin: "https://notes.example.test/"\n');
-    const configured = read();
-    assert.equal(configured, 'https://notes.example.test/');
-    assert.notEqual(configured, fallback);
-  });
-});
-
 test('a malformed config fails a raw astro build with no host path on the stream', async () => {
   await withScratch('tk30-astrofail-', async (directory) => {
     writeText(directory, CONFIG_FILENAME, 'siteTitle: Notes\n');
@@ -195,34 +106,38 @@ test('a malformed config fails a raw astro build with no host path on the stream
   });
 });
 
-test('the configured language crosses to the page modules on the variable they read', async () => {
-  assert.equal(SITE_LANGUAGE_VARIABLE, READ_LANGUAGE_VARIABLE);
-  await withScratch('site-language-env-', async (directory) => {
-    await withEnv(['PUBLISH_CONFIG_DIR', SITE_LANGUAGE_VARIABLE], () => {
-      process.env['PUBLISH_CONFIG_DIR'] = directory;
-      writeText(directory, CONFIG_FILENAME, 'language: zh-CN\n');
-      configForBuild();
-      assert.equal(process.env[SITE_LANGUAGE_VARIABLE], 'zh-CN');
-      writeText(directory, CONFIG_FILENAME, 'title: Notes\n');
-      configForBuild();
-      assert.equal(process.env[SITE_LANGUAGE_VARIABLE], undefined);
-    });
-  });
-});
+const CROSSINGS = [
+  {
+    key: 'language',
+    value: 'zh-CN',
+    variable: SITE_LANGUAGE_VARIABLE,
+    read: READ_LANGUAGE_VARIABLE,
+    absent: undefined,
+    consumer: undefined,
+  },
+  {
+    key: 'theme',
+    value: 'cyanotype',
+    variable: SITE_THEME_VARIABLE,
+    read: READ_THEME_VARIABLE,
+    absent: DEFAULT_THEME_PRESET,
+    consumer: siteTheme,
+  },
+] as const;
 
-test('the configured theme crosses to page modules on the variable they read', async () => {
-  assert.equal(SITE_THEME_VARIABLE, READ_THEME_VARIABLE);
-  await withScratch('site-theme-env-', async (directory) => {
-    await withEnv(['PUBLISH_CONFIG_DIR', SITE_THEME_VARIABLE], () => {
-      process.env['PUBLISH_CONFIG_DIR'] = directory;
-      writeText(directory, CONFIG_FILENAME, 'theme: cyanotype\n');
-      configForBuild();
-      assert.equal(process.env[SITE_THEME_VARIABLE], 'cyanotype');
-      assert.equal(siteTheme(), 'cyanotype');
-      writeText(directory, CONFIG_FILENAME, 'title: Notes\n');
-      configForBuild();
-      assert.equal(process.env[SITE_THEME_VARIABLE], DEFAULT_THEME_PRESET);
-      assert.equal(siteTheme(), DEFAULT_THEME_PRESET);
+for (const { key, value, variable, read, absent, consumer } of CROSSINGS) {
+  test(`the configured ${key} crosses to page modules on the variable they read`, async () => {
+    assert.equal(variable, read);
+    await withScratch(`site-${key}-env-`, async (directory) => {
+      await withEnv(['PUBLISH_CONFIG_DIR', variable], () => {
+        process.env['PUBLISH_CONFIG_DIR'] = directory;
+        for (const [text, expected] of [[`${key}: ${value}\n`, value], ['title: Notes\n', absent]] as const) {
+          writeText(directory, CONFIG_FILENAME, text);
+          configForBuild();
+          assert.equal(process.env[variable], expected);
+          if (consumer !== undefined) assert.equal(consumer(), expected);
+        }
+      });
     });
   });
-});
+}
