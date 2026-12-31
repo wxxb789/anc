@@ -317,11 +317,8 @@ test('spaces and Unicode in a path publish through both legal destination spelli
   );
 });
 
-test('a filename carrying a URL-reserved character resolves from its encoded destination', async (context) => {
-  if (process.platform === 'win32') {
-    return context.skip('Windows cannot create a file named `query?one.jpg`');
-  }
-  const expected: readonly {
+test('a filename carrying a URL-reserved character resolves from its encoded destination', async () => {
+  const rows: readonly {
     readonly label: string;
     readonly sourcePath: string;
     readonly linkPath: string;
@@ -336,6 +333,8 @@ test('a filename carrying a URL-reserved character resolves from its encoded des
     { label: 'percent', sourcePath: 'assets/percent%one.gif', linkPath: '../assets/percent%25one.gif', bytes: GIF_ANIMATED, fileName: 'percent%one.gif', encoded: 'percent%25one.gif', passthrough: true },
     { label: 'escape', sourcePath: 'assets/chart%23one.avif', linkPath: '../assets/chart%2523one.avif', bytes: AVIF, fileName: 'chart%23one.avif', encoded: 'chart%2523one.avif', passthrough: true },
   ];
+  // Windows cannot create a file named `query?one.jpg`; the other rows are legal there.
+  const expected = process.platform === 'win32' ? rows.filter((row) => row.label !== 'query') : rows;
 
   const files: Record<string, string | Uint8Array> = Object.fromEntries(
     expected.map((row) => [row.sourcePath, row.bytes]),

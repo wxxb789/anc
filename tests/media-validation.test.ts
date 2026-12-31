@@ -50,16 +50,15 @@ test('every unauthorized local image is a build failure with its own reason', as
     readonly body: string;
     readonly files?: Record<string, Uint8Array>;
     readonly exclude?: string[];
-    readonly label: string;
     readonly reason: string;
   }[] = [
-    { name: 'missing', body: '![x](../assets/gone.png)', label: 'missing', reason: 'missing' },
-    { name: 'missing-encoded', body: '![x](../assets/gone%23.png)', label: 'missing', reason: 'missing' },
+    { name: 'missing', body: '![x](../assets/gone.png)', reason: 'missing' },
+    { name: 'missing-encoded', body: '![x](../assets/gone%23.png)', reason: 'missing' },
     {
       name: 'encoded-separator',
       body: '![x](../assets/sub%2Fpic.png)',
       files: { 'assets/sub/pic.png': PNG_SECOND },
-      label: 'missing',
+     
       reason: 'missing',
     },
     {
@@ -67,91 +66,101 @@ test('every unauthorized local image is a build failure with its own reason', as
       body: '![x](../assets/secret.png)',
       files: { 'assets/secret.png': PNG_SECOND },
       exclude: ['assets/secret.png'],
-      label: 'excluded',
+     
       reason: 'excluded',
     },
     {
       name: 'svg-named-text',
       body: '![x](../assets/vector.svg)',
       files: { 'assets/vector.svg': NOT_AN_IMAGE },
-      label: 'unsupported file type',
+     
       reason: 'unsupported',
     },
     {
       name: 'unsupported',
       body: '![x](../assets/notes.txt)',
       files: { 'assets/notes.txt': NOT_AN_IMAGE },
-      label: 'unsupported file type',
+     
       reason: 'unsupported',
     },
     {
       name: 'corrupt',
       body: '![x](../assets/broken.png)',
       files: { 'assets/broken.png': PNG_UNICODE.subarray(0, 8) },
-      label: 'corrupt or undecodable',
+     
       reason: 'corrupt',
     },
     {
       name: 'too-large',
       body: '![x](../assets/huge.png)',
       files: { 'assets/huge.png': oversized },
-      label: 'over the size limit',
+     
       reason: 'too-large',
     },
-    { name: 'escape', body: '![x](../../outside.png)', label: 'outside the content root', reason: 'outside' },
+    { name: 'escape', body: '![x](../../outside.png)', reason: 'outside' },
     {
       name: 'html',
       body: '<img src="assets/chart.png" alt="handwritten">',
       files: { 'assets/chart.png': PNG_SECOND },
-      label: 'unsupported HTML image form',
+     
       reason: 'html-form',
     },
     {
       name: 'html-file',
       body: '<img src="file:///etc/passwd" alt="handwritten">',
-      label: 'unsupported HTML image form',
+     
       reason: 'html-form',
     },
     {
       name: 'html-javascript',
       body: '<img src="java\tscript:alert(1)" alt="handwritten">',
-      label: 'unsupported HTML image form',
+     
       reason: 'html-form',
     },
     {
       name: 'html-vbscript',
       body: '<img src="vbscript:msgbox(1)" alt="handwritten">',
-      label: 'unsupported HTML image form',
+     
       reason: 'html-form',
     },
     {
       name: 'html-whitespace',
       body: '<img src="   " alt="handwritten">',
-      label: 'unsupported HTML image form',
+     
       reason: 'html-form',
     },
     {
       name: 'html-no-src',
       body: '<img alt="handwritten">',
-      label: 'unsupported HTML image form',
+     
       reason: 'html-form',
     },
   ];
 
-  for (const row of rows) {
-    await withMediaWorkspace(
-      `media-fail-${row.name}-`,
-      { ...row.files, 'notes/a.md': `# A\n\n${row.body}\n` },
-      async (workspace) => {
-        const failure = await expectMediaRefusal(workspace, row.exclude ?? []);
-        assert.equal(failure.code, 'image-not-publishable', `${row.name}: unexpected failure code`);
-        assert.match(failure.message, new RegExp(row.label), `${row.name}: ${failure.message}`);
-        assert.match(failure.detail, new RegExp(`\\(${row.reason}\\)`), `${row.name}: ${failure.detail}`);
-        assert.ok(!failure.message.includes('a.md'), `${row.name}: the public message named the note file`);
-        assert.equal(existsSync(join(workspace.out, 'assets')), false, `${row.name}: a failed build staged bytes`);
-      },
+  // One producer run over every row: the failure reports each source with its reason.
+  const files: Record<string, string | Uint8Array> = {};
+  for (const row of rows) Object.assign(files, row.files, { [`notes/${row.name}.md`]: `# ${row.name}\n\n${row.body}\n` });
+
+  await withMediaWorkspace('media-fail-', files, async (workspace) => {
+    const failure = await expectMediaRefusal(workspace, rows.flatMap((row) => row.exclude ?? []));
+    assert.equal(failure.code, 'image-not-publishable');
+    const lines = failure.detail.split('\n');
+    assert.equal(lines.length, rows.length, failure.detail);
+    for (const row of rows) {
+      const line = lines.find((candidate) => candidate.startsWith(`notes/${row.name}.md:`));
+      assert.ok(line?.includes(`(${row.reason})`), `${row.name}: ${line}`);
+    }
+    // The public breakdown, in its documented reason order, naming no file.
+    assert.ok(
+      failure.message.includes(
+        '(3 missing, 1 excluded, 1 outside the content root, 2 unsupported file type, ' +
+          '6 unsupported HTML image form, 1 corrupt or undecodable, 1 over the size limit)',
+      ),
+      failure.message,
     );
-  }
+    assert.ok(!failure.message.includes('.md') && !failure.message.includes('secret'), failure.message);
+    assert.equal(existsSync(join(workspace.out, 'assets')), false, 'a failed build staged bytes');
+  });
 });
 
 test.skipIf(process.platform === 'win32' || (process.getuid?.() ?? 1) === 0)(
@@ -176,20 +185,6 @@ test.skipIf(process.platform === 'win32' || (process.getuid?.() ?? 1) === 0)(
     );
   },
 );
-
-test('the public failure breakdown keeps the documented reason order', async () => {
-  await withMediaWorkspace(
-    'media-reason-order-',
-    {
-      'assets/broken.png': PNG_UNICODE.subarray(0, 8),
-      'notes/a.md': '# A\n\n![corrupt](../assets/broken.png)\n\n![gone](../assets/gone.png)\n',
-    },
-    async (workspace) => {
-      const failure = await expectMediaRefusal(workspace);
-      assert.match(failure.message, /1 missing, 1 corrupt or undecodable/, failure.message);
-    },
-  );
-});
 
 test('an <img> a note only documents is not a reference, and does not fail the build', async () => {
   await withMediaWorkspace(
