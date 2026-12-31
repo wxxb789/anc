@@ -9,6 +9,9 @@
  * The reference above is what teaches Vite's `UserConfig` about the `test` key.
  * Without it `astro check` rejects this file, because `getViteConfig` is typed
  * against Vite's own config rather than Vitest's extension of it.
+ *
+ * `.harness/lib/test-selection.ts` caches passes per test file and names this
+ * file's `setupFiles`/`globalSetup` in `SUITE_ENTRIES`; keep the two in step.
  */
 
 import { availableParallelism } from 'node:os';

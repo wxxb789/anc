@@ -87,6 +87,13 @@ behavior. `scripts/` remains product runtime and build code because
 `package.json:files` publishes it and `bin/anc.mjs` imports it — only repository
 harness code lives under `.harness/`.
 
+Off CI the runner answers unchanged checks, and unchanged test files, from a
+content-addressed cache under the git directory, marked `PASS (cached <key8>)`.
+CI (any non-empty `CI`) and `--full` read no cached verdict. A cached local pass
+is iteration feedback over a static dependency scan; the merge verdict is the CI
+run, or `pnpm run verify --full`. See
+[`.harness/README.md`](../.harness/README.md#local-verdict-cache).
+
 CI (`.github/workflows/verify.yml`) runs `pnpm run verify` rather than restating
 its steps so the two cannot drift. It splits the gate across a matrix: each
 `verify-shard` job runs `pnpm run verify --shard=i/n` once, and the `verify` job

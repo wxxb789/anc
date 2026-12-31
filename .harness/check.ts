@@ -6,6 +6,10 @@
  * the repository root this file resolves out of its own URL, which is why the
  * runner behaves the same from the root, a subdirectory, and `$TEMP`.
  *
+ * Locally, a passing verdict is cached by the content of what the check reads
+ * (`lib/cache.ts`), and the test suite runs only the files whose inputs changed
+ * (`lib/test-selection.ts`). CI and `--full` run everything.
+ *
  * The runner executes on Bun. The product does not: `scripts/`, `bin/anc.mjs`
  * and the tests it spawns stay on the Node version `.nvmrc` pins, so a check
  * that shells out to `node` is measuring the runtime the package promises.
@@ -22,14 +26,17 @@
 
 import { realpathSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { openCache, selectPaths, treeDigest, type InputSpec, type VerifyCache } from './lib/cache.ts';
+import { DIST_TESTS } from './lib/dist-tests.ts';
 import { findLineEndingViolations } from './lib/eol.ts';
 import { isCiEnvironment, runRepoGitleaks } from './lib/gitleaks.ts';
 import { findSourceLocViolations, MAX_SOURCE_LOC } from './lib/loc.ts';
 import { scanLockfileHygiene } from './lib/lockfile.ts';
 import { boundedLines, MissingExecutableError, runCommand } from './lib/process.ts';
+import { BUILD_ROOT_FILES, PRODUCT_TREE, runSelectiveTests } from './lib/test-selection.ts';
 
 export type CheckStatus = 'PASS' | 'FAIL' | 'SKIP' | 'BOUNDARY';
 
@@ -40,12 +47,15 @@ export interface CheckResult {
   readonly detail: string;
   readonly ms: number;
   readonly output?: string;
+  /** Key prefix of the cached verdict that answered instead of a run. */
+  readonly cached?: string;
 }
 
 interface CheckOutcome {
   readonly status: CheckStatus;
   readonly detail: string;
   readonly output?: string;
+  readonly cached?: string;
 }
 
 export interface Shard {
@@ -57,6 +67,8 @@ export interface Shard {
 export interface CheckContext {
   readonly root: string;
   readonly env: NodeJS.ProcessEnv;
+  /** Absent under CI and outside a git checkout. */
+  readonly cache?: VerifyCache;
   readonly shard?: Shard;
 }
 
@@ -78,6 +90,8 @@ export interface CheckDefinition {
   readonly needs?: readonly string[];
   readonly sharding?: Sharding;
   readonly timeoutMs: number;
+  /** Everything the verdict depends on; a check that declares nothing is never cached. */
+  readonly inputs?: InputSpec;
   readonly run: (context: CheckContext) => Promise<CheckOutcome> | CheckOutcome;
 }
 
@@ -116,6 +130,7 @@ function commandCheck(
   title: string,
   timeoutMs: number,
   command: readonly string[],
+  inputs?: InputSpec,
   sharding?: Sharding,
 ): CheckDefinition {
   return {
@@ -123,6 +138,7 @@ function commandCheck(
     title,
     command,
     timeoutMs,
+    inputs,
     ...(sharding === undefined ? {} : { sharding }),
     run: async (context) => {
       const sliced =
@@ -144,15 +160,17 @@ function violationCheck<Scan extends { readonly violations: readonly string[] }>
   readonly id: string;
   readonly title: string;
   readonly timeoutMs: number;
+  readonly inputs: InputSpec;
   readonly scan: (context: CheckContext) => Scan | Promise<Scan>;
   readonly describeFail: (count: number) => string;
   readonly describePass: (scan: Scan) => string;
 }): CheckDefinition {
-  const { id, title, timeoutMs } = check;
+  const { id, title, timeoutMs, inputs } = check;
   return {
     id,
     title,
     timeoutMs,
+    inputs,
     run: async (context) => {
       const scan = await check.scan(context);
       const { violations } = scan;
@@ -162,36 +180,71 @@ function violationCheck<Scan extends { readonly violations: readonly string[] }>
   };
 }
 
+/** Neither the linter nor the type checker reads Markdown. */
+const PROSE: readonly string[] = ['**/*.md'];
+const EVERYTHING: readonly string[] = ['**'];
+
+const TEST_COMMAND: readonly string[] = ['pnpm', 'run', 'test'];
+const TEST_TIMEOUT_MS = 1_800_000;
+
+/** The suite, file-selected against the cache locally and whole wherever there is none. */
+function testCheck(): CheckDefinition {
+  const whole = commandCheck('test', 'Test suite', TEST_TIMEOUT_MS, TEST_COMMAND, undefined, 'partition');
+  return {
+    ...whole,
+    needs: ['scan-secrets'],
+    run: (context) =>
+      context.cache === undefined
+        ? whole.run(context)
+        : runSelectiveTests({
+            root: context.root,
+            env: context.env,
+            cache: context.cache,
+            command: TEST_COMMAND,
+            timeoutMs: TEST_TIMEOUT_MS,
+            distTests: DIST_TESTS,
+          }),
+  };
+}
+
 /**
  * Every gate, in report order. Checks run concurrently unless `needs` orders them.
  *
  * `test` needs the build: half the suite reads the `dist/` it writes, so running
- * earlier would measure the previous build. Under `--shard` that build is
- * replicated, since every shard runs some of the files that read it. The rest
+ * earlier would measure the previous build. For the same reason a cached build
+ * counts only while `dist/` is still the one it wrote. Under `--shard` that build
+ * is replicated, since every shard runs some of the files that read it. The rest
  * stay on the first shard unbalanced: they run beside its tests and cost
  * seconds against the suite's minutes.
  */
 export const CHECKS: readonly CheckDefinition[] = [
-  commandCheck('lint', 'Lint', 300_000, ['pnpm', 'run', 'lint']),
-  commandCheck('check', 'Type check', 600_000, ['pnpm', 'run', 'check']),
+  commandCheck('lint', 'Lint', 300_000, ['pnpm', 'run', 'lint'], {
+    include: EVERYTHING,
+    exclude: PROSE,
+    tools: ['node', 'pnpm', 'deps'],
+  }),
+  commandCheck('check', 'Type check', 600_000, ['pnpm', 'run', 'check'], {
+    include: EVERYTHING,
+    exclude: PROSE,
+    tools: ['node', 'pnpm', 'deps'],
+  }),
   // `./.harness/tests`, not `.harness/tests`: Bun reads a leading-dot pattern
   // without `./` as a name filter, matches no file, and exits 1.
-  commandCheck('harness-test', 'Harness self-tests', 600_000, ['bun', 'test', '--parallel', './.harness/tests']),
-  commandCheck(
-    'scan-secrets',
-    'Build and secret scan',
-    1_200_000,
-    ['node', 'scripts/build-site.ts', '--scan-secrets'],
-    'replicate',
-  ),
-  {
-    ...commandCheck('test', 'Test suite', 1_800_000, ['pnpm', 'run', 'test'], 'partition'),
-    needs: ['scan-secrets'],
-  },
+  commandCheck('harness-test', 'Harness self-tests', 600_000, ['bun', 'test', '--parallel', './.harness/tests'], {
+    include: ['.harness/**', '.github/scripts/**', 'package.json', 'pnpm-lock.yaml', 'tsconfig.json', 'vitest.config.ts'],
+    tools: ['node', 'bun', 'pnpm', 'git', 'gitleaks', 'deps'],
+  }),
+  commandCheck('scan-secrets', 'Build and secret scan', 1_200_000, ['node', 'scripts/build-site.ts', '--scan-secrets'], {
+    include: [...PRODUCT_TREE, ...BUILD_ROOT_FILES],
+    tools: ['node', 'pnpm', 'git', 'gitleaks', 'deps'],
+    outputs: ['dist'],
+  }, 'replicate'),
+  testCheck(),
   violationCheck({
     id: 'eol',
     title: 'Tracked files use LF endings',
     timeoutMs: 60_000,
+    inputs: { include: EVERYTHING, tools: ['git'] },
     scan: ({ root, env }) => findLineEndingViolations(root, { env }),
     describeFail: (count) => `${count} tracked file(s) not LF`,
     describePass: ({ trackedFiles }) => `${trackedFiles} tracked files, all LF`,
@@ -200,6 +253,7 @@ export const CHECKS: readonly CheckDefinition[] = [
     id: 'lockfile-hygiene',
     title: 'Lockfile hygiene',
     timeoutMs: 30_000,
+    inputs: { include: ['pnpm-lock.yaml', 'bun.lock'], tools: ['bun'] },
     scan: ({ root }) => scanLockfileHygiene(root),
     describeFail: (count) => `${count} lockfile hygiene violation(s)`,
     describePass: ({ filesScanned }) => `${filesScanned} lockfile(s) clean`,
@@ -208,6 +262,7 @@ export const CHECKS: readonly CheckDefinition[] = [
     id: 'source-loc',
     title: `Hand-written source files <= ${MAX_SOURCE_LOC} LOC`,
     timeoutMs: 60_000,
+    inputs: { include: EVERYTHING, tools: ['git'] },
     scan: ({ root, env }) => findSourceLocViolations(root, { env }),
     describeFail: (count) => `${count} source file(s) exceed ${MAX_SOURCE_LOC} LOC`,
     describePass: ({ filesScanned }) => `${filesScanned} source file(s) <= ${MAX_SOURCE_LOC} LOC`,
@@ -216,6 +271,7 @@ export const CHECKS: readonly CheckDefinition[] = [
     id: 'gitleaks',
     title: 'Repository secret scan',
     timeoutMs: 120_000,
+    inputs: { include: EVERYTHING, tools: ['git', 'gitleaks'] },
     run: (context) => runRepoGitleaks(context.root, { env: context.env, timeoutMs: 120_000 }),
   },
 ];
@@ -227,13 +283,15 @@ export const GROUPS: Readonly<Record<string, readonly string[]>> = {
 
 export const DEFAULT_GROUP = 'ci';
 
-export const USAGE = `usage: bun run .harness/check.ts [--group <name>] [--json]
+export const USAGE = `usage: bun run .harness/check.ts [--group <name>] [--json] [--full]
        bun run .harness/check.ts --shard=<i>/<n> [--json]
        bun run .harness/check.ts --list [--shard=<i>/<n>]
        bun run .harness/check.ts --help
 
 Groups: ${Object.keys(GROUPS).join(', ')} (default: ${DEFAULT_GROUP}).
---shard runs part i of n of the default group; all n parts together are the whole gate.`;
+--full reads no cached verdict; CI (environment variable CI) never does.
+--shard runs part i of n of the default group; all n parts together are the whole gate,
+and reads no cached verdict.`;
 
 export function formatShard(shard: Shard): string {
   return `${shard.index}/${shard.count}`;
@@ -261,6 +319,7 @@ export function checksForShard(
 export interface RunOptions {
   readonly group: string;
   readonly json: boolean;
+  readonly full: boolean;
   readonly shard?: Shard;
 }
 
@@ -272,10 +331,11 @@ export type ParsedArguments =
 /** Parse one invocation; anything ambiguous is a usage error, never a guess. */
 export function parseArguments(argv: readonly string[]): ParsedArguments {
   let json = false;
+  let full = false;
+  let shard: Shard | undefined;
   let list = false;
   let help = false;
   let group: string | undefined;
-  let shard: Shard | undefined;
   const seen = new Set<string>();
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -284,13 +344,15 @@ export function parseArguments(argv: readonly string[]): ParsedArguments {
     seen.add(argument);
     if (argument === '--json') {
       json = true;
+    } else if (argument === '--full') {
+      full = true;
+    } else if (argument.startsWith('--shard=')) {
+      if (shard !== undefined) throw new UsageError('duplicate option: --shard');
+      shard = parseShard(argument.slice('--shard='.length));
     } else if (argument === '--list') {
       list = true;
     } else if (argument === '--help') {
       help = true;
-    } else if (argument.startsWith('--shard=')) {
-      if (shard !== undefined) throw new UsageError('duplicate option: --shard');
-      shard = parseShard(argument.slice('--shard='.length));
     } else if (argument === '--group') {
       const name = argv[index + 1];
       if (name === undefined || name.startsWith('--')) throw new UsageError('--group needs a group name');
@@ -317,19 +379,48 @@ export function parseArguments(argv: readonly string[]): ParsedArguments {
   }
   // A shard of a narrower group could be left with nothing to run.
   if (shard !== undefined && group !== undefined) throw new UsageError('--shard cannot be combined with --group');
-  return { kind: 'run', options: { group: group ?? DEFAULT_GROUP, json, ...sharded } };
+  return { kind: 'run', options: { group: group ?? DEFAULT_GROUP, json, full, ...sharded } };
 }
 
-async function runCheck(
-  definition: CheckDefinition,
-  env: NodeJS.ProcessEnv,
-  shard: Shard | undefined,
-): Promise<CheckResult> {
+async function cacheKey(definition: CheckDefinition, context: CheckContext): Promise<string | undefined> {
+  const { cache } = context;
+  const { id, command, inputs } = definition;
+  if (cache === undefined || inputs === undefined) return undefined;
+  const snapshot = await cache.snapshot();
+  const paths = selectPaths(snapshot, inputs.include, inputs.exclude);
+  return cache.key(['check', id, command], snapshot, paths, inputs.tools);
+}
+
+interface CachedPass {
+  readonly detail: string;
+  readonly outputs: readonly string[];
+}
+
+/** Answer from a recorded pass with these inputs, else run and record a pass whose inputs held still. */
+async function cachedRun(definition: CheckDefinition, context: CheckContext): Promise<CheckOutcome> {
+  const { cache } = context;
+  const outputs = () => (definition.inputs?.outputs ?? []).map((path) => treeDigest(join(context.root, path)));
+  const key = await cacheKey(definition, context);
+  if (cache === undefined || key === undefined) return definition.run(context);
+  if (cache.read) {
+    const hit = cache.get<CachedPass>(definition.id, key);
+    if (hit !== undefined && JSON.stringify(hit.outputs) === JSON.stringify(outputs())) {
+      return { status: 'PASS', detail: hit.detail, cached: key.slice(0, 8) };
+    }
+  }
+  const outcome = await definition.run(context);
+  if (outcome.status === 'PASS' && (await cacheKey(definition, context)) === key) {
+    cache.put(definition.id, key, { detail: outcome.detail, outputs: outputs() } satisfies CachedPass);
+  }
+  return outcome;
+}
+
+async function runCheck(definition: CheckDefinition, context: CheckContext): Promise<CheckResult> {
   const { id, title } = definition;
   const started = performance.now();
   let outcome: CheckOutcome;
   try {
-    outcome = await definition.run({ root: REPO_ROOT, env, ...(shard === undefined ? {} : { shard }) });
+    outcome = await cachedRun(definition, context);
   } catch (error) {
     // A missing executable is the harness being unable to run, not a check
     // failing: reporting it as `FAIL` would exit 1 and hide the setup error.
@@ -348,8 +439,14 @@ export async function runChecks(
   ids: readonly string[],
   env: NodeJS.ProcessEnv,
   registry: readonly CheckDefinition[] = CHECKS,
-  shard?: Shard,
+  project: { readonly root?: string; readonly cache?: VerifyCache; readonly shard?: Shard } = {},
 ): Promise<CheckResult[]> {
+  const context: CheckContext = {
+    root: project.root ?? REPO_ROOT,
+    env,
+    cache: project.cache,
+    ...(project.shard === undefined ? {} : { shard: project.shard }),
+  };
   const scheduled = new Map<string, Promise<CheckResult>>();
   const plan = ids.map((id) => {
     const definition = registry.find((check) => check.id === id);
@@ -367,7 +464,7 @@ export async function runChecks(
       definition.id,
       Promise.all(needs).then((results) => {
         const blockers = results.filter((result) => result.status !== 'PASS').map((result) => result.id);
-        if (blockers.length === 0) return runCheck(definition, env, shard);
+        if (blockers.length === 0) return runCheck(definition, context);
         const { id, title } = definition;
         return { id, title, status: 'FAIL' as const, detail: `blocked by ${blockers.join(', ')}`, ms: 0 };
       }),
@@ -416,7 +513,8 @@ export function formatHuman(evaluation: Evaluation, shard?: Shard): string {
   const part = shard === undefined ? '' : ` [shard ${formatShard(shard)}]`;
   const lines = [`== anc verification${part}`];
   for (const check of evaluation.checks) {
-    lines.push(`${check.status.padEnd(8)}  ${check.title} (${check.detail}) [${(check.ms / 1000).toFixed(1)}s]`);
+    const status = check.cached === undefined ? check.status : `${check.status} (cached ${check.cached})`;
+    lines.push(`${status.padEnd(8)}  ${check.title} (${check.detail}) [${(check.ms / 1000).toFixed(1)}s]`);
     if (check.status === 'FAIL' && check.output !== undefined) {
       for (const line of boundedLines(check.output)) lines.push(`  ${line}`);
     }
@@ -441,10 +539,16 @@ export function formatJson(evaluation: Evaluation, shard?: Shard): string {
   return JSON.stringify(
     {
       schema_version: 1,
-      ...(shard === undefined ? {} : { shard: formatShard(shard) }),
       ok: evaluation.ok,
+      ...(shard === undefined ? {} : { shard: formatShard(shard) }),
       partial: evaluation.partial,
-      checks: evaluation.checks.map(({ id, status, detail, ms }) => ({ id, status, detail, ms })),
+      checks: evaluation.checks.map(({ id, status, detail, ms, cached }) => ({
+        id,
+        status,
+        detail,
+        ms,
+        ...(cached === undefined ? {} : { cached }),
+      })),
     },
     null,
     2,
@@ -471,6 +575,8 @@ export function formatList(shard?: Shard): string {
 export interface MainIO {
   readonly stdout?: (chunk: string) => void;
   readonly stderr?: (chunk: string) => void;
+  /** Stands in for this repository and its registry, so self-tests can drive `main` end to end. */
+  readonly project?: { readonly root: string; readonly registry: readonly CheckDefinition[] };
 }
 
 export async function main(
@@ -498,16 +604,26 @@ export async function main(
     return 0;
   }
 
-  const { group, json, shard } = parsed.options;
   let results: CheckResult[];
   try {
-    results = await runChecks(checksForShard(GROUPS[group] ?? [], shard), env, CHECKS, shard);
+    const root = io.project?.root ?? REPO_ROOT;
+    const registry = io.project?.registry ?? CHECKS;
+    const { group, full, shard } = parsed.options;
+    const ids = checksForShard(
+      io.project === undefined ? (GROUPS[group] ?? []) : registry.map((check) => check.id),
+      shard,
+      registry,
+    );
+    // A shard is a CI slice; it neither reads nor writes the local cache.
+    const cache = shard === undefined ? await openCache(root, env, { read: !full }) : undefined;
+    results = await runChecks(ids, env, registry, { root, cache, ...(shard === undefined ? {} : { shard }) });
   } catch (error) {
     if (!(error instanceof MissingExecutableError)) throw error;
     writeErr(`harness cannot run: ${error.message}\n`);
     return 2;
   }
   const evaluation = evaluate(results, { optional: optionalChecksForEnv(env) });
+  const { json, shard } = parsed.options;
   writeOut(`${json ? formatJson(evaluation, shard) : formatHuman(evaluation, shard)}\n`);
   return evaluation.ok ? 0 : 1;
 }

@@ -40,12 +40,48 @@ Node `.nvmrc` pins under `pnpm`; packaged smoke resolves native `node` on PATH.
 | `bun run .harness/check.ts --group fast` | `lint`, `eol`, `lockfile-hygiene`, `source-loc` |
 | `bun test --parallel ./.harness/tests` | harness self-tests (`./` required by Bun) |
 | `bun run .harness/check.ts --list` | check ids, titles, and groups |
-| `bun run .harness/check.ts --json` | `{schema_version, ok, partial, checks}` |
+| `bun run .harness/check.ts --json` | `{schema_version, ok, partial, checks}`; a cached check also carries `cached` |
+| `bun run .harness/check.ts --full` | every check and test file, reading no cached verdict |
 | `bun run .harness/check.ts --help` | usage |
 
 Root resolves from `import.meta.url` via `realpathSync.native()`, working from
 root, subdirs, and `$TEMP`. Malformed invocations print usage to stderr and
 exit `2` without running checks.
+
+## Local verdict cache
+
+Off CI, a passing verdict is remembered by the content of what produced it, so
+an unchanged check is reported `PASS (cached <key8>)` instead of run again
+(`lib/cache.ts`). It lives in `git rev-parse --git-path anc-verify-cache`; delete
+that directory to forget everything.
+
+- **CI never reads or writes it** (any non-empty `CI`), and `--full` never reads
+  it. Use `--full` before trusting a result you have reason to doubt.
+- Only `PASS` is stored, and only if the inputs digest the same after the run.
+- A key covers the tracked and untracked-but-not-ignored files a check declares
+  (index entry and working-tree bytes), the ignored files the toolchain reads
+  (`src/data/content.json`, `.env*`), tool versions, the installed dependency
+  lockfile, build-relevant environment variables, and the harness itself.
+- A check with no declared inputs is never cached. Setting a variable that
+  points at other inputs (`CONTENT_ARTIFACT`, `PUBLISH_CONFIG_DIR`,
+  `SNAPSHOT_WORKSPACE`, `ANC_BENCHMARK_TARBALL`, `FONTCONFIG_*`) disables it.
+- `scan-secrets` also requires `dist/` to be byte-for-byte what it wrote.
+
+`test` is selected per file (`lib/test-selection.ts`): a file runs again when
+anything it can depend on changed.
+
+| The file's closure | Its key covers |
+| --- | --- |
+| imports only | its static imports, the Vitest setup imports, manifests, and repository paths it names |
+| spawns a process or worker, drives a browser or bundler, imports by a computed name, or is in `lib/dist-tests.ts` | the above, the product tree, root build files, and `tests/fixtures/` |
+| runs `git ls-files` itself | every file |
+
+A file that failed, was not reported, or whose imports cannot be resolved has no
+record and runs again. **Limit:** selection is a static scan; a path assembled at
+run time out of parts that name nothing is invisible to it. CI runs every file.
+
+So a documentation edit reruns only the few gates that read prose, and a test
+edit reruns that test; a product source edit still reruns most of the suite.
 
 ## Checks
 
@@ -58,7 +94,7 @@ fails, `test` is `FAIL` (`blocked by scan-secrets`).
 | `check` | `astro check` type-checks `src/`, `scripts/`, and `.harness/` |
 | `harness-test` | `bun test --parallel ./.harness/tests` — runner & lib contracts |
 | `scan-secrets` | `node scripts/build-site.ts --scan-secrets` (`gitleaks 8.30.1` over `dist/`) |
-| `test` | `vitest run` — product suite (reads `dist/` built above) |
+| `test` | `vitest run` — product suite (reads `dist/` built above), file-selected off CI |
 | `eol` | `git ls-files --eol` reports no `i/crlf` or `i/mixed` tracked file |
 | `lockfile-hygiene` | `pnpm-lock.yaml` has no corporate mirrors (`visualstudio.com`, `pkgs.dev.azure.com`, `dev.azure.com`, `packagefeedproxy`, `ms-feed`) or `sha1-` hashes |
 | `source-loc` | tracked hand-written source files stay `<= 1,000` LOC (excluding generated, vendored, fixture, and build outputs) |
