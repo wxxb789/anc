@@ -88,11 +88,19 @@ behavior. `scripts/` remains product runtime and build code because
 harness code lives under `.harness/`.
 
 CI (`.github/workflows/verify.yml`) runs `pnpm run verify` rather than restating
-its steps so the two cannot drift; `tests/verify.test.ts` parses that workflow
-with `yaml` and mutates it to prove every rule, failing if a check is restated
-or a job/step is disabled with `if: false` or `continue-on-error`. Inspect the
-actual GitHub Actions run rather than assuming workflow presence proves CI
-passed.
+its steps so the two cannot drift. It splits the gate across a matrix: each
+`verify-shard` job runs `pnpm run verify --shard=i/n` once, and the `verify` job
+succeeds only if every shard did, so `verify` is the one check name to require.
+Every shard builds `dist/` and runs a cost-balanced slice of the test files;
+the other checks run on shard 1 ([`.harness/README.md`](../.harness/README.md)).
+`tests/verify.test.ts` parses that workflow with `yaml` and mutates it to prove
+every rule: a check restated, a shard missing from or repeated in the matrix, an
+aggregate that could pass without every shard, and any `if:` (other than the
+aggregate's `always()`), `continue-on-error`, or `defaults`. Inspect the actual
+GitHub Actions run rather than assuming workflow presence proves CI passed.
+
+The shard count trades runner minutes for wall time: every job repeats the
+install, browser, and build steps, so shards beyond the current eight save little.
 
 A second workflow, `.github/workflows/action-parity.yml`, builds a synthetic
 notes repository with the shipped composite Action on its supported runner and

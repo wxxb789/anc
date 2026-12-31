@@ -13,6 +13,11 @@
  * The shipped `anc` CLI is not built here: `scripts/` is product code that
  * `package.json:files` publishes, and this directory is repository harness that
  * the tarball must never carry.
+ *
+ * `--shard=i/n` splits one run across n machines. It is an argument rather than
+ * an environment variable so that a partial run is always visible in the
+ * command line that asked for it: an inherited variable would quietly narrow a
+ * local `pnpm run verify` and still print `GATE: PASS`.
  */
 
 import { realpathSync } from 'node:fs';
@@ -43,10 +48,26 @@ interface CheckOutcome {
   readonly output?: string;
 }
 
+export interface Shard {
+  /** 1-based. */
+  readonly index: number;
+  readonly count: number;
+}
+
 export interface CheckContext {
   readonly root: string;
   readonly env: NodeJS.ProcessEnv;
+  readonly shard?: Shard;
 }
+
+/**
+ * How a check behaves across shards. A check that declares nothing runs on the
+ * first shard only, so a new check can never end up running on none.
+ *
+ * - `replicate`: every shard runs it whole, because each needs what it produces.
+ * - `partition`: every shard runs its own slice, by being handed `--shard=i/n`.
+ */
+export type Sharding = 'replicate' | 'partition';
 
 export interface CheckDefinition {
   readonly id: string;
@@ -55,6 +76,7 @@ export interface CheckDefinition {
   readonly command?: readonly string[];
   /** Checks that must pass first; each is listed earlier in the registry. */
   readonly needs?: readonly string[];
+  readonly sharding?: Sharding;
   readonly timeoutMs: number;
   readonly run: (context: CheckContext) => Promise<CheckOutcome> | CheckOutcome;
 }
@@ -94,14 +116,20 @@ function commandCheck(
   title: string,
   timeoutMs: number,
   command: readonly string[],
+  sharding?: Sharding,
 ): CheckDefinition {
   return {
     id,
     title,
     command,
     timeoutMs,
+    ...(sharding === undefined ? {} : { sharding }),
     run: async (context) => {
-      const outcome = await runCommand({ command, cwd: context.root, timeoutMs, env: context.env });
+      const sliced =
+        sharding === 'partition' && context.shard !== undefined
+          ? [...command, `--shard=${formatShard(context.shard)}`]
+          : command;
+      const outcome = await runCommand({ command: sliced, cwd: context.root, timeoutMs, env: context.env });
       if (outcome.timedOut) {
         return { status: 'FAIL', detail: `timed out after ${timeoutMs / 1000}s`, output: outcome.output };
       }
@@ -138,7 +166,10 @@ function violationCheck<Scan extends { readonly violations: readonly string[] }>
  * Every gate, in report order. Checks run concurrently unless `needs` orders them.
  *
  * `test` needs the build: half the suite reads the `dist/` it writes, so running
- * earlier would measure the previous build.
+ * earlier would measure the previous build. Under `--shard` that build is
+ * replicated, since every shard runs some of the files that read it. The rest
+ * stay on the first shard unbalanced: they run beside its tests and cost
+ * seconds against the suite's minutes.
  */
 export const CHECKS: readonly CheckDefinition[] = [
   commandCheck('lint', 'Lint', 300_000, ['pnpm', 'run', 'lint']),
@@ -146,12 +177,17 @@ export const CHECKS: readonly CheckDefinition[] = [
   // `./.harness/tests`, not `.harness/tests`: Bun reads a leading-dot pattern
   // without `./` as a name filter, matches no file, and exits 1.
   commandCheck('harness-test', 'Harness self-tests', 600_000, ['bun', 'test', '--parallel', './.harness/tests']),
-  commandCheck('scan-secrets', 'Build and secret scan', 1_200_000, [
-    'node',
-    'scripts/build-site.ts',
-    '--scan-secrets',
-  ]),
-  { ...commandCheck('test', 'Test suite', 1_800_000, ['pnpm', 'run', 'test']), needs: ['scan-secrets'] },
+  commandCheck(
+    'scan-secrets',
+    'Build and secret scan',
+    1_200_000,
+    ['node', 'scripts/build-site.ts', '--scan-secrets'],
+    'replicate',
+  ),
+  {
+    ...commandCheck('test', 'Test suite', 1_800_000, ['pnpm', 'run', 'test'], 'partition'),
+    needs: ['scan-secrets'],
+  },
   violationCheck({
     id: 'eol',
     title: 'Tracked files use LF endings',
@@ -192,19 +228,45 @@ export const GROUPS: Readonly<Record<string, readonly string[]>> = {
 export const DEFAULT_GROUP = 'ci';
 
 export const USAGE = `usage: bun run .harness/check.ts [--group <name>] [--json]
-       bun run .harness/check.ts --list
+       bun run .harness/check.ts --shard=<i>/<n> [--json]
+       bun run .harness/check.ts --list [--shard=<i>/<n>]
        bun run .harness/check.ts --help
 
-Groups: ${Object.keys(GROUPS).join(', ')} (default: ${DEFAULT_GROUP}).`;
+Groups: ${Object.keys(GROUPS).join(', ')} (default: ${DEFAULT_GROUP}).
+--shard runs part i of n of the default group; all n parts together are the whole gate.`;
+
+export function formatShard(shard: Shard): string {
+  return `${shard.index}/${shard.count}`;
+}
+
+function parseShard(value: string): Shard {
+  const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(value);
+  const shard = { index: Number(match?.[1]), count: Number(match?.[2]) };
+  if (match === null || shard.index > shard.count) {
+    throw new UsageError(`--shard needs <i>/<n> with 1 <= i <= n, not: ${value}`);
+  }
+  return shard;
+}
+
+/** The checks of `ids` that this shard runs; without a shard, all of them. */
+export function checksForShard(
+  ids: readonly string[],
+  shard: Shard | undefined,
+  registry: readonly CheckDefinition[] = CHECKS,
+): string[] {
+  if (shard === undefined || shard.index === 1) return [...ids];
+  return ids.filter((id) => registry.find((check) => check.id === id)?.sharding !== undefined);
+}
 
 export interface RunOptions {
   readonly group: string;
   readonly json: boolean;
+  readonly shard?: Shard;
 }
 
 export type ParsedArguments =
   | { readonly kind: 'run'; readonly options: RunOptions }
-  | { readonly kind: 'list' }
+  | { readonly kind: 'list'; readonly shard?: Shard }
   | { readonly kind: 'help' };
 
 /** Parse one invocation; anything ambiguous is a usage error, never a guess. */
@@ -213,6 +275,7 @@ export function parseArguments(argv: readonly string[]): ParsedArguments {
   let list = false;
   let help = false;
   let group: string | undefined;
+  let shard: Shard | undefined;
   const seen = new Set<string>();
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -225,6 +288,9 @@ export function parseArguments(argv: readonly string[]): ParsedArguments {
       list = true;
     } else if (argument === '--help') {
       help = true;
+    } else if (argument.startsWith('--shard=')) {
+      if (shard !== undefined) throw new UsageError('duplicate option: --shard');
+      shard = parseShard(argument.slice('--shard='.length));
     } else if (argument === '--group') {
       const name = argv[index + 1];
       if (name === undefined || name.startsWith('--')) throw new UsageError('--group needs a group name');
@@ -242,19 +308,28 @@ export function parseArguments(argv: readonly string[]): ParsedArguments {
     if (argv.length !== 1) throw new UsageError('--help takes no other arguments');
     return { kind: 'help' };
   }
+  const sharded = shard === undefined ? {} : { shard };
   if (list) {
-    if (argv.length !== 1) throw new UsageError('--list cannot be combined with other arguments');
-    return { kind: 'list' };
+    if (argv.length !== (shard === undefined ? 1 : 2)) {
+      throw new UsageError('--list takes no argument but --shard');
+    }
+    return { kind: 'list', ...sharded };
   }
-  return { kind: 'run', options: { group: group ?? DEFAULT_GROUP, json } };
+  // A shard of a narrower group could be left with nothing to run.
+  if (shard !== undefined && group !== undefined) throw new UsageError('--shard cannot be combined with --group');
+  return { kind: 'run', options: { group: group ?? DEFAULT_GROUP, json, ...sharded } };
 }
 
-async function runCheck(definition: CheckDefinition, env: NodeJS.ProcessEnv): Promise<CheckResult> {
+async function runCheck(
+  definition: CheckDefinition,
+  env: NodeJS.ProcessEnv,
+  shard: Shard | undefined,
+): Promise<CheckResult> {
   const { id, title } = definition;
   const started = performance.now();
   let outcome: CheckOutcome;
   try {
-    outcome = await definition.run({ root: REPO_ROOT, env });
+    outcome = await definition.run({ root: REPO_ROOT, env, ...(shard === undefined ? {} : { shard }) });
   } catch (error) {
     // A missing executable is the harness being unable to run, not a check
     // failing: reporting it as `FAIL` would exit 1 and hide the setup error.
@@ -273,6 +348,7 @@ export async function runChecks(
   ids: readonly string[],
   env: NodeJS.ProcessEnv,
   registry: readonly CheckDefinition[] = CHECKS,
+  shard?: Shard,
 ): Promise<CheckResult[]> {
   const scheduled = new Map<string, Promise<CheckResult>>();
   const plan = ids.map((id) => {
@@ -291,7 +367,7 @@ export async function runChecks(
       definition.id,
       Promise.all(needs).then((results) => {
         const blockers = results.filter((result) => result.status !== 'PASS').map((result) => result.id);
-        if (blockers.length === 0) return runCheck(definition, env);
+        if (blockers.length === 0) return runCheck(definition, env, shard);
         const { id, title } = definition;
         return { id, title, status: 'FAIL' as const, detail: `blocked by ${blockers.join(', ')}`, ms: 0 };
       }),
@@ -335,8 +411,10 @@ export function evaluate(
   };
 }
 
-export function formatHuman(evaluation: Evaluation): string {
-  const lines = ['== anc verification'];
+export function formatHuman(evaluation: Evaluation, shard?: Shard): string {
+  // Named at both ends so one shard's log is never read as the whole gate.
+  const part = shard === undefined ? '' : ` [shard ${formatShard(shard)}]`;
+  const lines = [`== anc verification${part}`];
   for (const check of evaluation.checks) {
     lines.push(`${check.status.padEnd(8)}  ${check.title} (${check.detail}) [${(check.ms / 1000).toFixed(1)}s]`);
     if (check.status === 'FAIL' && check.output !== undefined) {
@@ -349,7 +427,7 @@ export function formatHuman(evaluation: Evaluation): string {
   }
   lines.push(
     `${evaluation.passed} passed, ${evaluation.failed} failed, ${evaluation.skipped} skipped`,
-    gateLine(evaluation),
+    `${gateLine(evaluation)}${part}`,
   );
   return lines.join('\n');
 }
@@ -359,10 +437,11 @@ export function gateLine(evaluation: Evaluation): string {
   return evaluation.partial.length > 0 ? `GATE: PASS (partial: ${evaluation.partial.join(', ')})` : 'GATE: PASS';
 }
 
-export function formatJson(evaluation: Evaluation): string {
+export function formatJson(evaluation: Evaluation, shard?: Shard): string {
   return JSON.stringify(
     {
       schema_version: 1,
+      ...(shard === undefined ? {} : { shard: formatShard(shard) }),
       ok: evaluation.ok,
       partial: evaluation.partial,
       checks: evaluation.checks.map(({ id, status, detail, ms }) => ({ id, status, detail, ms })),
@@ -372,10 +451,15 @@ export function formatJson(evaluation: Evaluation): string {
   );
 }
 
-export function formatList(): string {
+export function formatList(shard?: Shard): string {
   const width = Math.max(...CHECKS.map((check) => check.id.length));
-  const lines = ['checks:'];
-  for (const check of CHECKS) lines.push(`  ${check.id.padEnd(width)}  ${check.title}`);
+  const lines = [shard === undefined ? 'checks:' : `checks on shard ${formatShard(shard)}:`];
+  const listed = new Set(checksForShard(CHECKS.map((check) => check.id), shard));
+  for (const check of CHECKS.filter((candidate) => listed.has(candidate.id))) {
+    const slice = shard !== undefined && check.sharding === 'partition' ? ` (slice ${formatShard(shard)})` : '';
+    lines.push(`  ${check.id.padEnd(width)}  ${check.title}${slice}`);
+  }
+  if (shard !== undefined) return lines.join('\n');
   lines.push('groups:');
   const groupWidth = Math.max(...Object.keys(GROUPS).map((name) => name.length));
   for (const [name, ids] of Object.entries(GROUPS)) {
@@ -410,20 +494,21 @@ export async function main(
     return 0;
   }
   if (parsed.kind === 'list') {
-    writeOut(`${formatList()}\n`);
+    writeOut(`${formatList(parsed.shard)}\n`);
     return 0;
   }
 
+  const { group, json, shard } = parsed.options;
   let results: CheckResult[];
   try {
-    results = await runChecks(GROUPS[parsed.options.group] ?? [], env);
+    results = await runChecks(checksForShard(GROUPS[group] ?? [], shard), env, CHECKS, shard);
   } catch (error) {
     if (!(error instanceof MissingExecutableError)) throw error;
     writeErr(`harness cannot run: ${error.message}\n`);
     return 2;
   }
   const evaluation = evaluate(results, { optional: optionalChecksForEnv(env) });
-  writeOut(`${parsed.options.json ? formatJson(evaluation) : formatHuman(evaluation)}\n`);
+  writeOut(`${json ? formatJson(evaluation, shard) : formatHuman(evaluation, shard)}\n`);
   return evaluation.ok ? 0 : 1;
 }
 

@@ -1,5 +1,10 @@
 # Runs the same gates the host runs, on every push and pull request.
 #
+# The gate is split across a matrix: each `verify-shard` job runs the same alias
+# with its own `--shard`, and the `verify` job passes only if all of them did.
+# `verify` keeps the job id, so the one check name a branch rule would require
+# is unchanged and does not move when the shard count does.
+#
 # There is deliberately no list of gates here. The one thing a workflow file
 # like this reliably gets wrong is drifting from the local command it mirrors: a
 # gate is added to `verify`, nobody remembers the YAML, and the difference is
@@ -39,15 +44,24 @@ env:
   ASTRO_TELEMETRY_DISABLED: 1
 
 jobs:
-  verify:
+  verify-shard:
     runs-on: ubuntu-latest
-    # A normal run takes about five minutes; a hung browser or install should
+    # The list is the only place the shard count is written; the command below
+    # reads it back as `strategy.job-total`. It must stay 1..n with no
+    # `include` or `exclude`, or a part of the gate would run nowhere.
+    strategy:
+      # One shard's failure must not cancel the others: each holds different
+      # gates, and a cancelled one reports nothing about its own.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    # A normal shard takes a couple of minutes; a hung browser or install should
     # fail in bounded time rather than hold a runner for the six-hour default.
     timeout-minutes: 30
     # One run per ref. A newer push to a pull request supersedes the older run;
     # pushes to main are never cancelled, so every main commit gets a result.
     concurrency:
-      group: ${{ github.workflow }}-verify-${{ github.ref }}
+      group: ${{ github.workflow }}-verify-shard-${{ github.ref }}-${{ matrix.shard }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -107,4 +121,19 @@ jobs:
 
       - run: bun run .github/scripts/install-gitleaks.ts
 
-      - run: pnpm run verify
+      - run: pnpm run verify --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+  # `always()` is load-bearing. A job whose `needs` failed is otherwise skipped,
+  # and GitHub counts a skipped required check as passing.
+  verify:
+    needs: [verify-shard]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: ${{ github.workflow }}-verify-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - env:
+          SHARDS: ${{ needs.verify-shard.result }}
+        run: '[ "$SHARDS" = success ]'

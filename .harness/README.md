@@ -5,6 +5,28 @@
 parses the workflow with `yaml` and fails if any job/step can be disabled, sets
 `continue-on-error`, or restates a gate.
 
+## Sharding
+
+CI runs the gate as a matrix: each `verify-shard` job runs
+`pnpm run verify --shard=i/n`, and the `verify` job (the check name to require)
+fails unless all of them succeeded. Without `--shard` nothing changes.
+
+| Check | Under `--shard=i/n` |
+| --- | --- |
+| `scan-secrets` | every shard: each needs its own `dist/` |
+| `test` | every shard, as `vitest run --shard=i/n` |
+| all others | shard 1 only |
+
+`sharding` on a check in `check.ts` declares the first two; a new check that
+declares nothing runs on shard 1, so it cannot run nowhere. Test files are
+assigned by cost rather than by vitest's path hash
+(`tests/support/shard-sequencer.ts`, weights in `shard-weights.ts`).
+`--list --shard=i/n` prints one shard's checks.
+
+The shard count is written once, as `matrix.shard` in `verify.yml`, and must be
+`1..n`. A shard's verdict is partial by construction: its report says
+`[shard i/n]`.
+
 The harness runs on Bun (pinned by SHA and `bun-version` in workflows). The
 product (`scripts/`, `bin/anc.mjs`, Astro build, Vitest suite) stays on the
 Node `.nvmrc` pins under `pnpm`; packaged smoke resolves native `node` on PATH.
@@ -14,6 +36,7 @@ Node `.nvmrc` pins under `pnpm`; packaged smoke resolves native `node` on PATH.
 | Command | Runs |
 | --- | --- |
 | `pnpm run verify` | all checks (`ci` group), concurrently unless ordered by `needs` |
+| `pnpm run verify --shard=2/8` | one CI shard's part of the gate |
 | `bun run .harness/check.ts --group fast` | `lint`, `eol`, `lockfile-hygiene`, `source-loc` |
 | `bun test --parallel ./.harness/tests` | harness self-tests (`./` required by Bun) |
 | `bun run .harness/check.ts --list` | check ids, titles, and groups |

@@ -8,6 +8,7 @@
  * spawn for end-to-end integration (`--list` from `$TEMP`).
  */
 
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +17,7 @@ import { test } from 'node:test';
 
 import {
   CHECKS,
+  checksForShard,
   evaluate,
   formatHuman,
   formatJson,
@@ -103,6 +105,17 @@ test('malformed invocations print usage to stderr and exit 2 in-process without 
     ['--bogus'],
     ['--list', '--json'],
     ['--list', '--group', 'ci'],
+    ['--list', '--shard=1/2', '--json'],
+    ['--shard=1/2', '--group', 'ci'],
+    ['--shard=1/2', '--shard=2/2'],
+    ['--shard'],
+    ['--shard', '1/2'],
+    ['--shard='],
+    ['--shard=0/2'],
+    ['--shard=3/2'],
+    ['--shard=1/0'],
+    ['--shard=1/2/3'],
+    ['--shard=a/b'],
     ['--group', 'nope'],
     ['--group'],
     ['--group', 'ci', '--group', 'fast'],
@@ -231,4 +244,62 @@ test('a need that is not run earlier is refused', async () => {
   for (const ids of [['a', 'b'], ['b'], ['a']]) {
     await assert.rejects(() => runChecks(ids, {}, registry), /not run before it/);
   }
+});
+
+/** The check ids `--list --shard=i/n` prints, through the same entry point CI uses. */
+async function listedOnShard(index: number, count: number): Promise<string[]> {
+  const run = await runMainInProcess(['--list', `--shard=${index}/${count}`]);
+  assert.equal(run.status, 0, run.stderr);
+  return run.stdout.split('\n').filter((line) => line.startsWith('  ')).map((line) => line.trim().split(/\s+/)[0]!);
+}
+
+for (const count of [1, 2, 4, 8, 9]) {
+  test(`--list --shard over ${count} shard(s) places every check exactly once, or on all of them`, async () => {
+    const shards = await Promise.all(Array.from({ length: count }, (_, position) => listedOnShard(position + 1, count)));
+    // The build and the suite are the two every shard runs: one slice each of
+    // the latter, over the output of its own copy of the former.
+    const everywhere = ['scan-secrets', 'test'];
+    for (const id of CHECK_IDS) {
+      const times = shards.filter((ids) => ids.includes(id)).length;
+      assert.equal(times, everywhere.includes(id) ? count : 1, `${id} is listed on ${times} of ${count} shard(s)`);
+    }
+    assert.deepEqual([...new Set(shards.flat())].sort(), [...CHECK_IDS].sort());
+    for (const ids of shards) {
+      assert.ok(ids.includes('scan-secrets') && ids.indexOf('scan-secrets') < ids.indexOf('test'), 'tests run unbuilt');
+    }
+  });
+}
+
+test('a check that declares no sharding still runs, on the first shard', () => {
+  const registry: CheckDefinition[] = [probe('new-gate', () => 'PASS')];
+  assert.deepEqual(checksForShard(['new-gate'], { index: 1, count: 3 }, registry), ['new-gate']);
+  assert.deepEqual(checksForShard(['new-gate'], { index: 2, count: 3 }, registry), []);
+  assert.deepEqual(checksForShard(['new-gate'], undefined, registry), ['new-gate']);
+});
+
+test('the suite is handed its slice, and the whole suite without one', { timeout: 240_000 }, async () => {
+  // A project whose `test` script echoes its arguments, so what `pnpm` actually
+  // forwards is observed. A dropped flag would run the whole suite on every
+  // shard: green, and no faster.
+  const root = mkdtempSync(join(tmpdir(), 'anc-shard-'));
+  try {
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'probe', scripts: { test: 'node echo.js' } }));
+    writeFileSync(join(root, 'echo.js'), "console.log('ARGS=' + JSON.stringify(process.argv.slice(2)));");
+    const suite = CHECKS.find((check) => check.id === 'test')!;
+    for (const [shard, forwarded] of [[{ index: 2, count: 4 }, '["--shard=2/4"]'], [undefined, '[]']] as const) {
+      const outcome = await suite.run({ root, env: process.env, ...(shard === undefined ? {} : { shard }) });
+      assert.equal(outcome.status, 'PASS', outcome.output);
+      assert.ok(outcome.output?.includes(`ARGS=${forwarded}`), outcome.output);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a sharded report names its shard, so it is not read as the whole gate', () => {
+  const evaluation = evaluate([result('test', 'PASS')]);
+  const human = formatHuman(evaluation, { index: 2, count: 4 });
+  assert.match(human, /^== anc verification \[shard 2\/4\]$/m);
+  assert.match(human, /^GATE: PASS \[shard 2\/4\]$/m);
+  assert.equal((JSON.parse(formatJson(evaluation, { index: 2, count: 4 })) as { shard: string }).shard, '2/4');
 });
