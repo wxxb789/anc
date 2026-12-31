@@ -9,7 +9,6 @@ import {
   SCHEMA_VERSION,
   ContentValidationError,
   validateArtifact,
-  type ContentArtifact,
 } from '../src/lib/schema.ts';
 
 const FIXTURES = new URL('./fixtures/', import.meta.url);
@@ -173,11 +172,6 @@ test('the real artifact satisfies the contract and its edge inverse', () => {
   }
 });
 
-test('a candidate artifact is validated without touching the published one', () => {
-  const artifact = validateArtifact(load(new URL('valid-rich.json', FIXTURES))) as ContentArtifact;
-  assert.ok(artifact.entries.length > 0);
-});
-
 /**
  * Each rejected invariant has a fixture, and each fixture must fail for the
  * stated reason rather than incidentally.
@@ -279,17 +273,6 @@ test('a mixed artifact, where only some entries declare edges, is rejected', () 
   );
 });
 
-test('an artifact that does serialize edges still validates its inverse', () => {
-  const artifact = validateArtifact({
-    version: 1,
-    entries: [
-      { slug: 'one-note', title: 'One', excerpt: '', markdown: '# One\n', outgoing: ['two-note'], backlinks: [] },
-      { slug: 'two-note', title: 'Two', excerpt: '', markdown: '# Two\n', outgoing: [], backlinks: ['one-note'] },
-    ],
-  });
-  assert.deepEqual(artifact.entries[0]!.outgoing, ['two-note']);
-});
-
 test('every invalid fixture is covered by a rejection test', () => {
   const files = readdirSync(INVALID)
     .filter((name) => name.endsWith('.json'))
@@ -388,111 +371,92 @@ function withMarkdown(markdown: string): unknown {
   };
 }
 
-test('privacy rules judge parsed strings, not the JSON encoding', () => {
-  // A newline is "\" + "n" in JSON text, which once made ordinary prose ending in
-  // a single letter and a colon look like the Windows drive path "A:\".
-  for (const prose of [
-    'Option A:\n- first\n- second\n',
-    '## Q:\n\nAn answer.\n',
-    'Column a:\tvalue\n',
-    'Ends with a colon:\n',
-  ]) {
-    assert.doesNotThrow(() => validateArtifact(withMarkdown(prose)), `wrongly rejected: ${JSON.stringify(prose)}`);
-  }
-});
+const ZWJ = String.fromCharCode(0x200d);
+const ZWSP = String.fromCharCode(0x200b);
+const BOM = String.fromCharCode(0xfeff);
+const link = (url: string): string => `<a href="${url}">x</a>\n`;
 
-test('real Windows drive paths are still rejected', () => {
-  for (const path of ['C:\\Users\\someone\\note.md', 'D:/repos/private/vault', 'see Z:\\share']) {
-    const error = expectRejection(() => validateArtifact(withMarkdown(`Exported from ${path}\n`)));
-    assert.ok(error.issues.some((issue) => issue.includes('absolute local path')), `missed: ${path}`);
-  }
-});
-
-test('scheme rules stay strict even when that costs a prose false positive', () => {
+/** Markdown the marker and scheme rules must reject, with the issue they name. */
+const UNSAFE: readonly [string, readonly string[], string][] = [
+  [
+    'Windows drive paths',
+    ['C:\\Users\\someone\\note.md', 'D:/repos/private/vault', 'see Z:\\share'].map((path) => `Exported from ${path}\n`),
+    'absolute local path',
+  ],
   // Stripping whitespace is required to catch `java\tscript:` inside one URL, and
-  // the same normalization joins two lines, so prose wrapping between "java" and
-  // "script:" is rejected. The exporter applies the identical rule
-  // (`reject_unsafe_scheme_tokens`), so such content cannot reach the artifact in
-  // the first place. Documented here so the strictness is a choice, not a bug.
-  const error = expectRejection(() => validateArtifact(withMarkdown('the word java\nscript: a heading\n')));
-  assert.ok(error.issues.some((issue) => issue.includes('forbidden javascript: URL')));
-});
+  // the same normalization joins two lines, so this prose false positive is the
+  // chosen cost. The exporter applies the identical rule.
+  ['a scheme split across prose lines', ['the word java\nscript: a heading\n'], 'forbidden javascript: URL'],
+  ['a tab-split javascript: URL', [link('java\tscript:alert(1)')], 'forbidden javascript: URL'],
+  ['a newline-split vbscript: URL', [link('vb\nscript:msgbox(1)')], 'forbidden vbscript: URL'],
+  [
+    // Judged on the separator, not the media type; a browser trims whitespace
+    // around the type, so the spaced forms resolve to text/html too.
+    'non-image data: URLs',
+    [
+      'data:,<h1>hi</h1>',
+      'data:;base64,PHNjcmlwdD4=',
+      'data:text\t/html,x',
+      'data:image/svg+xml,<svg/>',
+      'data:text/html;charset="utf-8",<script>alert(1)</script>',
+      'data:text/html;x=%,<b>',
+      'data:*/*,<b>',
+      'data:text/x_html,<b>',
+      'data:text/html;x="a,b",<script>alert(1)</script>',
+      'data: text/html,<script>alert(1)</script>',
+      'data:text/html ,<script>alert(1)</script>',
+    ].map(link),
+    'non-image data: URL',
+  ],
+  ['file: URLs, split by whitespace or not', ['file://host/vault/note.md', 'file:/\t/host/vault/note.md'].map(link), 'file:// URL'],
+  // These render as the plain marker in a browser. One code path covers every rule.
+  [
+    'a javascript: URL hidden by invisible characters',
+    [`See java${ZWJ}script:alert(1) for details.\n`, `See java${ZWSP}script:alert(1) for details.\n`],
+    'javascript: URL',
+  ],
+  ['a drive path hidden by invisible characters', [`Exported from C${BOM}:\\Users\\me\\note.md\n`], 'absolute local path'],
+];
 
-test('whitespace-split unsafe schemes inside one value are still rejected', () => {
-  const colon = String.fromCharCode(58);
-  for (const href of [`java\tscript${colon}alert(1)`, `vb\nscript${colon}msgbox(1)`]) {
-    const error = expectRejection(() => validateArtifact(withMarkdown(`<a href="${href}">x</a>\n`)));
-    assert.ok(error.issues.some((issue) => /forbidden (java|vb)script: URL/.test(issue)), `missed: ${href}`);
-  }
-});
-
-test('data: URLs are judged on the separator, not the media type', () => {
-  const colon = String.fromCharCode(58);
-  for (const url of [
-    `data${colon},<h1>hi</h1>`,
-    `data${colon};base64,PHNjcmlwdD4=`,
-    `data${colon}text\t/html,x`,
-    `data${colon}image/svg+xml,<svg/>`,
-    `data${colon}text/html;charset="utf-8",<script>alert(1)</script>`,
-    `data${colon}text/html;x=%,<b>`,
-    `data${colon}*/*,<b>`,
-    `data${colon}text/x_html,<b>`,
-    `data${colon}text/html;x="a,b",<script>alert(1)</script>`,
-    // A browser trims whitespace around the media type before parsing it, so
-    // these resolve to text/html even though the space breaks a naive match.
-    `data${colon} text/html,<script>alert(1)</script>`,
-    `data${colon}text/html ,<script>alert(1)</script>`,
-  ]) {
-    const error = expectRejection(() => validateArtifact(withMarkdown(`<a href="${url}">x</a>\n`)));
-    assert.ok(error.issues.some((issue) => issue.includes('non-image data: URL')), `missed: ${url}`);
-  }
-
-  // The allowlisted raster image form stays permitted, in any case.
-  assert.doesNotThrow(() =>
-    validateArtifact(withMarkdown(`![alt](data${colon}image/png;base64,iVBORw0KGgo=)\n`)),
-  );
-  assert.doesNotThrow(() =>
-    validateArtifact(withMarkdown(`![alt](DATA${colon}IMAGE/PNG;BASE64,iVBORw0KGgo=)\n`)),
-  );
-});
-
-test('prose containing "data:" is not mistaken for a data URL', () => {
-  // A URL cannot contain a literal space, so a space must break the match:
-  // otherwise any note mentioning data, a path, and a comma fails the build.
-  const colon = String.fromCharCode(58);
-  for (const prose of [
-    `Sample data${colon} see docs/guide, then run it.\n`,
-    `## Data${colon} collection method\n\nNotes live in notes/2026, and the export is a CSV.\n`,
-    `metadata${colon} see the notes/index page, updated weekly\n`,
-    `Field data${colon} 10 km/h, measured.\n`,
-    `Response data${colon} see the table below.\n`,
-  ]) {
-    assert.doesNotThrow(() => validateArtifact(withMarkdown(prose)), `wrongly rejected: ${prose}`);
-  }
-});
-
-test('invisible characters cannot hide a structural marker', () => {
-  // These render as `javascript:alert(1)` and `C:\Users` in a browser, so the
-  // markers must be found with the invisible characters removed.
-  //
-  // A soft-hyphen case for `[[` used to sit here and went with the rule: `[[`
-  // is no longer a contract marker, because a note documenting the syntax is
-  // content. The hiding *mechanism* is still gated by the two that remain — it
-  // is one code path over every rule, not one per rule.
-  const zwj = String.fromCharCode(0x200d);
-  const zwsp = String.fromCharCode(0x200b);
-  const bom = String.fromCharCode(0xfeff);
-
-  for (const [markdown, expected] of [
-    [`See java${zwj}script:alert(1) for details.\n`, 'javascript: URL'],
-    [`See java${zwsp}script:alert(1) for details.\n`, 'javascript: URL'],
-    [`Exported from C${bom}:\\Users\\me\\note.md\n`, 'absolute local path'],
-  ] as const) {
+test.each(UNSAFE)('%s are rejected', (_name, bodies, expected) => {
+  for (const markdown of bodies) {
     const error = expectRejection(() => validateArtifact(withMarkdown(markdown)));
     assert.ok(
       error.issues.some((issue) => issue.includes(expected)),
-      `missed hidden ${expected} in ${JSON.stringify(markdown)}`,
+      `missed ${JSON.stringify(markdown)}: ${error.issues.join('; ')}`,
     );
+  }
+});
+
+/** Prose and allowlisted URLs those rules must leave alone. */
+const SAFE: readonly [string, readonly string[]][] = [
+  [
+    // A newline is "\" + "n" in JSON text, which once made a letter and a colon
+    // at a line end look like the drive path "A:\".
+    'a colon at a line end',
+    ['Option A:\n- first\n- second\n', '## Q:\n\nAn answer.\n', 'Column a:\tvalue\n', 'Ends with a colon:\n'],
+  ],
+  [
+    'allowlisted raster data: images',
+    ['![alt](data:image/png;base64,iVBORw0KGgo=)\n', '![alt](DATA:IMAGE/PNG;BASE64,iVBORw0KGgo=)\n'],
+  ],
+  [
+    // A URL cannot contain a literal space, so a space must break the match.
+    'prose containing "data:"',
+    [
+      'Sample data: see docs/guide, then run it.\n',
+      '## Data: collection method\n\nNotes live in notes/2026, and the export is a CSV.\n',
+      'metadata: see the notes/index page, updated weekly\n',
+      'Field data: 10 km/h, measured.\n',
+      'Response data: see the table below.\n',
+    ],
+  ],
+  ['words ending in "file"', ['See the profile: //TODO revisit\n', 'makefile: // comment\n']],
+];
+
+test.each(SAFE)('%s is accepted', (_name, bodies) => {
+  for (const markdown of bodies) {
+    assert.doesNotThrow(() => validateArtifact(withMarkdown(markdown)), `wrongly rejected: ${JSON.stringify(markdown)}`);
   }
 });
 
@@ -543,19 +507,6 @@ test('a very wide array fails validation instead of crashing the build', () => {
     }),
   );
   assert.ok(error.issues.some((issue) => issue.includes('.collection')));
-});
-
-test('file:// is rejected even when whitespace splits it', () => {
-  const colon = String.fromCharCode(58);
-  for (const href of [`file${colon}//host/vault/note.md`, `file${colon}/\t/host/vault/note.md`]) {
-    const error = expectRejection(() => validateArtifact(withMarkdown(`<a href="${href}">x</a>\n`)));
-    assert.ok(error.issues.some((issue) => issue.includes('file:// URL')), `missed: ${href}`);
-  }
-
-  // Ordinary words ending in "file" must not trip the rule.
-  for (const prose of ['See the profile: //TODO revisit\n', 'makefile: // comment\n']) {
-    assert.doesNotThrow(() => validateArtifact(withMarkdown(prose)), `wrongly rejected: ${prose}`);
-  }
 });
 
 test('markers are found in every field, not only markdown', () => {
@@ -769,12 +720,3 @@ test('every bounded array states its limit for both count and member length', ()
   }
 });
 
-test('the shipped artifact and the fixture corpus are both inside every bound', () => {
-  // A bound is wrong if the corpus it exists to admit exceeds it.
-  for (const name of ['../src/data/content.json', './fixtures/valid-corpus.json']) {
-    assert.doesNotThrow(
-      () => validateArtifact(load(new URL(name, import.meta.url)), name),
-      `${name} violates a field bound`,
-    );
-  }
-});

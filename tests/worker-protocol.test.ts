@@ -18,23 +18,6 @@ import {
   type SnapshotReply,
 } from '../src/lib/worker-protocol.ts';
 
-test('every named operation has one minimal accepted shape that can carry no SQL, URL, or path', () => {
-  for (const type of SNAPSHOT_OPERATIONS) {
-    const message: Record<string, unknown> = { id: 1, type };
-    const lookup = type === 'byTag' || type === 'globalGraph' ? 'tagKey' : 'slug';
-    message[lookup] = lookup === 'tagKey' ? 'garden-notes' : 'note-a';
-
-    assert.ok(isSnapshotMessage(message), `${type} was refused`);
-    // Extra fields are ignored by the Worker; the accepted keys cannot carry
-    // executable or location data.
-    assert.deepEqual(
-      Object.keys(message).sort(),
-      ['id', lookup, 'type'].sort(),
-      `${type} grew a field the Worker would have to trust`,
-    );
-  }
-});
-
 test('the measurement opt-in is a boolean, and any other value is refused for every operation', () => {
   for (const type of SNAPSHOT_OPERATIONS) {
     const lookup = type === 'byTag' || type === 'globalGraph' ? 'tagKey' : 'slug';
@@ -44,6 +27,7 @@ test('the measurement opt-in is a boolean, and any other value is refused for ev
       [lookup]: lookup === 'tagKey' ? 'garden-notes' : 'note-a',
     };
 
+    assert.ok(isSnapshotMessage(base), `${type} was refused`);
     assert.ok(isSnapshotMessage({ ...base, measure: true }), `${type} refused measure: true`);
     assert.ok(isSnapshotMessage({ ...base, measure: false }), `${type} refused measure: false`);
     // The flag is the one field the Worker reads for instrumentation, so a
