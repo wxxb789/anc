@@ -1,9 +1,9 @@
 # Repository harness
 
 `pnpm run verify` points to `bun run .harness/check.ts`. CI
-(`.github/workflows/verify.yml`) runs that alias once; `tests/verify.test.ts`
-parses the workflow with `yaml` and fails if any job/step can be disabled, sets
-`continue-on-error`, or restates a gate.
+(`.github/workflows/verify.yml`) runs that alias once per matrix shard;
+`tests/verify.test.ts` parses the workflow with `yaml` and fails if any job/step
+can be disabled, sets `continue-on-error`, or restates a gate.
 
 ## Sharding
 
