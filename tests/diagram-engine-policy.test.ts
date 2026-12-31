@@ -67,51 +67,27 @@ const blockFaceSource = (property: string, value: string): string =>
 
 // --- Authored style/directive refusals ----------------------------------------
 
-test('Pele refuses an authored font-size instead of converting it to an attribute', async () => {
-  const original = inspectSvgMarkup(renderPele(AUTHORED_SIZE, { idPrefix: 'authored', links: false, images: false }).svg);
-  assert.ok(original.elements.some(({ attributes }) => attributes['style']?.includes('font-size:40px')));
-  await expectAuthorRefused(AUTHORED_SIZE, 'font-size: 40px', 'style');
-});
+/** One authored declaration each; `emitted` is what the renderer alone would have published. */
+const AUTHORED_REFUSALS: ReadonlyArray<{
+  name: string;
+  source: string;
+  refused: string;
+  emitted: readonly RegExp[];
+}> = [
+  { name: 'a font-size rather than converting it to an attribute', source: AUTHORED_SIZE, refused: 'font-size: 40px', emitted: [/font-size:40px/] },
+  { name: 'a paint declaration, naming the declaration it meets', source: AUTHORED_PAINT, refused: 'fill: #ff0000', emitted: [/fill:#ff0000/, /font-weight:600/] },
+  { name: 'a literal radius rather than choose between it and the rounding class', source: faceSource('rx', '8px'), refused: 'rx: 8px', emitted: [/style="rx:var\(--_r\);rx:8px;"/] },
+  // The renderer drops the invalid value and keeps its own fill attribute.
+  { name: 'a declaration the renderer itself would have dropped', source: faceSource('fill', 'not-a-color'), refused: 'fill: not-a-color', emitted: [/fill:not-a-color/, /fill="var\(--_s\)"/] },
+  { name: 'a negative value the renderer keeps', source: faceSource('letter-spacing', '-2px'), refused: 'letter-spacing: -2px', emitted: [/style="letter-spacing:-2px;"/] },
+  { name: 'a unitless radius', source: faceSource('rx', '4'), refused: 'rx: 4', emitted: [/style="rx:var\(--_r\);rx:4;"/] },
+  { name: 'a word-spacing declaration', source: faceSource('word-spacing', '-2px'), refused: 'word-spacing: -2px', emitted: [/style="word-spacing:-2px;"/] },
+];
 
-test('Pele refuses an authored paint declaration, naming the declaration it meets', async () => {
-  const rawStyles = inspectSvgMarkup(renderPele(AUTHORED_PAINT, { idPrefix: 'declared', links: false, images: false }).svg)
-    .elements.flatMap(({ attributes }) => attributes['style'] ?? [])
-    .join(' ');
-  assert.match(rawStyles, /fill:#ff0000/);
-  assert.match(rawStyles, /font-weight:600/);
-  await expectAuthorRefused(AUTHORED_PAINT, 'fill: #ff0000', 'style');
-});
-
-test('Pele refuses an authored literal radius rather than choose between it and the rounding class', async () => {
-  const source = faceSource('rx', '8px');
-  assert.match(renderPele(source, { idPrefix: 'literal-radius', links: false, images: false }).svg, /style="rx:var\(--_r\);rx:8px;"/);
-  await expectAuthorRefused(source, 'rx: 8px', 'style');
-});
-
-test('Pele refuses an authored declaration the renderer itself would have dropped', async () => {
-  const source = faceSource('fill', 'not-a-color');
-  const node = inspectSvgMarkup(renderPele(source, { idPrefix: 'declared-invalid', links: false, images: false }).svg)
-    .elements.find(({ attributes }) => attributes['style']?.includes('fill:not-a-color'));
-  assert.ok(node && node.attributes['fill'] === 'var(--_s)');
-  await expectAuthorRefused(source, 'fill: not-a-color', 'style');
-});
-
-test('Pele refuses a negative declaration even where the renderer keeps the value', async () => {
-  const source = faceSource('letter-spacing', '-2px');
-  assert.match(renderPele(source, { idPrefix: 'negative-kept', links: false, images: false }).svg, /style="letter-spacing:-2px;"/);
-  await expectAuthorRefused(source, 'letter-spacing: -2px', 'style');
-});
-
-test('Pele refuses the authored unitless radius the r3 sweep projected', async () => {
-  const source = faceSource('rx', '4');
-  assert.match(renderPele(source, { idPrefix: 'unitless-radius', links: false, images: false }).svg, /style="rx:var\(--_r\);rx:4;"/);
-  await expectAuthorRefused(source, 'rx: 4', 'style');
-});
-
-test('Pele refuses an authored word-spacing declaration the emit allowlist used to reject by name', async () => {
-  const source = faceSource('word-spacing', '-2px');
-  assert.match(renderPele(source, { idPrefix: 'word-spacing', links: false, images: false }).svg, /style="word-spacing:-2px;"/);
-  await expectAuthorRefused(source, 'word-spacing: -2px', 'style');
+test.each(AUTHORED_REFUSALS)('Pele refuses an authored $name', async ({ source, refused, emitted }) => {
+  const { svg } = renderPele(source, { idPrefix: 'authored', links: false, images: false });
+  for (const pattern of emitted) assert.match(svg, pattern);
+  await expectAuthorRefused(source, refused, 'style');
 });
 
 const REFUSED_DECLARATIONS: ReadonlyArray<{ graph: 'state' | 'block'; property: string; value: string }> = [

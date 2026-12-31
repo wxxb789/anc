@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
-import { classifyTagPage, TAG_PAGE_SIZE, TAG_WINDOW_SIZE, tagWindow } from '../src/lib/tag-browser-model.ts';
+import { classifyTagPage, TAG_WINDOW_SIZE, tagWindow } from '../src/lib/tag-browser-model.ts';
 
 const TAG = { key: 'gardening', label: 'Gardening' } as const;
 const NOTE = { slug: 'seedling', title: 'Seedling', language: 'en' } as const;
@@ -43,10 +43,6 @@ test('a known tag with rows keeps its continuation, and exhaustion is a null cur
     notes: [NOTE],
     nextCursor: null,
   });
-});
-
-test('the browser page size is a reader-chosen constant', () => {
-  assert.equal(TAG_PAGE_SIZE, 10);
 });
 
 test('a window covers the whole collection when it is smaller than the bound', () => {

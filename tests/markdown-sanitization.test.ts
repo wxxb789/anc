@@ -135,10 +135,8 @@ test('no allowed tag can carry a body-authored id to the page', async () => {
     'a', 'img', 'input',
   ];
   for (const tag of TAGS) {
-    for (const hook of HOOKS) {
-      const { html } = await renderMarkdown(`<${tag} id="${hook}">x</${tag}>\n`);
-      assert.ok(!html.includes(`id="${hook}"`), `<${tag}> carried id="${hook}"`);
-    }
+    const { html } = await renderMarkdown(HOOKS.map((hook) => `<${tag} id="${hook}">x</${tag}>\n`).join('\n'));
+    for (const hook of HOOKS) assert.ok(!html.includes(`id="${hook}"`), `<${tag}> carried id="${hook}"`);
   }
 });
 
@@ -407,10 +405,4 @@ test('a stripped source does not spend the lead image', async () => {
     assert.doesNotMatch(images[0]!, /\ssrc=|\sloading=|\sdecoding=|\swidth=|\sheight=/, stripped);
     assert.match(images[1]!, /loading="eager" decoding="async"/, stripped);
   }
-});
-
-test('figure rendering is deterministic', async () => {
-  const source = `![alt](${IMAGE_URL} "A stable caption")\n\n![second](${WIDE_URL})\n`;
-  const options = { publishedAssets: PUBLISHED, assetDimensions: new Map([[WIDE_URL, { width: 480, height: 120 }]]) };
-  assert.equal((await renderMarkdown(source, options)).html, (await renderMarkdown(source, options)).html);
 });

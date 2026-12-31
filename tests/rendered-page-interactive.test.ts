@@ -1,6 +1,11 @@
 /**
  * Rendered-page browser gates for hover/focus link previews and static/print
  * graph operability.
+ *
+ * Negative preview cases never sleep: the page clock is advanced past the open
+ * delay, and the evidence is that no `preview` request was posted to the Worker
+ * (posted synchronously when the delay elapses). Alias titles are owned by
+ * `preview-content.test.ts`.
  */
 
 import assert from 'node:assert/strict';
@@ -10,6 +15,7 @@ import type { Page } from 'playwright';
 import { entries, getEntry } from '../src/lib/content.ts';
 import { localGraph } from '../src/lib/graph.ts';
 import { noteRoute } from '../src/lib/routes.ts';
+import { recordWorkerMessages, workerMessages } from './support/browser-site.ts';
 import { useDistBrowser, waitForPreview } from './support/dist-browser.ts';
 
 const NARROWEST_PX = 320;
@@ -17,6 +23,26 @@ const VIEWPORT_HEIGHT_PX = 800;
 const CASCADE_WIDTHS_PX = [NARROWEST_PX, 1280] as const;
 
 const dist = useDistBrowser();
+
+/** Comfortably past every preview open and close delay. */
+const PAST_DELAYS_MS = 1_000;
+
+/** Call before the first navigation: a controllable clock, and a record of preview requests. */
+async function instrumentPreview(page: Page): Promise<void> {
+  await page.clock.install();
+  await recordWorkerMessages(page, 'preview');
+}
+
+async function previewRequests(page: Page): Promise<number> {
+  return (await workerMessages(page)).length;
+}
+
+/** Let every pending delay elapse, then require that nothing was asked for or shown. */
+async function assertNoPreview(page: Page, message: string): Promise<void> {
+  await page.clock.runFor(PAST_DELAYS_MS);
+  assert.equal(await previewRequests(page), 0, `${message}: a preview was requested`);
+  assert.ok(await isPreviewHidden(page), `${message}: a preview opened`);
+}
 
 /** Find the first built route carrying a note link and return `{ route, target }`. */
 async function findFirstNoteLink(
@@ -141,31 +167,9 @@ test('the link preview opens on hover and on focus, and never leaves the viewpor
   });
 }, 180_000);
 
-test.runIf(entries.some((entry) => (entry.aliases?.length ?? 0) > 0))(
-  'a hover preview includes the target note aliases as text',
-  async (context) => {
-    const target = entries.find((entry) => entry.slug === 'alias-heavy');
-    assert.ok(target !== undefined && target.aliases !== undefined && target.aliases.length > 0);
-    const aliases = target.aliases;
-    await dist.withContext(context, {}, async (_, page) => {
-      await dist.visit(page, '/');
-      await page.evaluate(() => {
-        const link = document.createElement('a');
-        link.id = 'alias-preview-probe';
-        link.href = '/notes/alias-heavy/';
-        link.textContent = 'alias preview probe';
-        document.querySelector('main')!.append(link);
-      });
-      await page.locator('#alias-preview-probe').hover();
-      await waitForPreview(page, true);
-      assert.equal(await page.textContent('#link-preview strong'), `${target.title} (${aliases.join(', ')})`);
-    });
-  },
-  120_000,
-);
-
 test('no link previews the page it is already on', async (context) => {
   await dist.withContext(context, { viewport: { width: 1280, height: VIEWPORT_HEIGHT_PX } }, async (_, page) => {
+    await instrumentPreview(page);
     let checked = 0;
     for (const route of dist.routes.filter((candidate) => candidate.startsWith('/notes/')).slice(0, 4)) {
       await dist.visit(page, route);
@@ -177,14 +181,12 @@ test('no link previews the page it is already on', async (context) => {
       assert.ok(selfLinks.length > 0, `${route}: no same-page link found`);
 
       await page.keyboard.press('Tab');
-      await page.waitForTimeout(400);
-      const first = await page.evaluate(() => ({
-        focused: document.activeElement?.getAttribute('href') ?? '',
-        isHidden: document.querySelector<HTMLElement>('#link-preview')?.hidden !== false,
-        describedBy: document.activeElement?.getAttribute('aria-describedby'),
-      }));
-      assert.ok(first.isHidden, `${route}: first Tab onto "${first.focused}" opened self-preview`);
-      assert.equal(first.describedBy, null, `${route}: first focusable control described by preview panel`);
+      await assertNoPreview(page, `${route}: first Tab`);
+      assert.equal(
+        await page.evaluate(() => document.activeElement?.getAttribute('aria-describedby') ?? null),
+        null,
+        `${route}: first focusable control described by preview panel`,
+      );
 
       for (const href of selfLinks.slice(0, 8)) {
         try {
@@ -192,8 +194,7 @@ test('no link previews the page it is already on', async (context) => {
         } catch {
           continue;
         }
-        await page.waitForTimeout(300);
-        assert.ok(await isPreviewHidden(page), `${route}: hovering "${href}" opened self-preview`);
+        await assertNoPreview(page, `${route}: hovering "${href}"`);
         checked += 1;
       }
     }
@@ -206,6 +207,7 @@ test('a tap opens no preview', async (context) => {
     context,
     { viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true },
     async (_, page) => {
+      await instrumentPreview(page);
       const { route, target } = await findFirstNoteLink(page);
       await dist.visit(page, route);
       await page.evaluate(() => document.addEventListener('click', (event) => event.preventDefault(), true));
@@ -213,7 +215,7 @@ test('a tap opens no preview', async (context) => {
 
       const box = (await page.locator(`a[href="${target}"]`).first().boundingBox())!;
       await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
-      await page.waitForTimeout(600);
+      await assertNoPreview(page, 'a tap');
       assert.equal(await readObservedCount(page, 'tapShown'), 0, 'a tap opened a preview');
       assert.equal(
         await page.evaluate(() => document.activeElement?.getAttribute('href') ?? ''),
@@ -235,6 +237,7 @@ test('a tap opens no preview', async (context) => {
 
 test('a link with child elements is one link, and an internal crossing retries after a failure', async (context) => {
   await dist.withContext(context, { viewport: { width: 1280, height: VIEWPORT_HEIGHT_PX } }, async (_, page) => {
+    await page.clock.install();
     let foundRoute: string | undefined;
     for (const route of dist.routes.filter((candidate) => candidate.startsWith('/notes/'))) {
       await dist.visit(page, route);
@@ -272,7 +275,7 @@ test('a link with child elements is one link, and an internal crossing retries a
     await waitForPreview(page, true);
     await observePreviewHiddenTransitions(page, 'crossingHides', true);
     await page.mouse.move(...centre((await second.boundingBox())!));
-    await page.waitForTimeout(700);
+    await page.clock.runFor(PAST_DELAYS_MS);
     assert.equal(await readObservedCount(page, 'crossingHides'), 0, 'crossing children hid preview');
     assert.equal(await isPreviewHidden(page), false, 'crossing children left preview dismissed');
 
@@ -283,8 +286,10 @@ test('a link with child elements is one link, and an internal crossing retries a
     );
     await page.goto(`${dist.origin}${foundRoute}`, { waitUntil: 'load' });
     await first.scrollIntoViewIfNeeded();
+    const refused = page.waitForResponse('**/data/site.*');
     await page.mouse.move(...centre((await first.boundingBox())!));
-    await page.waitForTimeout(500);
+    await page.clock.runFor(PAST_DELAYS_MS);
+    await refused;
     assert.ok(await isPreviewHidden(page), 'failed snapshot request still opened preview');
 
     isFailing = false;
@@ -297,6 +302,16 @@ test('a link with child elements is one link, and an internal crossing retries a
 
 test('a link that is not a published note previews nothing and requests nothing', async (context) => {
   await dist.withContext(context, { viewport: { width: NARROWEST_PX, height: VIEWPORT_HEIGHT_PX } }, async (_, page) => {
+    await instrumentPreview(page);
+    // Arms the client's `snapshot-result` event, the signal that a reply was handled.
+    await page.addInitScript(() => {
+      const state = window as unknown as { __snapshotMeasurement: boolean; __replies: number };
+      state.__snapshotMeasurement = true;
+      state.__replies = 0;
+      document.addEventListener('snapshot-result', () => {
+        state.__replies += 1;
+      });
+    });
     await dist.visit(page, '/');
     const published = await page.evaluate(
       () => document.querySelector<HTMLAnchorElement>('a[href^="/notes/"]')?.getAttribute('href') ?? '',
@@ -323,8 +338,7 @@ test('a link that is not a published note previews nothing and requests nothing'
 
     for (const href of probes) {
       await page.locator(`#${probeId(href)}`).hover();
-      await page.waitForTimeout(400);
-      assert.ok(await isPreviewHidden(page), `hovering ${href} opened a preview`);
+      await assertNoPreview(page, `hovering ${href}`);
     }
     assert.deepEqual(
       requested.filter((url) => !url.startsWith(`${dist.origin}/`)),
@@ -338,31 +352,36 @@ test('a link that is not a published note previews nothing and requests nothing'
     );
 
     await page.locator(`#${probeId(unknownSlug)}`).hover();
-    await page.waitForTimeout(600);
+    await page.clock.runFor(PAST_DELAYS_MS);
+    await page.waitForFunction(() => (window as unknown as { __replies: number }).__replies === 1);
     assert.ok(await isPreviewHidden(page), `hovering ${unknownSlug} previewed an unpublished slug`);
   });
 }, 120_000);
 
 test('a link brushed past opens no preview, and a shown preview closes when the pointer leaves', async (context) => {
   await dist.withContext(context, { viewport: { width: NARROWEST_PX, height: VIEWPORT_HEIGHT_PX } }, async (_, page) => {
+    await instrumentPreview(page);
     const { route, target } = await findFirstNoteLink(page);
     await dist.visit(page, route);
     await observePreviewHiddenTransitions(page, 'previewShown', false);
 
-    // Timed in-page so harness round-trip latency cannot exceed the open delay.
-    await page.evaluate(
-      async ({ selector, dwell }) => {
-        const link = document.querySelector<HTMLAnchorElement>(selector)!;
-        const main = document.querySelector('main')!;
-        const options = { bubbles: true, pointerType: 'mouse' };
-        link.dispatchEvent(new PointerEvent('pointerover', { ...options, relatedTarget: main }));
-        await new Promise((resolve) => setTimeout(resolve, dwell));
-        link.dispatchEvent(new PointerEvent('pointerout', { ...options, relatedTarget: main }));
-      },
-      { selector: `a[href="${target}"]`, dwell: 40 },
-    );
-    await page.waitForTimeout(600);
+    // The dwell is measured on the page clock, so harness latency cannot exceed the open delay.
+    const dispatchPointer = (type: 'pointerover' | 'pointerout') =>
+      page.evaluate(
+        ({ selector, event }) => {
+          document.querySelector(selector)!.dispatchEvent(
+            new PointerEvent(event, { bubbles: true, pointerType: 'mouse', relatedTarget: document.querySelector('main') }),
+          );
+        },
+        { selector: `a[href="${target}"]`, event: type },
+      );
+    await page.clock.pauseAt(new Date(Date.now() + 60_000));
+    await dispatchPointer('pointerover');
+    await page.clock.runFor(40);
+    await dispatchPointer('pointerout');
+    await assertNoPreview(page, 'brushing past');
     assert.equal(await readObservedCount(page, 'previewShown'), 0, 'brushing past opened a preview');
+    await page.clock.resume();
 
     await page.locator(`a[href="${target}"]`).first().hover();
     await waitForPreview(page, true);
@@ -384,14 +403,17 @@ test('a failed snapshot request fails silently and is retried', async (context) 
       noise.push(`console: ${message.text()}`);
     });
     page.on('pageerror', (error) => noise.push(`uncaught: ${error.message}`));
+    await page.clock.install();
 
     const { target } = await findFirstNoteLink(page, async (candidate) => {
       await page.goto(`${dist.origin}${candidate}`, { waitUntil: 'load' });
     });
 
     const link = page.locator(`a[href="${target}"]`).first();
+    const refused = page.waitForResponse('**/data/site.*');
     await link.hover();
-    await page.waitForTimeout(600);
+    await refused;
+    await page.clock.runFor(PAST_DELAYS_MS);
     assert.ok(await isPreviewHidden(page), 'failed snapshot request opened a preview');
     assert.deepEqual(noise, [], 'failed snapshot request logged console/page error');
     assert.equal(await link.getAttribute('href'), target);

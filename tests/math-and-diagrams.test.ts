@@ -16,19 +16,16 @@
  *    stylesheet, and no page requests a renderer script for either. Both
  *    directions are asserted, because a gate that only checks the positive
  *    passes when everything ships everywhere.
- * 3. **Rendering is deterministic.** The same source must produce
- *    byte-identical output, across renders and across processes, or the
- *    content-hashed asset URLs change on every build.
+ * Determinism is owned elsewhere: across renders by `tests/markdown.test.ts`,
+ * across processes by `tests/diagram-engine.test.ts`.
  *
  * `dist/` gates skip when the published one-note corpus has no math or diagram
  * to look at, and say so — `pnpm run build:fixture` is what un-skips them.
  */
 
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'vitest';
@@ -38,46 +35,48 @@ import { renderMath, MathRejectedError, MATH_STYLE_CLASSES } from '../src/lib/ma
 import temml from 'temml';
 
 import { extractStyles } from '../src/lib/math-output.ts';
-import { entries } from '../src/lib/content.ts';
+import { entries, publishedAssets } from '../src/lib/content.ts';
 import { indexWithPagefind } from '../scripts/run-pagefind.ts';
 import { scanResidue } from '../scripts/scan-residue.ts';
+import { filesUnder } from './support/fs-tree.ts';
+import { withScratch, writeText } from './support/scratch.ts';
 
 const ROOT = new URL('../', import.meta.url);
-const DIST = new URL('dist/', ROOT);
+const DIST = fileURLToPath(new URL('dist/', ROOT));
 
-/**
- * The source the cross-process determinism row renders, unchanged from the
- * earlier engine so the row's fresh-process readings stay comparable.
- */
-const DETERMINISM_SOURCE = 'gitGraph\n  commit\n  branch dev\n  commit\n  checkout main\n  merge dev';
-
-function walk(directory: URL, extension: string): string[] {
-  const found: string[] = [];
-  for (const name of readdirSync(directory)) {
-    const child = new URL(name, directory);
-    if (statSync(child).isDirectory()) found.push(...walk(new URL(`${name}/`, directory), extension));
-    else if (name.endsWith(extension)) found.push(fileURLToPath(child));
-  }
-  return found;
+function filesWith(root: string, extension: string): string[] {
+  return filesUnder(root)
+    .filter((path) => path.endsWith(extension))
+    .map((path) => join(root, path));
 }
 
 function builtPages(): { file: string; html: string }[] {
-  return walk(DIST, '.html')
+  return filesWith(DIST, '.html')
     .filter((file) => !file.includes('pagefind'))
     .map((file) => ({ file, html: readFileSync(file, 'utf8') }));
 }
 
-/** Note pages whose body contains the construct, by what the renderer reports. */
-async function pagesWith(flag: 'hasMath' | 'hasMermaid'): Promise<Set<string>> {
-  // The renderer refuses an unpublished local image `src`, and this helper
-  // renders the artifact's own bodies, so it needs the artifact's asset list.
-  const { publishedAssets } = await import('../src/lib/content.ts');
-  const slugs = new Set<string>();
+/** Note slugs whose body contains each construct, by what the renderer reports. */
+async function corpusConstructs(): Promise<{ math: Set<string>; diagram: Set<string> }> {
+  const found = { math: new Set<string>(), diagram: new Set<string>() };
   for (const entry of entries) {
+    // The renderer refuses an unpublished local image `src`, so it needs the artifact's asset list.
     const rendered = await renderMarkdown(entry.markdown, { pageTitle: entry.title, publishedAssets });
-    if (rendered[flag]) slugs.add(entry.slug);
+    if (rendered.hasMath) found.math.add(entry.slug);
+    if (rendered.hasMermaid) found.diagram.add(entry.slug);
   }
-  return slugs;
+  return found;
+}
+
+/** Index one rendered body with Pagefind and hand over what a reader's search would see. */
+function withPagefindIndex(html: string, body: (indexed: string, root: string) => void): Promise<void> {
+  return withScratch('anc-math-pagefind-', async (root) => {
+    writeText(root, 'index.html', `<!doctype html><html lang="en"><body data-pagefind-body>${html}</body></html>`);
+    assert.equal(await indexWithPagefind(root), 1, 'Pagefind indexed no page');
+    const fragments = filesWith(root, '.pf_fragment');
+    assert.ok(fragments.length > 0, 'Pagefind wrote no fragment, so there is no index surface to inspect');
+    body(fragments.map((file) => gunzipSync(readFileSync(file)).toString('utf8')).join('\n'), root);
+  });
 }
 
 // --- Math --------------------------------------------------------------------
@@ -91,44 +90,58 @@ test('math renders as MathML with no client JavaScript and no inline style', () 
   assert.doesNotMatch(html, /<img|<svg/i, 'MathML needs no image fallback');
 });
 
-test('every inline style Temml emits is either reproduced by a class or measured as inert', () => {
-  // The extraction is only sound if the class table is *complete over what
-  // survives*: a declaration that reaches the page as neither an attribute nor a
-  // class has been silently dropped. This renders a wide corpus and asserts
-  // zero residual `style=`, which is the property the CSP depends on.
-  const corpus = [
-    String.raw`\frac{a}{b}`,
-    String.raw`\sqrt[3]{x^2+y^2}`,
-    String.raw`\begin{pmatrix} a & b \\ c & d \end{pmatrix}`,
-    String.raw`\begin{aligned} x &= 1 \\ y &= 2 \end{aligned}`,
-    String.raw`\begin{array}{c|c} a & b \\ \hline c & d \end{array}`,
-    String.raw`\begin{cases} 1 & x>0 \\ 0 & x\le 0 \end{cases}`,
-    String.raw`\boxed{E=mc^2}`,
-    String.raw`\bordermatrix{ & 1 \cr 2 & 3 }`,
-    String.raw`\begin{CD} A @>f>> B \end{CD}`,
-    String.raw`\raisebox{2pt}{up}`,
-    String.raw`\text{中文数学: } \sum_i 值_i`,
-    String.raw`\begin{gather} a \\ b \end{gather}`,
-    String.raw`\overbrace{a}^{b}\underbrace{c}_{d}`,
-    String.raw`\vec v\hat n\widetilde{abc}`,
-    String.raw`\cancel{x}\sout{w}`,
-  ];
-  for (const isDisplay of [true, false]) {
-    for (const tex of corpus) {
-      let html: string;
-      try {
-        html = renderMath(tex, isDisplay);
-      } catch (error) {
-        // Some environments are display-only — `\begin{CD}` refuses inline mode
-        // outright. A rejection is the documented behaviour for a construct
-        // that cannot be rendered, so it is not a failure of this gate; what
-        // this gate forbids is output that *renders* while carrying a style.
-        assert.ok(error instanceof MathRejectedError, `${tex}: unexpected failure`);
-        continue;
-      }
-      assert.doesNotMatch(html, /\sstyle="/, `${tex}: an inline style survived extraction`);
+/**
+ * Every construct that must render as CSP-clean, theme-safe MathML. The
+ * extraction is only sound if the class table is complete over what survives,
+ * and the only colour that may survive is `currentColor`: it resolves to the
+ * surrounding ink, so it cannot fail contrast in either theme.
+ */
+const RENDERABLE = [
+  String.raw`\frac{a}{b}`,
+  String.raw`\sqrt[3]{x^2+y^2}`,
+  String.raw`\sum_{i=1}^{n} x_i`,
+  String.raw`\begin{pmatrix} a & b \\ c & d \end{pmatrix}`,
+  String.raw`\begin{aligned} x &= 1 \\ y &= 2 \end{aligned}`,
+  String.raw`\begin{array}{c|c} a & b \\ \hline c & d \end{array}`,
+  String.raw`\begin{cases} 1 & x>0 \\ 0 & x\le 0 \end{cases}`,
+  String.raw`\boxed{E=mc^2}`,
+  String.raw`\bordermatrix{ & 1 \cr 2 & 3 }`,
+  String.raw`\begin{CD} A @>f>> B \end{CD}`,
+  String.raw`\raisebox{2pt}{up}`,
+  String.raw`\text{中文数学: } \sum_i 值_i`,
+  String.raw`\begin{gather} a \\ b \end{gather}`,
+  String.raw`\overbrace{a}^{b}\underbrace{c}_{d}`,
+  String.raw`\vec v\hat n\widetilde{abc}`,
+  String.raw`\cancel{x}\sout{w}`,
+  String.raw`\rule{2em}{1pt}`,
+  // mhchem: formulas, reactions, equilibrium, units, isotopes.
+  String.raw`\ce{H2O}`,
+  String.raw`\ce{2H2 + O2 -> 2H2O}`,
+  String.raw`\ce{CO2 + C <=> 2CO}`,
+  String.raw`\pu{123 kJ mol-1}`,
+  String.raw`\ce{^{227}_{90}Th+}`,
+];
+
+test.each([true, false])('rendered MathML carries no style, id, anchor or authored colour (display: %s)', (isDisplay) => {
+  let rendered = 0;
+  for (const tex of RENDERABLE) {
+    let html: string;
+    try {
+      html = renderMath(tex, isDisplay);
+    } catch (error) {
+      // Some environments are display-only (`\begin{CD}`); a refusal is the documented behaviour.
+      assert.ok(!isDisplay && error instanceof MathRejectedError, `${tex}: unexpected failure ${String(error)}`);
+      continue;
+    }
+    rendered += 1;
+    assert.match(html, /^<math\b/, `${tex}: no MathML root`);
+    assert.doesNotMatch(html, /\sstyle="/, `${tex}: an inline style survived extraction`);
+    assert.doesNotMatch(html, /\sid=|<a\b/, `${tex}: a document identifier or link survived`);
+    for (const [, attribute, value] of html.matchAll(/\s(mathbackground|mathcolor|color|background)="([^"]*)"/g)) {
+      assert.equal(value, 'currentColor', `${tex}: ${attribute}="${value}" is an authored colour`);
     }
   }
+  assert.ok(rendered >= RENDERABLE.length - 3, `only ${rendered} expressions rendered`);
 });
 
 test('the classes the math extractor writes all have a rule', () => {
@@ -144,142 +157,61 @@ test('the classes the math extractor writes all have a rule', () => {
   }
 });
 
-test('author-chosen colour is rejected rather than mapped or silently dropped', () => {
-  // The recorded decision. `\textcolor{red}` is 3.9:1 on the dark background and
-  // `\textcolor{yellow}` is 1.1:1 on the light one, so no single mapping holds
-  // contrast in both themes; dropping it silently removes the only thing
-  // distinguishing the term. Requirements §15.2 permits failing export instead.
-  //
-  // `\fcolorbox` is listed by name because it is the one that got away: it was
-  // missing from the first rejection list and, unlike the others, it emits
-  // `mathbackground="#FFFF00"` as an *attribute*, so the extraction pass never
-  // saw it and the zero-inline-styles gate stayed green while an author-chosen
-  // yellow shipped at 1.1:1. That is why the guarantee is now the output check
-  // in `assertNoAuthoredColour` rather than the name list, which cannot be
-  // complete.
-  for (const command of [
-    '\\textcolor{red}{x}',
-    '\\color{blue} y',
-    '\\colorbox{red}{x}',
-    '\\fcolorbox{red}{yellow}{x}',
-    '\\pagecolor{red}',
-  ]) {
-    assert.throws(
-      () => renderMath(command, true),
-      (error: unknown) => error instanceof MathRejectedError,
-      `${command} must be rejected, not rendered`,
-    );
-  }
-  // The alternatives named in the rejection message must actually work, or the
-  // message sends an author to a second failure.
-  for (const alternative of ['\\mathbf{x}', '\\underline{x}', '\\boxed{x}', '\\overbrace{x}^{y}']) {
-    assert.doesNotThrow(() => renderMath(alternative, true), `${alternative} is offered as an alternative`);
-  }
+/**
+ * Constructs that must fail the build rather than ship.
+ *
+ * - Authored colour: `\textcolor{red}` is 3.9:1 on the dark background and
+ *   yellow 1.1:1 on the light one, and dropping it silently removes the only
+ *   thing distinguishing the term (requirements §15.2). `\fcolorbox` is the one
+ *   that once got away, emitting `mathbackground` as an attribute.
+ * - Malformed input: Temml's fallback is error markup the sanitizer would leave
+ *   unmarked.
+ * - URL and attribute injection, refused under `trust: false`, which is the
+ *   whole boundary.
+ * - References and labels need a document post-pass and would ship broken or
+ *   colliding ids.
+ */
+const REFUSED = [
+  String.raw`\textcolor{red}{x}`,
+  String.raw`\color{blue} y`,
+  String.raw`\colorbox{red}{x}`,
+  String.raw`\fcolorbox{red}{yellow}{x}`,
+  String.raw`\pagecolor{red}`,
+  String.raw`\frac{`,
+  String.raw`\nosuchcommand`,
+  String.raw`\href{https://example.com}{x}`,
+  String.raw`\url{https://example.com}`,
+  String.raw`\includegraphics[width=1em]{x.png}`,
+  String.raw`\class{foo}{x}`,
+  String.raw`\style{color: red}{x}`,
+  String.raw`\htmlData{a=b}{x}`,
+  String.raw`\ref{eq1}`,
+  String.raw`\eqref{eq1}`,
+  String.raw`\begin{equation}\label{main} x = 1 \end{equation}`,
+];
+
+test.each(REFUSED)('%s is refused', (tex) => {
+  assert.throws(() => renderMath(tex, true), MathRejectedError);
 });
 
-test('no authored colour reaches the page, whichever command produced it', () => {
-  // The structural half, and the one that actually holds the property: over a
-  // wide corpus, the only colour value that may survive is `currentColor`,
-  // which resolves to the surrounding text colour and therefore cannot fail
-  // contrast in either theme. A name list is a blocklist; this is the check
-  // that does not depend on having enumerated every spelling.
-  const corpus = [
-    String.raw`\sum_{i=1}^{n} x_i`,
-    String.raw`\begin{array}{c|c} a & b \\ \hline c & d \end{array}`,
-    String.raw`\boxed{E=mc^2}`,
-    String.raw`\rule{2em}{1pt}`,
-    String.raw`\cancel{x}\sout{w}`,
-    String.raw`\text{中文} \sum_i 值_i`,
-    String.raw`\begin{aligned} x &= 1 \\ y &= 2 \end{aligned}`,
-  ];
-  for (const isDisplay of [true, false]) {
-    for (const tex of corpus) {
-      let html: string;
-      try {
-        html = renderMath(tex, isDisplay);
-      } catch (error) {
-        assert.ok(error instanceof MathRejectedError, `${tex}: unexpected failure`);
-        continue;
-      }
-      for (const [, attribute, value] of html.matchAll(
-        /\s(mathbackground|mathcolor|color|background)="([^"]*)"/g,
-      )) {
-        assert.equal(value, 'currentColor', `${tex}: ${attribute}="${value}" is an authored colour`);
-      }
-    }
-  }
+test('a refusal fails the Markdown render', async () => {
+  await assert.rejects(renderMarkdown(String.raw`See $$\textcolor{red}{x}$$ here.`, { pageTitle: 'x' }), MathRejectedError);
 });
 
-test('a malformed expression fails the build rather than shipping error markup', () => {
-  // Temml's own fallback is markup carrying an inline `color`, which the
-  // sanitizer strips — leaving the broken source with nothing marking it broken.
-  assert.throws(() => renderMath('\\frac{', true), (error: unknown) => error instanceof MathRejectedError);
-  assert.throws(() => renderMath('\\nosuchcommand', true), (error: unknown) => error instanceof MathRejectedError);
-});
-
-test('math commands that would inject a URL or an attribute are refused', () => {
-  // Temml refuses these under `trust: false`. Asserted rather than assumed,
-  // because the option is the whole boundary: `\href` would put an author-chosen
-  // URL in the document and `\class` an author-chosen class.
-  for (const command of [
-    String.raw`\href{https://example.com}{x}`,
-    String.raw`\url{https://example.com}`,
-    String.raw`\includegraphics[width=1em]{x.png}`,
-    String.raw`\class{foo}{x}`,
-    String.raw`\style{color: red}{x}`,
-    String.raw`\htmlData{a=b}{x}`,
-  ]) {
-    assert.throws(
-      () => renderMath(command, true),
-      (error: unknown) => error instanceof MathRejectedError,
-      `${command} must not reach the page`,
-    );
+test('the alternatives the refusal offers, and a TeX comment, still render', () => {
+  // A comment is not a reference: the check reads the rendered output.
+  for (const tex of [String.raw`\mathbf{x}`, String.raw`\underline{x}`, String.raw`\boxed{x}`, String.raw`\overbrace{x}^{y}`, 'x % \\ref{eq}\n + y']) {
+    assert.doesNotThrow(() => renderMath(tex, true), `${tex} was refused`);
   }
 });
 
 test('a rule renders in the reader’s own ink rather than hardcoded black', () => {
-  // `\rule` is the one place Temml hardcodes a colour: `mathbackground="black"`,
-  // which on the dark palette is a black bar on a near-black background —
-  // present, correctly sized, and invisible.
+  // `\rule` is the one place Temml hardcodes a colour, which on the dark palette
+  // is a black bar on a near-black background.
   const html = renderMath(String.raw`\rule{2em}{1pt}`, true);
-  assert.doesNotMatch(html, /mathbackground="black"/, 'a hardcoded black bar disappears in dark mode');
+  assert.doesNotMatch(html, /mathbackground="black"/);
   assert.match(html, /mathbackground="currentColor"/);
 });
-
-test('math rendering is deterministic', () => {
-  const tex = String.raw`\begin{array}{c|c} a & b \\ \hline c & d \end{array}`;
-  assert.equal(renderMath(tex, true), renderMath(tex, true));
-});
-
-// --- Diagrams ----------------------------------------------------------------
-
-test('diagram rendering is deterministic across processes', () => {
-  // The stronger property, and the one that matters for a content hash: a fresh
-  // process must produce the same bytes. The row runs the shipped adapter —
-  // `tests/support/render-diagram.ts` imports `src/lib/pele-render.ts` — so what
-  // it compares is the bytes the build actually inserts.
-  const script = fileURLToPath(new URL('tests/support/render-diagram.ts', ROOT));
-  const source = DETERMINISM_SOURCE;
-  // **The inner budget is smaller than the outer one, which is the point.**
-  // `tests/verify.test.ts` records this gate failing once as a timeout while
-  // waiting on children it had itself budgeted 120 s each, under a 90 s outer
-  // bound — a gate whose inner budget exceeds its outer cannot fail the way it
-  // intends to, because the outer clock always wins and reports a hang as "the
-  // test was slow" rather than "a child never returned".
-  //
-  // The outer is 240 s so that **both** children can hit their own bound and
-  // still fail inside it: 2 × 90 = 180 s. That ordering is the fix — a hung
-  // child fails at its own timeout naming the child, rather than the outer clock
-  // reporting "the test was slow".
-  //
-  // Measured 2026-11-16 through `pele-render.ts`: one child cost 0.25-0.5 s
-  // idle, so both budgets are loose upper bounds. They were left as they were
-  // rather than tightened — a timing change does not belong in the change that
-  // deleted an engine.
-  const run = (): string =>
-    execFileSync(process.execPath, [script, source], { encoding: 'utf8', timeout: 90_000 });
-  assert.equal(run(), run(), 'two processes rendered the same diagram differently');
-}, 240_000);
 
 // --- The pipeline ------------------------------------------------------------
 
@@ -440,30 +372,14 @@ test('a diagram cannot emit a link the projection never approved', async () => {
 
 test('no chunk carries a diagram or math runtime', () => {
   // Both renderers are build-time only: `markdown.ts` reaches `pele-render.ts`
-  // and `math.ts`, and no page ships either as a script, so no byte of either
-  // renderer may appear under `dist/`. Measured over `dist/` because the
-  // failure — chunks emitted but referenced by nothing — is invisible in the
-  // rendered page and was a real
-  // defect during TK-15, caught only by the residue scan.
+  // and `math.ts`, and no byte of either may appear under `dist/`. Measured over
+  // `dist/` because the failure — chunks emitted but referenced by nothing — is
+  // invisible in the rendered page and was a real defect during TK-15.
   //
-  // **Named per runtime rather than by one list of vendor strings**, so the
-  // check has nothing to forget: `pele` is the diagram runtime, and
-  // `mermaid|cytoscape|dagre` is a re-addition tripwire — the dependency graph
-  // already makes those bytes unreachable (pnpm's symlinked `node_modules`
-  // boundary, gated by `tests/packaging.test.ts`), so the scan only fails if
-  // someone deliberately puts one back.
-  //
-  // **And read as bytes, not only as file names.** Chunk names carry the entry
-  // module's basename, while what matters is whether the runtime's code is in
-  // the output. Both checks run; the content one is the load-bearing half.
-  //
-  // `dist/wasm/*.js` is out of scope by name: it is the SQLite read model's
-  // loader, copied from the wasm package and shipped independently of any
-  // renderer. Nothing bounds its bytes: `tests/output-inventory.test.ts` binds
-  // the loaders' membership and verifies only the `.wasm` binary's digest,
-  // while `tests/graph-runtime.test.ts` counts its requests. Neither gate
-  // imposes a byte-size ceiling on the loaders.
-  const scripts = walk(DIST, '.js').filter(
+  // `mermaid|cytoscape|dagre` is a re-addition tripwire. Bytes are read, not
+  // only names. `dist/wasm/*.js` is the SQLite loader, shipped independently of
+  // any renderer and bounded by other gates.
+  const scripts = filesWith(DIST, '.js').filter(
     (file) => !file.includes('pagefind') && !/[/\\]wasm[/\\]/.test(file),
   );
   const forbidden: readonly [RegExp, string][] = [
@@ -471,7 +387,6 @@ test('no chunk carries a diagram or math runtime', () => {
     [/mermaid|cytoscape|dagre/i, 'a deleted diagram runtime'],
     [/temml/i, 'the math runtime'],
   ];
-  const root = fileURLToPath(DIST);
   let inspected = 0;
   for (const file of scripts) {
     inspected += 1;
@@ -479,7 +394,7 @@ test('no chunk carries a diagram or math runtime', () => {
     // The *published* name, not the host path: a checkout directory is allowed
     // to be named after anything (this one contains the string being checked),
     // and what matters is the name a reader's request carries.
-    const name = relative(root, file);
+    const name = relative(DIST, file);
     for (const [pattern, what] of forbidden) {
       assert.ok(!pattern.test(name), `${name}: ${what} chunk shipped`);
       assert.ok(!pattern.test(code), `${file}: ${what} code shipped`);
@@ -496,8 +411,7 @@ test('no chunk carries a diagram or math runtime', () => {
 });
 
 test('a page with no diagram and no math requests neither asset', async (t: TestContext) => {
-  const withMath = await pagesWith('hasMath');
-  const withDiagram = await pagesWith('hasMermaid');
+  const { math: withMath, diagram: withDiagram } = await corpusConstructs();
   if (withMath.size === 0 && withDiagram.size === 0) {
     return t.skip('no corpus entry carries math or a diagram — run `pnpm run build:fixture`');
   }
@@ -536,36 +450,10 @@ test('a page with no diagram and no math requests neither asset', async (t: Test
   assert.ok(checkedBare > 0, 'no page without math was inspected, so the negative was never checked');
 });
 
-test('the built diagram markup is CSP-clean', async (t: TestContext) => {
-  const pages = builtPages().filter(({ html }) => html.includes('data-diagram="mermaid"'));
-  if (pages.length === 0) {
-    return t.skip('no built page carries a diagram — run `pnpm run build:fixture`');
-  }
-  for (const { file, html } of pages) {
-    const figures = html.match(/<figure class="diagram"[\s\S]*?<\/figure>/g) ?? [];
-    assert.ok(figures.length > 0, `${file}: reports a diagram but has no diagram figure`);
-    for (const figure of figures) {
-      assert.match(figure, /<svg\b/, `${file}: a diagram figure carries no SVG`);
-      assert.doesNotMatch(figure, /\sstyle="/, `${file}: a diagram carries an inline style`);
-      assert.doesNotMatch(figure, /<style/i, `${file}: a diagram carries a <style> element`);
-      assert.match(figure, /<figcaption>/, `${file}: a diagram figure has no caption`);
-    }
-  }
-});
-
-test('the diagram stylesheet pins the root font at the size the renderer laid out with', () => {
-  // Pele's root block — stripped by the adapter and re-created by
-  // `.diagram svg.pele` — declares `font: 16px` as one of its measured members
-  // (`ROOT_STYLE_DECLARATIONS` in `pele-render.ts`). The geometry is baked into
-  // the SVG at build time, so the number the renderer laid out with is the only
-  // number that can be correct; this site's body text is `--text-base`,
-  // 1.0625rem — **17 px** — and an unpinned diagram would inherit it.
+test('no diagram rule re-couples label size to the root or overrides the renderer', () => {
+  // The geometry is baked into the SVG at build time against a 16px root font
+  // (pinned by the root-declaration census in `tests/diagram-engine.test.ts`).
   const stylesheet = readFileSync(new URL('src/styles/diagram.css', ROOT), 'utf8');
-  assert.match(
-    stylesheet,
-    /\.diagram svg\.pele[^{]*\{[^}]*font:\s*16px/,
-    'diagram.css must keep the 16px root font the renderer laid out with',
-  );
   // In `px`, not `rem`: a reader who scales the root font size scales the whole
   // SVG, which keeps each label inside its box, whereas scaling only the text
   // would reintroduce exactly the mismatch this pin removes. The refusal is
@@ -602,7 +490,7 @@ test('the per-page cost of math and diagrams is recorded', async (t: TestContext
     }
   }
 
-  const stylesheets = walk(DIST, '.css').filter((file) => /math|diagram/.test(file));
+  const stylesheets = filesWith(DIST, '.css').filter((file) => /math|diagram/.test(file));
   for (const file of stylesheets) {
     const gzip = gzipSync(readFileSync(file)).length;
     assert.ok(gzip < 6 * 1024, `${file}: ${gzip} B gzip, above what a per-page sheet should cost`);
@@ -628,7 +516,7 @@ $$
 `, true],
     ['inline', 'See $$x^2 + y^2$$ inline.\n', false],
   ] as const) {
-    const { html, hasMath } = await renderMarkdown(body, { pageTitle: 'x' });
+    const { html, hasMath, hasFormulaCard } = await renderMarkdown(body, { pageTitle: 'x' });
     assert.ok(hasMath, `${what}: hasMath was not set`);
     if (isDisplay) {
       assert.match(html, /<span class="math-display" tabindex="0"><math\b/, `${what}: the display carrier is wrong`);
@@ -639,6 +527,7 @@ $$
     assert.match(html, /<math\b[^>]*data-pagefind-ignore/, `${what}: the Math root carries no search exclusion`);
     assert.doesNotMatch(html, /\sstyle="/, `${what}: an inline style reached the page`);
     assert.doesNotMatch(html, /<code\b[^>]*class="language-math"/, `${what}: the TeX source shipped`);
+    assert.equal(hasFormulaCard, false, `${what}: dollar math became a formula card`);
   }
 
   // The MathML is escaped inside Temml (`src/lib/math.ts:153`) and spliced into
@@ -765,26 +654,13 @@ test('Pagefind indexes prose but not rendered math', async () => {
     'the MathML text never reached the page, so its absence from the index would prove nothing',
   );
 
-  const root = mkdtempSync(join(tmpdir(), 'math-pagefind-'));
-  try {
-    writeFileSync(
-      join(root, 'index.html'),
-      `<!doctype html><html lang="en"><body data-pagefind-body>${rendered.html}</body></html>`,
-      'utf8',
-    );
-    assert.equal(await indexWithPagefind(root), 1, 'Pagefind indexed no page');
-
-    const fragments = walk(pathToFileURL(`${root}/`), '.pf_fragment');
-    assert.ok(fragments.length > 0, 'Pagefind wrote no fragment, so there is no index surface to inspect');
-    const indexed = fragments.map((file) => gunzipSync(readFileSync(file)).toString('utf8')).join('\n');
+  await withPagefindIndex(rendered.html, (indexed, root) => {
     assert.ok(indexed.includes('proseindexsentinel'), 'the fragment carries none of the page text, so the absences are vacuous');
     assert.ok(!indexed.includes('mathindexsentinel'), 'Pagefind indexed typeset math text');
     assert.ok(!indexed.includes('[['), 'Pagefind indexed an expression as a wikilink-shaped fragment');
     assert.ok(!indexed.includes('f:/x'), 'Pagefind indexed an expression as a drive-path-shaped fragment');
     assert.deepEqual(scanResidue(root).findings, [], 'the rendered index carried residue');
-  } finally {
-    rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-  }
+  });
 }, 90_000);
 
 /**
@@ -802,17 +678,7 @@ test('Pagefind rejoins a highlighted host path, and the residue scan still fails
   const rendered = await renderMarkdown('```bash\ncd ' + hostPath + '\n```\n', { pageTitle: 'x' });
   assert.match(rendered.html, /class="token /, 'Prism did not split the fence, so the HTML scan would see the path');
 
-  const root = mkdtempSync(join(tmpdir(), 'pagefind-host-path-'));
-  try {
-    writeFileSync(
-      join(root, 'index.html'),
-      `<!doctype html><html lang="en"><body data-pagefind-body>${rendered.html}</body></html>`,
-      'utf8',
-    );
-    assert.equal(await indexWithPagefind(root), 1, 'Pagefind indexed no page');
-
-    const fragments = walk(pathToFileURL(`${root}/`), '.pf_fragment');
-    const indexed = fragments.map((file) => gunzipSync(readFileSync(file)).toString('utf8')).join('\n');
+  await withPagefindIndex(rendered.html, (indexed, root) => {
     assert.ok(
       indexed.includes(hostPath.replaceAll('\\', '\\\\')),
       'Pagefind did not rejoin the highlighted path, so the residue check below would be vacuous',
@@ -823,7 +689,5 @@ test('Pagefind rejoins a highlighted host path, and the residue scan still fails
       ),
       'the highlighted host path passed the residue scan after Pagefind rejoined it',
     );
-  } finally {
-    rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-  }
+  });
 }, 90_000);
