@@ -358,7 +358,10 @@ test('no gate budgets an inner wait longer than its own', () => {
   // broken extractor cannot satisfy one.
   assert.ok(scan.parsed > 500, `only ${scan.parsed} tests were parsed at all, so the window never closed properly`);
   assert.ok(scan.examined.option >= 20, `only ${scan.examined.option} \`timeout:\` options were read`);
-  assert.ok(scan.examined.setTimeout >= 2, `only ${scan.examined.setTimeout} \`setTimeout\` bounds were read`);
+  // The tree holds few \`setTimeout\` bounds after the suite was consolidated, so
+  // this floor only proves the extractor ran; the planted probes below prove it
+  // can flag an oversized bound.
+  assert.ok(scan.examined.setTimeout >= 1, `only ${scan.examined.setTimeout} \`setTimeout\` bounds were read`);
   assert.ok(scan.examined.supportHelper >= 20, `only ${scan.examined.supportHelper} support-helper timeout calls were read`);
   assert.ok(
     scan.examined.callSiteOverride >= 7,
@@ -386,6 +389,32 @@ function probeOverride(name: string, override: number) {
   );
   return scanner.finish();
 }
+
+/** Scan one synthetic test whose body holds a single `setTimeout(…, bound)` under a 120 s budget. */
+function probeSetTimeout(bound: number) {
+  const scanner = createTimeoutBudgetScanner();
+  scanner.addFile(
+    'tests/__timeout_probe__.test.ts',
+    [
+      "test('timer wait', async () => {",
+      `  await new Promise((resolve) => setTimeout(resolve, ${bound}));`,
+      '}, 120_000);',
+    ].join('\n'),
+  );
+  return scanner.finish();
+}
+
+test.each([
+  [119_999, false],
+  [120_000, true],
+  [200_000, true],
+])('a setTimeout bound of %i ms inside a 120 s test is rejected: %s', (bound, rejected) => {
+  const scan = probeSetTimeout(bound);
+  assert.equal(scan.examined.setTimeout, 1, 'the planted setTimeout bound was not read');
+  if (!rejected) return assert.deepEqual(scan.offenders, []);
+  assert.equal(scan.offenders.length, 1);
+  assert.match(scan.offenders[0]!, new RegExp(`waits ${bound} ms inside a 120000 ms budget`));
+});
 
 test.each([
   ['a string-named test, one millisecond under its budget', "'override wait'", 119_999, false],
