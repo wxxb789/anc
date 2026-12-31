@@ -19,7 +19,8 @@
  * extension mappings, which stand in for the host's documented mappings; they
  * do not pretend Chromium consumes the Worker, WASM, and DB from them. Real
  * runtime consumption under the shipped CSP is gated in the browser suite
- * (`tests/preview-limits.test.ts`, `tests/snapshot-runtime.test.ts`).
+ * (`tests/csp-meta.test.ts`, `tests/preview-intent.test.ts`,
+ * `tests/preview-integrity.test.ts`).
  *
  * No Chromium is needed here: every assertion is an HTTP exchange, so this
  * file also runs where the browser suite cannot.
