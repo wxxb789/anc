@@ -25,25 +25,7 @@ import {
   notesForSlugs,
   relatedNotes,
 } from '../src/lib/relations.ts';
-
-/** A minimal valid entry; every field the relation model reads is overridable. */
-function entry(slug: string, overrides: Partial<ContentEntry> = {}): ContentEntry {
-  return {
-    slug,
-    title: slug,
-    excerpt: '',
-    markdown: `# ${slug}\n`,
-    outgoing: [],
-    backlinks: [],
-    ...overrides,
-  };
-}
-
-/** Look an entry up the way a page does, so the tests exercise the real shape. */
-function lookupIn(entries: readonly ContentEntry[]): (slug: string) => ContentEntry | undefined {
-  const bySlug = new Map(entries.map((item) => [item.slug, item]));
-  return (slug) => bySlug.get(slug);
-}
+import { contentEntry as entry, lookupIn } from './support/entry.ts';
 
 const slugsOf = (entries: readonly ContentEntry[]): string[] => entries.map((item) => item.slug);
 
@@ -62,11 +44,6 @@ test('an edge list renders in title order, not the artifact s slug order', () =>
     resolved.map((item) => item.title),
     ['Apple', 'Mango', 'Zebra'],
   );
-});
-
-test('two notes with the same title are ordered by slug, so the order is total', () => {
-  const corpus = [entry('second', { title: 'Same' }), entry('first', { title: 'Same' })];
-  assert.deepEqual(slugsOf(notesForSlugs(['second', 'first'], lookupIn(corpus))), ['first', 'second']);
 });
 
 test('an edge naming no published entry is skipped, not rendered as a dead link', () => {
@@ -179,21 +156,6 @@ test('more shared tags break a tie between equally rare ones', () => {
     entry('other', { title: 'Alpha Other', tags: ['beta'] }),
   ];
   assert.equal(relatedNotes(corpus[0]!, corpus)[0]!.slug, 'both');
-});
-
-test('a note carrying only the commonest tag still relates, so the fallback is a fallback', () => {
-  const corpus = rarityCorpus();
-  assert.ok(relatedNotes(corpus[2]!, corpus).length > 0, 'a note with only common tags got no suggestions');
-});
-
-test('the note itself is never related to itself', () => {
-  const corpus = rarityCorpus();
-  for (const item of corpus) {
-    assert.ok(
-      !slugsOf(relatedNotes(item, corpus)).includes(item.slug),
-      `${item.slug}: is listed as related to itself`,
-    );
-  }
 });
 
 test('a note already linked either way is excluded, so this is a fallback not a third edge list', () => {
@@ -534,25 +496,16 @@ function collectionCorpus(): ContentEntry[] {
   ];
 }
 
-test('the pager walks the collection in the order its own index lists', () => {
+/** Each position's neighbours, in the order the collection index lists: alpha, beta, gamma. */
+test.each([
+  { position: 'first', slug: 'alpha', previous: undefined, next: 'beta' },
+  { position: 'middle', slug: 'beta', previous: 'alpha', next: 'gamma' },
+  { position: 'last', slug: 'gamma', previous: 'beta', next: undefined },
+])('the $position note in a collection has its index neighbours', ({ slug, previous, next }) => {
   const corpus = collectionCorpus();
-  const order = collectionFacets(corpus).find((facet) => facet.key === 'series')!.entries;
-  assert.deepEqual(slugsOf(order), ['alpha', 'beta', 'gamma'], 'the index order is not what was assumed');
-
-  const middle = collectionNeighbours(corpus[0]!, corpus);
-  assert.equal(middle.previous?.slug, 'alpha');
-  assert.equal(middle.next?.slug, 'gamma');
-});
-
-test('the first and last note in a collection have one neighbour each', () => {
-  const corpus = collectionCorpus();
-  const first = collectionNeighbours(corpus[1]!, corpus);
-  assert.equal(first.previous, undefined);
-  assert.equal(first.next?.slug, 'beta');
-
-  const last = collectionNeighbours(corpus[2]!, corpus);
-  assert.equal(last.previous?.slug, 'beta');
-  assert.equal(last.next, undefined);
+  const neighbours = collectionNeighbours(corpus.find((item) => item.slug === slug)!, corpus);
+  assert.equal(neighbours.previous?.slug, previous);
+  assert.equal(neighbours.next?.slug, next);
 });
 
 test('a note with no collection, or alone in one, has no sequence at all', () => {

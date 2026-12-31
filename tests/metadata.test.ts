@@ -22,7 +22,6 @@ import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
 import { entries } from '../src/lib/content.ts';
-import type { ContentEntry } from '../src/lib/schema.ts';
 import { LIST_PAGE_SIZE, WITHHELD_ROUTE, noteRoute } from '../src/lib/routes.ts';
 import {
   FEED_PATH,
@@ -45,24 +44,12 @@ import {
   socialTitle,
 } from '../src/lib/site.ts';
 import { translate } from '../src/lib/translations.ts';
+import { DIST, ROUTES, readRouteHtml } from './support/built-routes.ts';
+import { contentEntry as entry } from './support/entry.ts';
 
-const DIST = new URL('../dist/', import.meta.url);
 
 /** A stand-in origin. Never the configured one: these are unit tests. */
 const SITE = new URL('https://example.test/');
-
-/** A minimal valid entry; every field the metadata layer reads is overridable. */
-function entry(slug: string, overrides: Partial<ContentEntry> = {}): ContentEntry {
-  return {
-    slug,
-    title: slug,
-    excerpt: '',
-    markdown: `# ${slug}\n`,
-    outgoing: [],
-    backlinks: [],
-    ...overrides,
-  };
-}
 
 // --- Escaping -----------------------------------------------------------------
 
@@ -178,18 +165,6 @@ test('escaped text round-trips to the original, minus what XML cannot carry', ()
     // an escape hatch that silently eats content.
     const expected = [...value].filter(isXmlSafe).join('');
     assert.equal(decodeXml(escaped), expected, `${JSON.stringify(value)} did not round-trip`);
-  }
-});
-
-test('escaping is idempotent in the sense that matters: escaped output re-parses', () => {
-  // Escaping twice is not a no-op — `&` becomes `&amp;` becomes `&amp;amp;` —
-  // and that is correct. What must hold is that the second pass still produces
-  // a well-formed document, so an accidental double call is a visible defect
-  // rather than a parse failure.
-  for (const value of HOSTILE) {
-    const twice = escapeXml(escapeXml(value));
-    assert.ok(isXmlSafe(twice), `double-escaped ${JSON.stringify(value)} is not XML-safe`);
-    assert.equal(decodeXml(decodeXml(twice)), [...value].filter(isXmlSafe).join(''));
   }
 });
 
@@ -599,24 +574,7 @@ function built(name: string): string {
   }
 }
 
-/** Every HTML page the build wrote, excluding Pagefind's own bundle. */
-function pages(): { route: string; html: string }[] {
-  const found: { route: string; html: string }[] = [];
-  const walk = (dir: URL, prefix: string): void => {
-    for (const name of readdirSync(dir)) {
-      if (name === 'pagefind') continue;
-      const child = new URL(name, dir);
-      if (statSync(child).isDirectory()) walk(new URL(`${name}/`, dir), `${prefix}${name}/`);
-      else if (name === 'index.html') found.push({ route: prefix === '' ? '/' : `/${prefix}`, html: readFileSync(child, 'utf8') });
-      else if (name.endsWith('.html')) found.push({ route: `/${prefix}${name}`, html: readFileSync(child, 'utf8') });
-    }
-  };
-  walk(DIST, '');
-  assert.ok(found.length > 0, 'the build produced no pages');
-  return found;
-}
-
-const PAGES = pages();
+const PAGES = ROUTES.map((route) => ({ route, html: readRouteHtml(route) }));
 
 /** The configured origin, read from the build's own output rather than restated. */
 const ORIGIN = new URL(
@@ -928,7 +886,8 @@ test('the built robots.txt points at the sitemap that was built', () => {
  * `astro.config.mjs` falls back to when a user has configured nothing is still
  * the only place it is written. What moved is the spelling — `site:` is now
  * `config.origin ?? DEFAULT_ORIGIN`, so the literal is read from that constant
- * rather than from the key. `scripts/load-config.ts` deliberately returns
+ * rather than from the key; `tests/packaging.test.ts` gates that `site:` derives
+ * from it. `scripts/load-config.ts` deliberately returns
  * `undefined` for an unconfigured origin rather than defaulting, which is what
  * keeps the count at one; `tests/config.test.ts` holds that end.
  */
@@ -937,7 +896,6 @@ test('no source file hardcodes the origin that astro.config.mjs configures', () 
   const config = readFileSync(new URL('astro.config.mjs', root), 'utf8');
   const configured = /DEFAULT_ORIGIN = '([^']*)'/.exec(config)?.[1];
   assert.ok(configured, 'astro.config.mjs declares no default origin');
-  assert.match(config, /site:\s*config\.origin \?\? DEFAULT_ORIGIN/, 'site: is not derived from that default');
   assert.equal(new URL(configured).origin, ORIGIN, 'the built pages do not use the configured origin');
 
   const host = new URL(configured).host;

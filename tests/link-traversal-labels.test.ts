@@ -8,31 +8,16 @@ import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
 import { indexCorpus, type CorpusFile } from '../src/lib/link-resolution.ts';
-import { resolveImageTarget, type ImagePublisher } from '../src/lib/media.ts';
 import { resolveLinksIn } from '../scripts/resolve-links.ts';
 import { discover, resolveCorpusLinks } from '../scripts/markdown-to-artifact.ts';
 import { renderMarkdown } from '../src/lib/markdown.ts';
+import { virtualAssetUrl, virtualPublisher } from './support/graph-publisher.ts';
 import { PNG_SECOND } from './support/media.ts';
 import { withScratch, writeTree } from './support/scratch.ts';
 
-const DIAGRAM_URL = `/_assets/${'a'.repeat(64)}-diagram.png`;
+const DIAGRAM_URL = virtualAssetUrl('a', 'diagram.png');
 
-const MEDIA: ReadonlyMap<string, string> = new Map([['assets/diagram.png', DIAGRAM_URL]]);
-
-const publisher: ImagePublisher = {
-  async publish({ notePath, target, isWikilink }) {
-    const resolved = resolveImageTarget(
-      target,
-      notePath,
-      (path) => (MEDIA.has(path) ? path : undefined),
-      isWikilink,
-    );
-    if (resolved.kind === 'external') return { kind: 'external' };
-    if (resolved.kind !== 'local') return { kind: 'failed', reason: resolved.kind };
-    const url = MEDIA.get(resolved.path);
-    return url === undefined ? { kind: 'failed', reason: 'unsupported' } : { kind: 'published', url };
-  },
-};
+const publisher = virtualPublisher(new Map([['assets/diagram.png', DIAGRAM_URL]]));
 
 function makeRunner(corpus: readonly CorpusFile[]) {
   const index = indexCorpus(corpus);

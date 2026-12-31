@@ -17,9 +17,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
@@ -35,6 +33,7 @@ import {
 import { THEME_PRESETS, type ThemePreset } from '../src/lib/themes.ts';
 import { fixedPageLocale, fixedPageProse } from '../src/lib/fixed-pages.ts';
 import { REDIRECT_RULES } from '../src/lib/routes.ts';
+import { withScratchSync, writeText } from './support/scratch.ts';
 
 const SOURCE = fileURLToPath(new URL('../src/lib/translations.ts', import.meta.url));
 
@@ -98,15 +97,6 @@ const NODE_KEYS = ['graphNodeLabel'] as const;
 
 // --- Resolution ----------------------------------------------------------------
 
-test('a document resolves the locale its own language names', () => {
-  assert.equal(translate('en').uncollected, 'Uncollected');
-  assert.equal(translate('zh-CN').uncollected, '未归入合集');
-  // The tag is matched case-insensitively: `zh-cn`, `zh-CN`, and `ZH-CN` are one
-  // language, and BCP 47 says so. An artifact is free to spell it any of those.
-  for (const spelling of ['zh-cn', 'zh-CN', 'ZH-CN']) {
-    assert.equal(translate(spelling).uncollected, '未归入合集', `${spelling} did not resolve`);
-  }
-});
 
 test('404 copy promises no redirect while the route map is empty', () => {
   assert.equal(REDIRECT_RULES.length, 0, 'redirects now ship, so revise the 404 copy and this gate together');
@@ -121,28 +111,32 @@ test('a document with no language falls back to the navigation language', () => 
   assert.equal(translate(undefined).skipToContent, translate('en').skipToContent);
 });
 
-test('an unlisted region falls back to its primary subtag, not to a key name', () => {
-  // `zh-Hans-CN` and `zh-TW` name no locale here. Falling back to `zh` is a
-  // reader seeing Chinese chrome on a Chinese document; falling back to English
-  // is the defect this ticket exists to close, reached from a valid artifact.
-  //
-  // This is what makes the bare `zh` key in `LOCALES` load-bearing rather than a
-  // shadow of `zh-cn`: `translate` reduces to the *primary* subtag, so all three
-  // of these become `zh` and nothing else would catch them. Deleting that key on
-  // a reviewer's advice was tried, and this assertion is what reported it.
-  // `zho` is ISO 639-2/T for the same language, and the schema admits a
-  // three-letter primary subtag — so it is a spelling a valid artifact can
-  // carry, and without its own key it resolved to English chrome on a Chinese
-  // document. It also made the built-output gate self-contradictory, because
-  // that gate picks "the other locale" by `startsWith('zh')`.
-  for (const tag of ['zh-Hans-CN', 'zh-TW', 'zh-Hant', 'zho', 'zho-Hans', 'ZHO']) {
-    assert.equal(translate(tag).uncollected, '未归入合集', `${tag} did not resolve to a zh locale`);
-  }
-  // A language with no locale at all resolves to the navigation language rather
-  // than throwing or rendering an empty string. The schema admits any BCP 47
-  // tag, so this is reachable from a valid artifact.
-  assert.equal(translate('fr').uncollected, translate(NAV_LANGUAGE).uncollected);
-  assert.equal(translate('de-AT').skipToContent, translate(NAV_LANGUAGE).skipToContent);
+/**
+ * Which locale each tag a valid artifact can carry resolves to.
+ *
+ * BCP 47 tags are case-insensitive. A tag naming no locale here falls back by
+ * *primary* subtag — `zh-TW` is a reader seeing Chinese chrome on a Chinese
+ * document — which makes the bare `zh` key in `LOCALES` load-bearing. `zho` is
+ * ISO 639-2/T for the same language and needs its own key; without it a valid
+ * artifact resolved to English chrome on a Chinese document. A language with no
+ * locale at all resolves to the navigation language.
+ */
+test.each([
+  ['en', 'en'],
+  ['zh-CN', 'zh-CN'],
+  ['zh-cn', 'zh-CN'],
+  ['ZH-CN', 'zh-CN'],
+  ['zh-Hans-CN', 'zh-CN'],
+  ['zh-TW', 'zh-CN'],
+  ['zh-Hant', 'zh-CN'],
+  ['zho', 'zh-CN'],
+  ['zho-Hans', 'zh-CN'],
+  ['ZHO', 'zh-CN'],
+  ['fr', NAV_LANGUAGE],
+  ['de-AT', NAV_LANGUAGE],
+])('a document tagged %s resolves the %s chrome', (tag, locale) => {
+  const expected = locale.startsWith('zh') ? '未归入合集' : 'Uncollected';
+  assert.equal(translate(tag).uncollected, expected, `${tag} did not resolve`);
 });
 
 /**
@@ -438,15 +432,19 @@ test('a locale missing a key, or carrying an unknown one, fails type checking', 
   const marker = "  uncollected: 'Uncollected',\n";
   assert.ok(source.includes(marker), 'the mutation target is not in translations.ts');
 
-  const scratch = mkdtempSync(join(tmpdir(), 'tk16-contract-'));
-  writeFileSync(
-    join(scratch, 'themes.ts'),
-    readFileSync(fileURLToPath(new URL('../src/lib/themes.ts', import.meta.url)), 'utf8'),
-    'utf8',
-  );
-  const compile = (name: string, contents: string) => {
-    const file = join(scratch, name);
-    writeFileSync(file, contents, 'utf8');
+  // The unmutated copy is the control: without it the failures below prove only
+  // that the harness reports errors, not that the mutation caused them. All three
+  // are roots of one program, so `tsc` starts once and each diagnostic names the
+  // copy it belongs to.
+  const copies = {
+    clean: source,
+    missing: source.replace(marker, ''),
+    extra: source.replace(marker, `${marker}  notAKey: 'x',\n`),
+  };
+
+  withScratchSync('tk16-contract-', (scratch) => {
+    writeText(scratch, 'themes.ts', readFileSync(new URL('../src/lib/themes.ts', import.meta.url), 'utf8'));
+    const files = Object.entries(copies).map(([name, contents]) => writeText(scratch, `${name}.ts`, contents));
     const result = spawnSync(
       process.execPath,
       [
@@ -461,35 +459,23 @@ test('a locale missing a key, or carrying an unknown one, fails type checking', 
         '--moduleResolution',
         'bundler',
         '--allowImportingTsExtensions',
-        file,
+        // The contract needs no DOM, and checking the libraries is most of the cost.
+        '--lib',
+        'esnext',
+        '--skipLibCheck',
+        ...files,
       ],
       { encoding: 'utf8' },
     );
-    return { status: result.status, output: `${result.stdout}${result.stderr}` };
-  };
+    const output = `${result.stdout}${result.stderr}`;
+    const errorsIn = (name: keyof typeof copies): string =>
+      output.split(/\r?\n(?=\S)/).filter((diagnostic) => diagnostic.includes(`${name}.ts(`)).join('\n');
 
-  try {
-    // Unmutated first. Without this the two failures below prove only that the
-    // harness reports errors, not that the mutation caused them — the trap this
-    // repository has hit before, where "found nothing" and "could not look"
-    // report the same way.
-    const clean = compile('clean.ts', source);
-    assert.equal(clean.status, 0, `the unmutated contract does not compile:\n${clean.output}`);
-
-    const missing = compile('missing.ts', source.replace(marker, ''));
-    assert.notEqual(missing.status, 0, 'a locale missing a key compiled clean');
-    assert.match(
-      missing.output,
-      /uncollected/,
-      `the failure does not name the missing key:\n${missing.output}`,
-    );
-
-    const extra = compile('extra.ts', source.replace(marker, `${marker}  notAKey: 'x',\n`));
-    assert.notEqual(extra.status, 0, 'a locale carrying an unknown key compiled clean');
-    assert.match(extra.output, /notAKey/, `the failure does not name the unknown key:\n${extra.output}`);
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
+    assert.notEqual(result.status, 0, 'neither mutated copy was refused');
+    assert.equal(errorsIn('clean'), '', `the unmutated contract does not compile:\n${output}`);
+    assert.match(errorsIn('missing'), /uncollected/, `a locale missing a key compiled clean:\n${output}`);
+    assert.match(errorsIn('extra'), /notAKey/, `a locale carrying an unknown key compiled clean:\n${output}`);
+  });
 }, 120_000);
 
 /**

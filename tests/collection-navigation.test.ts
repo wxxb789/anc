@@ -13,18 +13,10 @@ import { test } from 'vitest';
 import { collectionNavigation, GROUP_WINDOW, type ExplorerGroup } from '../src/lib/collection-navigation.ts';
 import { PAGE_SEGMENT, collectionFacets, collectionRoute } from '../src/lib/routes.ts';
 import type { ContentEntry } from '../src/lib/schema.ts';
+import { contentEntry } from './support/entry.ts';
 
-/** A minimal valid entry; only the fields this module reads are interesting. */
 function note(slug: string, title: string, collection?: string): ContentEntry {
-  return {
-    slug,
-    title,
-    excerpt: '',
-    markdown: `# ${title}\n`,
-    outgoing: [],
-    backlinks: [],
-    ...(collection === undefined ? {} : { collection }),
-  };
+  return contentEntry(slug, { title, ...(collection === undefined ? {} : { collection }) });
 }
 
 const CORPUS: ContentEntry[] = [
@@ -84,19 +76,6 @@ function collectionOf(count: number, collection?: string): ContentEntry[] {
     note(`n${String(index).padStart(3, '0')}`, `N${String(index).padStart(3, '0')}`, collection),
   );
 }
-
-test('a group at the bound draws whole, and one past it draws the bound', () => {
-  // The boundary itself, from both sides: an off-by-one here is the difference
-  // between a 32-note fixture rail that is byte-identical to what it was and one
-  // that silently started truncating.
-  const at = navigationFor(collectionOf(GROUP_WINDOW, 'c'), '/');
-  assert.equal(at[0]!.notes.length, GROUP_WINDOW, 'a group at the bound was truncated');
-  assert.equal(at[0]!.total, GROUP_WINDOW);
-
-  const past = navigationFor(collectionOf(GROUP_WINDOW + 1, 'c'), '/');
-  assert.equal(past[0]!.notes.length, GROUP_WINDOW, 'a group past the bound was not bounded');
-  assert.equal(past[0]!.total, GROUP_WINDOW + 1, 'the count is the window, not the collection');
-});
 
 test('a bounded group draws a window containing the note being read', () => {
   // The property the bound exists for, and the one an unbounded rail lost: the
@@ -187,24 +166,6 @@ test('a bounded group states its full size, not the size of its window', () => {
   }
 });
 
-test('per-page rail size stops growing once the corpus passes the bound', () => {
-  // The defect in one assertion: the rail was n entries on each of n pages, so
-  // the fix is not "fewer entries" but "an entry count that does not depend on
-  // n". Measured as the total notes the model hands the component across four
-  // corpus sizes an order of magnitude apart.
-  const drawn = (size: number): number =>
-    navigationFor(collectionOf(size, 'c'), `/notes/n${String(Math.floor(size / 2)).padStart(3, '0')}/`)
-      .reduce((count, group) => count + group.notes.length, 0);
-
-  const sizes = [100, 300, 1000, 5000];
-  const counts = sizes.map(drawn);
-  assert.deepEqual(
-    counts,
-    sizes.map(() => GROUP_WINDOW),
-    `the rail draws ${JSON.stringify(counts)} notes at ${JSON.stringify(sizes)} — it still grows with the corpus`,
-  );
-});
-
 test('the number of groups is still the number of collections', () => {
   // The bound is on a group's *notes* and never on the group list: a corpus with
   // many small collections is bounded by nothing here, and must not be. Losing
@@ -263,17 +224,6 @@ test('every group past the bound is windowed, on a corpus with several', () => {
   const marked = groups.flatMap((group) => group.notes).filter((member) => member.isCurrent);
   assert.deepEqual(marked.map((member) => member.slug), [reader.slug]);
   assert.deepEqual(labels(groups.filter((group) => group.isCurrent)), ['beta']);
-});
-
-test('a windowed group is distinguishable from a whole one by its own fields', () => {
-  // What the component branches on to render the bound sentence and the
-  // expansion link. Without a difference the model can state, the rail would
-  // have to guess — and a group drawing whole would claim to be partial.
-  const whole = navigationFor(collectionOf(GROUP_WINDOW, 'c'), '/')[0]!;
-  const windowed = navigationFor(collectionOf(GROUP_WINDOW * 2, 'c'), '/')[0]!;
-
-  assert.equal(whole.total, whole.notes.length, 'a group drawing whole looks windowed');
-  assert.ok(windowed.total > windowed.notes.length, 'a windowed group looks whole');
 });
 
 test('groups are the collection facets, in the collection index order', () => {

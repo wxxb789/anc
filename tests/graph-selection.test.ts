@@ -18,9 +18,7 @@
  * - a local edge list restricted to a center-only star or reversed.
  */
 
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
@@ -29,10 +27,10 @@ import { tagFacets } from '../src/lib/routes.ts';
 import { GLOBAL_NODE_LIMIT, selectGlobal, selectLocal, type SelectionEdge } from '../src/lib/graph-selection.ts';
 import { globalGraph, localGraph, type Graph } from '../src/lib/graph.ts';
 import type { NoteSummary } from '../src/lib/snapshot-queries.ts';
-import { globalGraph as workerGlobal, localGraph as workerLocal, type SnapshotDb } from '../src/lib/snapshot-operations.ts';
+import { globalGraph as workerGlobal, localGraph as workerLocal } from '../src/lib/snapshot-operations.ts';
 import { NAV_LANGUAGE } from '../src/lib/translations.ts';
-import { writeSnapshot } from '../scripts/write-snapshot.ts';
-import { DatabaseSync } from '../src/lib/sqlite.ts';
+import { contentEntry as entry, lookupIn, withBacklinks } from './support/entry.ts';
+import { openSyntheticSnapshot as snapshotDatabase } from './support/snapshot-db.ts';
 
 const artifact: ContentArtifact = validateArtifact(
   JSON.parse(readFileSync(new URL('./fixtures/valid-corpus.json', import.meta.url), 'utf8')),
@@ -67,33 +65,6 @@ function directedFromGraph(graph: Graph): SelectionEdge[] {
   return edges.sort((a, b) => (a.from !== b.from ? (a.from < b.from ? -1 : 1) : a.to < b.to ? -1 : 1));
 }
 
-/** A minimal valid entry. The relation lists are completed by `withBacklinks`. */
-function entry(slug: string, overrides: Partial<ContentEntry> = {}): ContentEntry {
-  return {
-    slug,
-    title: slug,
-    excerpt: '',
-    markdown: `# ${slug}\n`,
-    outgoing: [],
-    backlinks: [],
-    ...overrides,
-  };
-}
-
-/**
- * Complete both halves of every edge, the way the exporter does.
- *
- * The entries' own relation lists are the fixture's authority; deriving the
- * inverse keeps a hand-authored corpus valid for `validateArtifact` and means
- * the expected sides below can be listed without touching the module.
- */
-function withBacklinks(entries: readonly ContentEntry[]): ContentEntry[] {
-  return entries.map((item) => ({
-    ...item,
-    backlinks: entries.filter((other) => other.outgoing.includes(item.slug)).map((other) => other.slug).sort(),
-  }));
-}
-
 /** Every authored directed edge, in artifact order. */
 function directedEdges(entries: readonly ContentEntry[]): SelectionEdge[] {
   return entries.flatMap((item) => item.outgoing.map((target) => ({ from: item.slug, to: target })));
@@ -102,26 +73,6 @@ function directedEdges(entries: readonly ContentEntry[]): SelectionEdge[] {
 /** The three fields relationship surfaces carry, with the stored language fallback. */
 function identity(node: { slug: string; title: string; language?: string }): NoteSummary {
   return { slug: node.slug, title: node.title, language: node.language ?? NAV_LANGUAGE };
-}
-
-function lookupIn(entries: readonly ContentEntry[]): (slug: string) => ContentEntry | undefined {
-  const bySlug = new Map(entries.map((item) => [item.slug, item]));
-  return (slug) => bySlug.get(slug);
-}
-
-/** A real snapshot of a synthetic corpus, opened read-only through the adapter. */
-function snapshotDatabase(entries: readonly ContentEntry[]): { db: SnapshotDb; close: () => void } {
-  const directory = mkdtempSync(join(tmpdir(), 'anc-graph-synthetic-'));
-  const path = join(directory, 'site.sqlite');
-  writeSnapshot(validateArtifact({ version: 1, entries: [...entries] }, 'synthetic graph corpus'), path);
-  const database = new DatabaseSync(path, { readOnly: true });
-  return {
-    db: { select: (sql, params) => database.prepare(sql).all(...((params ?? []) as never[])) as Record<string, unknown>[] },
-    close: () => {
-      database.close();
-      rmSync(directory, { recursive: true, force: true });
-    },
-  };
 }
 
 /* -------------------------------------------- the one parity comparison -- */
@@ -412,106 +363,53 @@ test('a tag filter ranks its members, excludes outside endpoints, and keeps isol
   }
 });
 
-/**
- * The tag path applies the same bound, ranking before slicing.
- *
- * Every fixture tag is smaller than `GLOBAL_NODE_LIMIT`, so the corpus gate
- * above never exercises `omitted` or the slice. This synthetic tag is wider
- * than the bound and its two hubs sort after every filler in SQL/artifact
- * order, so a slice taken before the ranking drops both hubs.
- */
-test('a tag larger than the global bound ranks before it slices inside the tag', () => {
-  const fillers = Array.from({ length: GLOBAL_NODE_LIMIT + 3 }, (_, index) =>
-    entry(`note-${String(index).padStart(2, '0')}`, {
-      title: `Note ${String(index).padStart(2, '0')}`,
-      tags: ['wide'],
-    }),
-  );
-  const corpus = withBacklinks([
-    ...fillers,
-    entry('zeta-hub-a', { title: 'Zeta Hub A', tags: ['wide'], outgoing: ['note-00', 'note-04'] }),
-    entry('zeta-hub-b', { title: 'Zeta Hub B', tags: ['wide'], outgoing: ['note-01', 'note-02', 'note-03'] }),
-  ]);
-  const expectedFirstTwo = ['zeta-hub-b', 'zeta-hub-a'];
-  const edges = directedEdges(corpus);
-
-  const shared = selectGlobal(corpus, edges);
-  assert.deepEqual(
-    shared.nodes.slice(0, 2).map((node) => node.slug),
-    expectedFirstTwo,
-    'the shared selection ranked a filler above a hub',
-  );
-  assert.equal(shared.nodes.length, GLOBAL_NODE_LIMIT, 'the shared selection drew a different bound');
-  assert.equal(shared.omitted, 5, 'the shared selection omitted a different count');
-  assert.equal(shared.nodes.at(-1)!.slug, 'note-57', 'the shared truncation point is not the ranked tail');
-
-  const { db, close } = snapshotDatabase(corpus);
-  try {
-    const worker = workerGlobal(db, 'wide');
-    assertSameSelection(
-      worker,
-      { nodes: shared.nodes.map(identity), edges: shared.edges, omitted: shared.omitted },
-      'the wide tag',
-    );
-    assert.deepEqual(
-      worker.nodes.slice(0, 2).map((node) => node.slug),
-      expectedFirstTwo,
-      'the Worker sliced the tag order before ranking',
-    );
-    assert.equal(worker.nodes.at(-1)!.slug, 'note-57', 'the Worker truncation point is not the ranked tail');
-    assert.equal(
-      worker.nodes.length + worker.omitted,
-      GLOBAL_NODE_LIMIT + 5,
-      'drawn + omitted is not the tag member count',
-    );
-  } finally {
-    close();
-  }
-});
-
 /* ------------------------------------------- the goal's named defects -- */
 
 /**
- * A limit applied before ranking, caught on all three paths.
+ * A limit applied before ranking, caught on every path.
  *
- * 61 fillers come first in canonical slug order and two hubs sort after every
- * one of them, so `candidates.slice(0, 60)` — what a pre-ranking limit does to
- * the SQL/artifact order — keeps `note-00` and `note-01` and drops both hubs.
- * The hubs carry the corpus' only edges, so ranking puts them first; the drawn
- * count and the truncation point are both exact, so a slice that happened to
- * keep one hub but not the other also fails.
+ * The fillers come first in canonical slug order and two hubs sort after every
+ * one of them, so a slice taken in SQL/artifact order drops both hubs. The hubs
+ * carry the corpus' only edges, so ranking puts them first; the drawn count and
+ * the truncation point are both exact. The tag row exercises the tag-filtered
+ * degree path, the other the global one, which the build also takes.
  */
-test('the global bound ranks before it slices, keeping the two late-slug hubs', () => {
-  const fillers = Array.from({ length: GLOBAL_NODE_LIMIT + 1 }, (_, index) =>
-    entry(`note-${String(index).padStart(2, '0')}`, { title: `Note ${String(index).padStart(2, '0')}` }),
-  );
+const RANK_BEFORE_SLICE = [
+  { name: 'inside a tag larger than the bound', tag: 'wide', fillers: GLOBAL_NODE_LIMIT + 3, omitted: 5 },
+  { name: 'across the whole corpus', tag: undefined, fillers: GLOBAL_NODE_LIMIT + 1, omitted: 3 },
+] as const;
+
+test.each(RANK_BEFORE_SLICE)('the global bound ranks before it slices $name', ({ tag, fillers, omitted }) => {
+  const tags = tag === undefined ? {} : { tags: [tag] };
+  const pad = (index: number) => String(index).padStart(2, '0');
   const corpus = withBacklinks([
-    ...fillers,
-    entry('zeta-hub-a', { title: 'Zeta Hub A', outgoing: ['note-00', 'note-01'] }),
-    entry('zeta-hub-b', { title: 'Zeta Hub B', outgoing: ['note-02', 'note-03', 'note-04'] }),
+    ...Array.from({ length: fillers }, (_, index) => entry(`note-${pad(index)}`, { title: `Note ${pad(index)}`, ...tags })),
+    entry('zeta-hub-a', { title: 'Zeta Hub A', ...tags, outgoing: ['note-00', 'note-01'] }),
+    entry('zeta-hub-b', { title: 'Zeta Hub B', ...tags, outgoing: ['note-02', 'note-03', 'note-04'] }),
   ]);
-  const expectedFirstTwo = ['zeta-hub-b', 'zeta-hub-a'];
-  const edges = directedEdges(corpus);
+  const assertRanked = (slugs: readonly string[], dropped: number, path: string) => {
+    assert.deepEqual(slugs.slice(0, 2), ['zeta-hub-b', 'zeta-hub-a'], `${path}: a filler ranked above a hub`);
+    assert.equal(slugs.length, GLOBAL_NODE_LIMIT, `${path}: drew a different bound`);
+    assert.equal(dropped, omitted, `${path}: omitted a different count`);
+    assert.equal(slugs.at(-1), 'note-57', `${path}: the truncation point is not the ranked tail`);
+  };
 
-  const shared = selectGlobal(corpus, edges);
-  assert.deepEqual(shared.nodes.slice(0, 2).map((node) => node.slug), expectedFirstTwo, 'the shared selection ranked an edge-less filler above a hub');
-  assert.equal(shared.nodes.length, GLOBAL_NODE_LIMIT, 'the shared selection drew a different bound');
-  assert.equal(shared.omitted, 3, 'the shared selection omitted a different count');
-  assert.equal(shared.nodes.at(-1)!.slug, 'note-57', 'the shared truncation point is not the ranked tail');
-
-  const built = globalGraph(corpus);
-  assert.deepEqual(built.nodes.slice(0, 2).map((node) => node.entry.slug), expectedFirstTwo, 'the build drew the artifact order rather than the ranking');
-  assert.equal(built.nodes.length, GLOBAL_NODE_LIMIT);
-  assert.equal(built.omitted, 3);
-  assert.equal(built.nodes.at(-1)!.entry.slug, 'note-57');
+  const shared = selectGlobal(corpus, directedEdges(corpus));
+  assertRanked(shared.nodes.map((node) => node.slug), shared.omitted, 'shared selection');
+  if (tag === undefined) {
+    const built = globalGraph(corpus);
+    assertRanked(built.nodes.map((node) => node.entry.slug), built.omitted, 'build');
+  }
 
   const { db, close } = snapshotDatabase(corpus);
   try {
-    const worker = workerGlobal(db);
-    assert.deepEqual(worker.nodes.slice(0, 2).map((node) => node.slug), expectedFirstTwo, 'the Worker drew the SQL order rather than the ranking');
-    assert.equal(worker.nodes.length, GLOBAL_NODE_LIMIT);
-    assert.equal(worker.omitted, 3);
-    assert.equal(worker.nodes.at(-1)!.slug, 'note-57');
+    const worker = workerGlobal(db, tag);
+    assertRanked(worker.nodes.map((node) => node.slug), worker.omitted, 'Worker');
+    assertSameSelection(
+      worker,
+      { nodes: shared.nodes.map(identity), edges: shared.edges, omitted: shared.omitted },
+      'Worker against the shared selection',
+    );
   } finally {
     close();
   }
