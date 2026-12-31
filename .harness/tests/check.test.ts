@@ -91,7 +91,8 @@ test('--json emits one object with the documented schema', () => {
 });
 
 test('main() prints the JSON report under --json', { timeout: 240_000 }, async () => {
-  const run = await runMainInProcess(['--json', '--group', 'fast']);
+  // `CI` keeps this run out of the developer's own verdict cache.
+  const run = await runMainInProcess(['--json', '--group', 'fast'], { ...process.env, CI: '1' });
   const payload = JSON.parse(run.stdout) as { schema_version: number; checks: Record<string, unknown>[] };
   assert.equal(payload.schema_version, 1);
   assert.deepEqual(payload.checks.map((check) => check['id']), ['lint', 'eol', 'lockfile-hygiene', 'source-loc']);
@@ -122,7 +123,8 @@ test('malformed invocations print usage to stderr and exit 2 in-process without 
   const list = await runMainInProcess(['--list']);
   assert.equal(list.status, 0, '--list alone must succeed');
   assert.equal(list.stdout.trim(), formatList());
-  assert.deepEqual(parseArguments([]), { kind: 'run', options: { group: 'ci', json: false } });
+  assert.deepEqual(parseArguments([]), { kind: 'run', options: { group: 'ci', json: false, full: false } });
+  assert.deepEqual(parseArguments(['--full']), { kind: 'run', options: { group: 'ci', json: false, full: true } });
 });
 
 test('a missing required executable is a harness error (exit 2), not a failed check', async () => {

@@ -37,10 +37,18 @@ interface BunSpawnSyncResultLike {
 }
 
 interface BunGlobLike {
+  match(path: string): boolean;
   scanSync(options?: { cwd?: string; dot?: boolean; onlyFiles?: boolean }): IterableIterator<string>;
 }
 
+interface BunTranspilerLike {
+  transformSync(source: string): string;
+  scanImports(source: string): { readonly path: string; readonly kind: string }[];
+}
+
 declare const Bun: {
+  readonly version: string;
+  Transpiler: new (options: { loader: 'ts' | 'js' }) => BunTranspilerLike;
   which(command: string, options?: { PATH?: string; cwd?: string }): string | null;
   file(path: string): BunFileLike;
   spawn(cmd: readonly string[], options?: BunSpawnOptionsLike): BunSubprocessLike;
