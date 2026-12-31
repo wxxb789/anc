@@ -78,11 +78,17 @@ interface Module {
   readonly enumeratesRepository: boolean;
 }
 
+/** Listed in the index but gone from the working tree: an unstaged deletion. */
+const isDeleted = (snapshot: Snapshot, path: string) => snapshot.get(path)?.endsWith(':deleted') ?? false;
+
 function readModule(root: string, path: string, snapshot: Snapshot, directories: ReadonlySet<string>): Module | undefined {
-  const source = readFileSync(join(root, path), 'utf8');
-  let code = source;
+  let source: string;
+  let code: string;
   let specifiers: string[];
   try {
+    // A module deleted (or replaced) since the snapshot cannot be scanned, so whatever imports it is uncacheable.
+    source = readFileSync(join(root, path), 'utf8');
+    code = source;
     if (path.endsWith('.astro')) {
       specifiers = [...source.matchAll(ASTRO_IMPORT)].map((match) => match[1]!);
     } else {
@@ -99,7 +105,9 @@ function readModule(root: string, path: string, snapshot: Snapshot, directories:
   for (const specifier of specifiers) {
     if (!specifier.startsWith('.')) continue;
     const target = posix.join(from, specifier.split('?')[0]!);
-    const found = EXTENSIONS.map((extension) => `${target}${extension}`).find((candidate) => snapshot.has(candidate));
+    const found = EXTENSIONS.map((extension) => `${target}${extension}`).find(
+      (candidate) => snapshot.has(candidate) && !isDeleted(snapshot, candidate),
+    );
     if (found === undefined) return undefined;
     imports.push(found);
   }
@@ -181,7 +189,9 @@ export function testInputs(
     return { tier: 'closure', paths: [...paths] };
   }
 
-  return new Map(selectPaths(snapshot, ['tests/**/*.test.ts']).map((file) => [file, inputsOf(file)]));
+  // A deleted test file is no longer part of the suite: Vitest will not find it, so it is neither run nor keyed.
+  const files = selectPaths(snapshot, ['tests/**/*.test.ts']).filter((file) => !isDeleted(snapshot, file));
+  return new Map(files.map((file) => [file, inputsOf(file)]));
 }
 
 interface PassRecord {

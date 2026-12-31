@@ -154,6 +154,15 @@ for (const [what, edit, miss] of EDITS) {
   });
 }
 
+test('the harness is in every key, even one whose globs do not reach it', { timeout: 60_000 }, async () => {
+  // `SPEC` includes `**`, so the row above would pass without the harness rule.
+  const { root, probe, check } = await cachedRepository({ include: ['a.txt'], tools: ['deps'] });
+  write(root, { '.harness/lib/x.ts': '// changed\n' });
+  const next = await verify(root, check);
+  assert.equal(probe.runs, 2);
+  assert.equal(next.cached, undefined);
+});
+
 /** Ways of asking for a run that must not be answered from the cache. */
 const BYPASSES: readonly (readonly [string, { args?: readonly string[]; env?: NodeJS.ProcessEnv }])[] = [
   ['CI=1', { env: { CI: '1' } }],
@@ -374,6 +383,25 @@ for (const [what, edit, expected] of SELECTIONS) {
     assert.deepEqual(next.ran, [...expected].sort());
     assert.equal(next.status, 'PASS');
     assert.equal(next.cached !== undefined, expected.length === 0);
+  });
+}
+
+/**
+ * Unstaged deletions: a deleted test file leaves the suite rather than being
+ * named to the runner, and a test whose import was deleted cannot be keyed.
+ */
+const DELETIONS: readonly (readonly [string, string, readonly string[]])[] = [
+  ['a test file', 'tests/named.test.ts', ['tests/listing.test.ts']],
+  ['an imported module', 'src/pure.ts', ['tests/pure.test.ts', ...PRODUCT]],
+];
+
+for (const [what, path, expected] of DELETIONS) {
+  test(`deleting ${what} reruns exactly the files that depend on it`, { timeout: 120_000 }, async () => {
+    const { root, run } = await primed();
+    rmSync(join(root, path));
+    const next = await run();
+    assert.deepEqual(next.ran, [...expected].sort());
+    assert.equal(next.status, 'PASS', next.detail);
   });
 }
 
