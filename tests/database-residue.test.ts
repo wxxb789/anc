@@ -114,7 +114,10 @@ const HOME = 'absolute home-directory path';
  * changes.
  *
  * So the fixture is grown a row at a time and each row is kept only if the file
- * still contains no byte the rule can match. What it asserts about itself is
+ * still contains no byte the rule can match. The offsets are walked in the
+ * widest stride that cannot step over a split, because each probe is a write
+ * transaction (about 10 ms on Windows) and one-byte steps took hundreds of them.
+ * What it asserts about itself is
  * then a measurement rather than a belief, which is the mitigation lesson 5
  * asks for from a constructed fixture.
  *
@@ -148,8 +151,11 @@ test('a marker split across an overflow-page boundary fails the scan', () => {
   const insert = database.prepare('INSERT INTO notes VALUES(?)');
   const bytesMatchRule = (): boolean => rule.test(readFileSync(path).toString('utf8'));
 
+  // A page boundary splits the rule's match for every offset in a window one
+  // shorter than the match, so a stride of that width cannot skip the window.
+  const stride = rule.exec(marker)![0].length - 1;
   let kept = 0;
-  for (let at = 100; at < total - marker.length - 100 && kept < 1; at += 1) {
+  for (let at = 100; at < total - marker.length - 100 && kept < 1; at += stride) {
     // Padded with spaces, not letters: the rule carries a `(?<![A-Za-z])`
     // lookbehind, so `xxx/home/someone/` does not match it and a fixture
     // built that way would measure its own padding.

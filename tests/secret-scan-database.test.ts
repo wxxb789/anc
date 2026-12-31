@@ -69,10 +69,12 @@ test('credentials no byte read can spell are found through the row projection, a
     database.exec('CREATE TABLE notes(markdown TEXT)');
 
     // A value split across an overflow-page pointer, found by measurement: a row
-    // is kept only when no byte of the file spells the credential.
+    // is kept only when no byte of the file spells the credential. A boundary
+    // splits it for every offset in a window `length - 1` wide, so that stride
+    // cannot skip the window, and each skipped probe saves a write transaction.
     const insert = database.prepare('INSERT INTO notes VALUES (?)');
     let accepted = false;
-    for (let at = 100; at < total - PAT_A.length - 100 && !accepted; at += 1) {
+    for (let at = 100; at < total - PAT_A.length - 100 && !accepted; at += PAT_A.length - 1) {
       insert.run(' '.repeat(at) + PAT_A + ' '.repeat(total - at - PAT_A.length));
       accepted = !readFileSync(path).includes(PAT_A);
       if (!accepted) database.exec('DELETE FROM notes');

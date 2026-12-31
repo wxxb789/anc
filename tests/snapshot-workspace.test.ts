@@ -29,6 +29,13 @@ import { useScratch, writeText } from './support/scratch.ts';
 
 const scratch = useScratch('anc-workspace-');
 
+/**
+ * `defineConfig` returns its argument, and importing the real `astro/config`
+ * loads the whole of Astro into this worker: seconds of the run for an identity
+ * function that the property under test never calls through.
+ */
+vi.mock('astro/config', () => ({ defineConfig: (config: unknown) => config }));
+
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();

@@ -99,6 +99,11 @@ export default getViteConfig({
     // one process per file. `tests/markdown.test.ts` depends on it: Prism's
     // grammar registry is a process-wide singleton, and its determinism gate
     // deliberately contaminates that registry.
+    //
+    // A second project running the files that touch no global state with
+    // `isolate: false` or `pool: 'threads'` was measured and not adopted: the
+    // same total CPU time as forked, isolated workers, so the split would buy a
+    // hand-kept file list and nothing else.
     isolate: true,
     server: {
       deps: {

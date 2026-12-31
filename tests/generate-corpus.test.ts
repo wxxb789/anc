@@ -130,12 +130,12 @@ test.concurrent('the default corpus reproduces the recorded golden digest byte f
 });
 
 test.concurrent('the sparse topology caps every note at two links and flattens the skewed graph', async () => {
-  const sparse = await write({ notes: 120, seed: 7, topology: 'sparse' });
-  const skewed = await write({ notes: 120, seed: 7 });
+  const sparse = await write({ notes: 60, seed: 7, topology: 'sparse' });
+  const skewed = await write({ notes: 60, seed: 7 });
 
   const sparseCounts = notesOf(sparse.files).map(([, text]) => outgoingLinks(text).length);
   const skewedCounts = notesOf(skewed.files).map(([, text]) => outgoingLinks(text).length);
-  assert.equal(sparseCounts.length, 120, 'the sparse corpus is not the size it was generated at');
+  assert.equal(sparseCounts.length, 60, 'the sparse corpus is not the size it was generated at');
 
   // Every note links one or two others, and no note is a hub. The lower bound
   // is asserted too: the constant-out-degree version of this corpus would
@@ -161,18 +161,20 @@ test.concurrent('the sparse topology caps every note at two links and flattens t
     `sparse has ${total(sparseCounts)} links and skewed ${total(skewedCounts)}; sparse is not the flatter graph`,
   );
 
-  assertPartition(sparse.result, 120);
+  assertPartition(sparse.result, 60);
 });
 
 test.concurrent('metadata gives every note tags, an alias, and a mixed-script heading every 25th', async () => {
-  const first = await write({ notes: 200, seed: 7, metadata: true });
-  const second = await write({ notes: 200, seed: 7, metadata: true });
+  // A hundred notes: four every-25th headings, and enough draws for the 4%
+  // withheld rate to land at least once (both asserted below).
+  const first = await write({ notes: 100, seed: 7, metadata: true });
+  const second = await write({ notes: 100, seed: 7, metadata: true });
 
   const notes = notesOf(first.files);
-  assert.equal(notes.length, 200, 'the metadata corpus is not the size it was generated at');
+  assert.equal(notes.length, 100, 'the metadata corpus is not the size it was generated at');
 
   let withheld = 0;
-  let mixedTitles = 0;
+  const mixedTitles: number[] = [];
   const aliases = new Set<string>();
   for (const [path, text] of notes) {
     const front = /^---\n([\s\S]*?)\n---\n/.exec(text)?.[1];
@@ -192,20 +194,21 @@ test.concurrent('metadata gives every note tags, an alias, and a mixed-script he
     aliases.add(alias!);
 
     if (/^publish: false$/m.test(front!)) withheld += 1;
-    if (/^# .*[\u4e00-\u9fff]/mu.test(text)) mixedTitles += 1;
+    if (/^# .*[\u4e00-\u9fff]/mu.test(text)) mixedTitles.push(Number(alias));
   }
 
   // Non-vacuity for the withheld half: the 4% draw has to have produced at
   // least one, or "withheld notes still carry publish: false" is about no note.
   assert.ok(withheld > 0, 'no withheld note was generated, so the exclusion check is vacuous');
   assert.equal(withheld, first.result.withheld, 'files with publish: false disagree with the returned count');
-  assertPartition(first.result, 200);
-  assert.equal(
-    mixedTitles,
-    200 / 25,
-    'the mixed-script heading count is not the one the every-25th rule predicts',
+  assertPartition(first.result, 100);
+  // The indices, not their number: another stride can yield the same count.
+  assert.deepEqual(
+    mixedTitles.sort((a, b) => a - b),
+    [0, 25, 50, 75],
+    'the mixed-script headings are not on the notes the every-25th rule predicts',
   );
-  assert.equal(aliases.size, 200, 'aliases are not unique per note, so they cannot identify one');
+  assert.equal(aliases.size, 100, 'aliases are not unique per note, so they cannot identify one');
 
   assert.equal(
     digestOf(first.files),
