@@ -19,10 +19,10 @@ import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 
-import { CHECKS, DEFAULT_GROUP, GROUPS } from '../.harness/check.ts';
+import { CHECKS, checksForShard, DEFAULT_GROUP, GROUPS } from '../.harness/check.ts';
 import { DIST_TESTS } from '../.harness/lib/dist-tests.ts';
 import { createTimeoutBudgetScanner } from './support/timeout-budget.ts';
-import { parseWorkflow, validateVerifyWorkflow } from './support/workflow-parity.ts';
+import { parseWorkflow, shardCommand, validateVerifyWorkflow } from './support/workflow-parity.ts';
 
 const ROOT = new URL('../', import.meta.url);
 const WORKFLOW_PATH = '.github/workflows/verify.yml';
@@ -41,12 +41,23 @@ const VERIFY_OPTIONS = { alias: ALIAS, scripts: SCRIPTS, checkIds: CHECK_IDS } a
 const WORKFLOW_DOCUMENT = parseWorkflow(WORKFLOW, WORKFLOW_PATH);
 const COMMANDS = WORKFLOW_DOCUMENT.steps.flatMap((step) => step.commands);
 
-test('the workflow parses, and runs the alias exactly once', () => {
+const SHARD_COMMAND = shardCommand(ALIAS);
+
+test('the workflow parses, and each shard runs the alias exactly once', () => {
   const proof = validateVerifyWorkflow(WORKFLOW, WORKFLOW_PATH, VERIFY_OPTIONS);
-  assert.deepEqual(proof.aliasCommands, [ALIAS], `${WORKFLOW_PATH}: the alias is not the only gate step`);
+  assert.deepEqual(proof.aliasCommands, [SHARD_COMMAND], `${WORKFLOW_PATH}: the alias is not the only gate step`);
   // Non-vacuity: a workflow the parser read as empty would satisfy every rule.
-  assert.ok(proof.commands >= 4, `only ${proof.commands} run commands were parsed, so the workflow was under-read`);
+  assert.ok(proof.commands >= 5, `only ${proof.commands} run commands were parsed, so the workflow was under-read`);
   assert.ok(COMMANDS.includes('pnpm install --frozen-lockfile'), 'the install command was not parsed out of the workflow');
+});
+
+test('the matrix the workflow declares runs every check', () => {
+  const { shards } = validateVerifyWorkflow(WORKFLOW, WORKFLOW_PATH, VERIFY_OPTIONS);
+  const runs = shards.flatMap((index) => checksForShard(CHECK_IDS, { index, count: shards.length }));
+  for (const check of CHECKS) {
+    const times = runs.filter((id) => id === check.id).length;
+    assert.equal(times, check.sharding === undefined ? 1 : shards.length, `${check.id} runs on ${times} shard(s)`);
+  }
 });
 
 /**
@@ -54,29 +65,65 @@ test('the workflow parses, and runs the alias exactly once', () => {
  * the mistake. A rule without a mutation here is a rule nobody has seen fail.
  */
 const INSTALL = 'run: pnpm install --frozen-lockfile';
-/** Append one extra step carrying `key`, running an otherwise harmless command. */
-const withStep = (name: string, key: string) => (text: string) =>
-  `${text}\n      - name: ${name}\n        ${key}\n        ${INSTALL}`;
-/** Append one extra `run:` step. */
-const withRun = (run: string) => (text: string) => `${text}\n      - run: ${run}`;
-/** Add `key` to the verify job itself. */
-const onJob = (key: string) => (text: string) => text.replace('  verify:\n', `  verify:\n    ${key}\n`);
+const ALIAS_LINE = `      - run: ${SHARD_COMMAND}\n`;
+const AGGREGATE_RUN = `run: '[ "$SHARDS" = success ]'`;
+/** Add one extra step to the shard job. */
+const addStep = (step: string) => (text: string) => text.replace(ALIAS_LINE, () => `${ALIAS_LINE}      - ${step}\n`);
+/** Add one extra step carrying `key`, running an otherwise harmless command. */
+const withStep = (name: string, key: string) => addStep(`name: ${name}\n        ${key}\n        ${INSTALL}`);
+/** Add one extra `run:` step. */
+const withRun = (run: string) => addStep(`run: ${run}`);
+/** Add `key` to one job. */
+const onJob = (job: string, key: string) => (text: string) => text.replace(`  ${job}:\n`, `  ${job}:\n    ${key}\n`);
+const replace = (from: string, to: string) => (text: string) => text.replace(from, () => to);
 
 const MUTATIONS: readonly [string, (text: string) => string, RegExp][] = [
   ['a step disabled with if: false', withStep('skipped', 'if: false'), /disabled/],
-  ['a step disabled with if: ${{ false }}', withStep('skipped', 'if: ${{ false }}'), /disabled/],
+  ['a step disabled with a case-shifted expression', withStep('skipped', 'if: ${{ False }}'), /disabled/],
   ['a step disabled with a quoted uppercase FALSE', withStep('skipped', 'if: "FALSE"'), /disabled/],
   ['a step disabled with if: 0', withStep('skipped', 'if: 0'), /disabled/],
-  ['a step disabled with a case-shifted expression', withStep('skipped', 'if: ${{ False }}'), /disabled/],
-  ['a job disabled with if: ${{ false }}', onJob('if: ${{ false }}'), /disabled/],
-  ['a job that continues on error', onJob('continue-on-error: true'), /continue-on-error/],
+  ['a step disabled with if: ${{ false }}', withStep('skipped', 'if: ${{ false }}'), /disabled/],
+  ['a step that continues on error with 1', withStep('tolerated', 'continue-on-error: 1'), /continue-on-error/],
   [
     'a step that continues on error through a case-shifted expression',
     withStep('tolerated', "continue-on-error: '${{ TRUE }}'"),
     /continue-on-error/,
   ],
-  ['a step that continues on error with 1', withStep('tolerated', 'continue-on-error: 1'), /continue-on-error/],
+  ['a step skipped on one shard', withStep('skipped', 'if: matrix.shard != 3'), /disabled/],
+  ['the alias step skipped on one shard', replace(ALIAS_LINE, `${ALIAS_LINE}        if: matrix.shard != 3\n`), /disabled/],
+  ['a shard job disabled with if: ${{ false }}', onJob('verify-shard', 'if: ${{ false }}'), /disabled/],
+  ['a shard job skipped on one shard', onJob('verify-shard', 'if: matrix.shard != 3'), /disabled/],
+  ['a shard job that continues on error', onJob('verify-shard', 'continue-on-error: true'), /continue-on-error/],
+  ['an aggregate that continues on error', onJob('verify', 'continue-on-error: true'), /continue-on-error/],
   ['a step that continues on error', withStep('tolerated', 'continue-on-error: true'), /continue-on-error/],
+  [
+    'a step that continues on error on one shard',
+    withStep('tolerated', 'continue-on-error: ${{ matrix.shard == 8 }}'),
+    /continue-on-error/,
+  ],
+  ['a job that replaces the shell', onJob('verify-shard', 'defaults: { run: { shell: "true {0}" } }'), /defaults/],
+  ['a workflow that replaces the shell', replace('jobs:\n', 'defaults: { run: { shell: "true {0}" } }\njobs:\n'), /defaults/],
+  ['an alias step with its own shell', replace(ALIAS_LINE, `${ALIAS_LINE}        shell: true {0}\n`), /bare run/],
+  ['a shard missing from the matrix', replace('[1, 2, 3, 4, 5, 6, 7, 8]', '[1, 2, 4, 5, 6, 7, 8]'), /1\.\.n/],
+  ['a shard run twice', replace('[1, 2, 3, 4, 5, 6, 7, 8]', '[1, 2, 2, 4, 5, 6, 7, 8]'), /1\.\.n/],
+  ['a shard excluded from the matrix', replace('      matrix:\n', '      matrix:\n        exclude: [{ shard: 3 }]\n'), /only `shard`/],
+  ['a second matrix axis', replace('      matrix:\n', '      matrix:\n        os: [a, b]\n'), /only `shard`/],
+  ['shards that cancel each other', replace('fail-fast: false', 'fail-fast: true'), /fail-fast/],
+  ['shards sharing a concurrency group', replace('-${{ matrix.shard }}\n', '\n'), /cancel each other/],
+  ['a shard job gated on another job', onJob('verify-shard', 'needs: [verify]'), /skip every shard/],
+  ['a hard-coded shard total', replace('${{ strategy.job-total }}', '9'), /restates a gate/],
+  ['an extra unsharded run of the whole gate', withRun(ALIAS), /restates a gate/],
+  ['the alias run without `run`', withRun('pnpm verify'), /restates a gate/],
+  ['a shard step that runs the whole gate', replace(SHARD_COMMAND, ALIAS), /restates a gate/],
+  ['a second alias step', withRun(SHARD_COMMAND), /not exactly once/],
+  ['no alias step at all', replace(SHARD_COMMAND, 'pnpm install --frozen-lockfile'), /not exactly once/],
+  ['an aggregate that a failed shard would skip', replace('    if: ${{ always() }}\n', ''), /skipped check passes/],
+  ['an aggregate that only runs on success', replace('${{ always() }}', '${{ success() }}'), /disabled/],
+  ['an aggregate that does not need the shards', replace('    needs: [verify-shard]\n', ''), /must need exactly/],
+  ['an aggregate that ignores the shard results', replace(AGGREGATE_RUN, 'run: exit 0'), /every shard succeeded/],
+  ['an aggregate that reads another result', replace('needs.verify-shard.result', 'job.status'), /every shard succeeded/],
+  ['an aggregate renamed out from under branch protection', onJob('verify', 'name: gate'), /check name/],
+  ['a third job', (text) => `${text}  extra:\n    runs-on: ubuntu-latest\n    steps:\n      - run: exit 0\n`, /exactly the jobs/],
   ['a lint gate spelled out', withRun('pnpm run lint'), /restates a gate/],
   ['a type check spelled out through the toolchain', withRun('pnpm exec astro check'), /restates a gate/],
   ['a test gate spelled out through the toolchain', withRun('pnpm exec vitest run'), /restates a gate/],
@@ -86,8 +133,6 @@ const MUTATIONS: readonly [string, (text: string) => string, RegExp][] = [
   ['a gate run through the Bun script runner', withRun('bun run lint'), /restates a gate/],
   ['the build and secret scan restated', withRun('node scripts/build-site.ts --scan-secrets'), /restates a gate/],
   ['a gate hidden in a block scalar', withRun('|\n          pnpm run check'), /restates a gate/],
-  ['a second alias step', withRun(ALIAS), /not exactly once/],
-  ['no alias step at all', (text) => text.replace(`      - run: ${ALIAS}`, `      - ${INSTALL}`), /not exactly once/],
 ];
 
 test.each(MUTATIONS)('the parity proof rejects %s', (what, mutate, expected) => {

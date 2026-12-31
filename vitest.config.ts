@@ -15,11 +15,18 @@ import { availableParallelism } from 'node:os';
 
 import { getViteConfig } from 'astro/config';
 
+import { WeightedSequencer } from './tests/support/shard-sequencer.ts';
+
 export default getViteConfig({
   test: {
     include: ['tests/**/*.test.ts'],
     /** Leave two cores for the main process and the browsers/servers gates spawn. */
     maxWorkers: Math.min(12, Math.max(2, availableParallelism() - 2)),
+    /**
+     * CI splits the suite with `--shard`, and vitest's own split balances file
+     * counts rather than cost. Without `--shard` this changes nothing.
+     */
+    sequence: { sequencer: WeightedSequencer },
     /**
      * Redirect the report's state directory into a scratch path for the whole
      * run. A build with no git directory would otherwise write its report under
