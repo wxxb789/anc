@@ -5,26 +5,19 @@
 
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { test } from 'vitest';
+import { test, vi } from 'vitest';
 
 import { exclusionOptions, loadConfig } from '../scripts/load-config.ts';
 import { discover, resolveCorpusLinks } from '../scripts/markdown-to-artifact.ts';
 import { FIELD_LIMITS } from '../src/lib/schema.ts';
-import { BuildFailure } from '../scripts/write-report.ts';
+import { refusalOf } from './support/cli.ts';
 import { withScratch, writeText, writeTree } from './support/scratch.ts';
+
+// No property here reads a git date, and each real lookup spawns git.
+vi.mock('../scripts/git-dates.ts', () => ({ gitDatesFor: async () => new Map() }));
 
 function expectedHash(path: string): string {
   return `note-${createHash('sha256').update(path.normalize('NFC'), 'utf8').digest('hex').slice(0, 10)}`;
-}
-
-async function expectBuildFailure(run: () => Promise<unknown>): Promise<BuildFailure> {
-  try {
-    await run();
-  } catch (error) {
-    assert.ok(error instanceof BuildFailure, `expected BuildFailure, got ${String(error)}`);
-    return error;
-  }
-  return assert.fail('expected BuildFailure');
 }
 
 // --- Frontmatter parsing, facets, & limits ------------------------------------
@@ -85,39 +78,107 @@ test('slug language and description come from frontmatter', async () => {
   });
 });
 
-test('invalid remaining frontmatter fields fail with the source path only in detail', async () => {
-  for (const [field, value, code] of [
-    ['slug', 'Bad Slug', 'invalid-slug-frontmatter'],
-    ['slug', '[]', 'invalid-slug-frontmatter'],
-    ['slug', '""', 'invalid-slug-frontmatter'],
-    ['slug', '../private', 'invalid-slug-frontmatter'],
-    ['language', 'not_a_locale', 'invalid-language-frontmatter'],
-    ['description', '[]', 'invalid-description-frontmatter'],
-    ['description', '"   "', 'invalid-description-frontmatter'],
-    ['title', '[]', 'invalid-title-frontmatter'],
-  ] as const) {
-    await withScratch('producer-frontmatter-invalid-', async (root) => {
-      writeText(root, 'private-project.md', `---\n${field}: ${value}\n---\n\n# Note\n`);
-      const failure = await expectBuildFailure(() => discover(root));
-      assert.equal(failure.code, code);
-      assert.ok(failure.detail.includes('private-project.md') && !failure.message.includes('private-project.md'));
-    });
-  }
-});
+/** One refused note: the stable code, the public message, and the source only in private detail. */
+interface Refusal {
+  name: string;
+  source: string;
+  code: string;
+  path?: string;
+  message?: string;
+  /** The stage that refuses, when discovery alone accepts the note. */
+  resolves?: boolean;
+}
 
-test('frontmatter metadata limits fail at the source-path seam', async () => {
-  for (const [field, value, code] of [
-    ['slug', 'a'.repeat(FIELD_LIMITS.strings.slug + 1), 'invalid-slug-frontmatter'],
-    ['language', `en-${Array.from({ length: 6 }, () => 'abcdef').join('-')}`, 'invalid-language-frontmatter'],
-    ['description', 'x'.repeat(FIELD_LIMITS.strings.description + 1), 'invalid-description-frontmatter'],
-  ] as const) {
-    await withScratch('producer-frontmatter-limit-', async (root) => {
-      writeText(root, 'bounded.md', `---\n${field}: ${value}\n---\n\n# Note\n`);
-      const failure = await expectBuildFailure(() => discover(root));
-      assert.equal(failure.code, code);
-      assert.ok(failure.detail.includes('bounded.md') && !failure.message.includes('bounded.md'));
+const frontmatter = (line: string): string => `---\n${line}\n---\n\n# Note\n`;
+const tagList = (tags: readonly string[]): string => `tags:\n${tags.map((t) => `  - ${JSON.stringify(t)}`).join('\n')}`;
+const { strings, arrays } = FIELD_LIMITS;
+const overItems = (limit: number): string[] => Array.from({ length: limit + 1 }, (_, i) => `item-${i}`);
+
+const REFUSALS: readonly Refusal[] = [
+  ...(
+    [
+      ['invalid-slug-frontmatter', ['slug: Bad Slug', 'slug: []', 'slug: ""', 'slug: ../private', `slug: ${'a'.repeat(strings.slug + 1)}`, 'slug: 笔记--一', 'slug: Café', `slug: ${'长'.repeat(43)}`]],
+      ['invalid-language-frontmatter', ['language: not_a_locale', `language: en-${Array.from({ length: 6 }, () => 'abcdef').join('-')}`, 'lang: []\nlanguage: en']],
+      ['invalid-description-frontmatter', ['description: []', 'description: "   "', `description: ${'x'.repeat(strings.description + 1)}`]],
+      ['invalid-title-frontmatter', ['title: []']],
+    ] as const
+  ).flatMap(([code, lines]) => lines.map((line) => ({ name: line.slice(0, 40), source: frontmatter(line), code }))),
+  {
+    name: 'conflicting lang and language',
+    source: frontmatter('lang: en\nlanguage: zh-CN'),
+    code: 'conflicting-language-frontmatter',
+    message: 'frontmatter lang and language must name the same locale',
+  },
+  {
+    name: 'unsafe description',
+    source: frontmatter('description: "javascript:alert(1)"'),
+    code: 'invalid-description-frontmatter',
+    message: 'frontmatter description must be valid public text',
+  },
+  ...['tags: Security', 'tags: [Security, ""]', 'tags: [" Security " ]'].map((line) => ({
+    name: line,
+    source: frontmatter(line),
+    code: 'invalid-tags-frontmatter',
+    message: 'frontmatter tags must be a YAML list of non-empty text',
+  })),
+  ...[
+    tagList(overItems(arrays.tags.items)),
+    tagList(['x'.repeat(arrays.tags.itemChars + 1)]),
+    tagList(['private/path']),
+    tagList([`safe${String.fromCharCode(0x202e)}name`]),
+  ].map((line) => ({ name: line.slice(0, 40), source: frontmatter(line), code: 'invalid-tags-frontmatter' })),
+  ...[
+    'aliases: Older Name',
+    'aliases: ["Same", "Same"]',
+    'aliases: ["private/path"]',
+    `aliases: ${JSON.stringify(['x'.repeat(arrays.aliases.itemChars + 1)])}`,
+    `aliases: ${JSON.stringify(overItems(arrays.aliases.items))}`,
+  ].map((line) => ({
+    name: line.slice(0, 40),
+    source: frontmatter(line),
+    code: 'invalid-aliases-frontmatter',
+    message: 'frontmatter aliases must be a YAML list of non-empty text',
+  })),
+  { name: 'over-long title', source: `# ${'x'.repeat(strings.title + 1)}\n`, code: 'title-too-long', resolves: true },
+  {
+    name: 'over-long collection folder',
+    path: `${'x'.repeat(strings.collection + 1)}/private-note.md`,
+    source: '# Note\n',
+    code: 'collection-folder-too-long',
+  },
+  // A block that opens, carries `publish`, and never closes may not publish as prose.
+  {
+    name: 'unterminated block',
+    source: '---\ntitle: Plan\npublish: false\n\n# Withheld\n\nCANARY-BODY\n',
+    code: 'unrecognised-frontmatter',
+  },
+  {
+    name: 'unterminated long block',
+    source: `---\n${Array.from({ length: 200 }, (_, i) => `key${i}: value`).join('\n')}\npublish: false\n\n# Withheld\n`,
+    code: 'unrecognised-frontmatter',
+  },
+  { name: 'malformed YAML', source: '---\ntitle: [unclosed\npublish: false\n---\n\n# Note\n', code: 'malformed-frontmatter' },
+  // Near misses of the opt-out flag fail loudly rather than publishing.
+  ...['no', 'No', 'off', '"false"', '0', 'nope'].map((spelling) => ({
+    name: `publish: ${spelling}`,
+    source: frontmatter(`publish: ${spelling}`),
+    code: 'non-boolean-publish-flag',
+  })),
+];
+
+test.each(REFUSALS)('$code refuses $name, naming the source only in detail', async (refusal) => {
+  const path = refusal.path ?? 'private-note.md';
+  await withScratch('producer-refusal-', async (root) => {
+    writeText(root, path, refusal.source);
+    const failure = await refusalOf(async () => {
+      const found = await discover(root);
+      if (refusal.resolves === true) await resolveCorpusLinks(found);
     });
-  }
+    assert.equal(failure.code, refusal.code);
+    if (refusal.message !== undefined) assert.equal(failure.message, refusal.message);
+    assert.ok(failure.detail.includes('private-note'), failure.detail);
+    assert.ok(!failure.message.includes('private-note'), failure.message);
+  });
 });
 
 test('a slug override colliding with a path slug keeps the sorted first source', async () => {
@@ -129,20 +190,6 @@ test('a slug override colliding with a path slug keeps the sorted first source',
   });
 });
 
-test('lang and language must agree when both are present', async () => {
-  await withScratch('producer-language-type-', async (root) => {
-    writeText(root, 'note.md', '---\nlang: []\nlanguage: en\n---\n\n# Note\n');
-    assert.equal((await expectBuildFailure(() => discover(root))).code, 'invalid-language-frontmatter');
-  });
-  await withScratch('producer-language-conflict-', async (root) => {
-    writeText(root, 'note.md', '---\nlang: en\nlanguage: zh-CN\n---\n\n# Note\n');
-    const failure = await expectBuildFailure(() => discover(root));
-    assert.equal(failure.code, 'conflicting-language-frontmatter');
-    assert.equal(failure.message, 'frontmatter lang and language must name the same locale');
-    assert.ok(failure.detail.includes('note.md'));
-  });
-});
-
 test('a non-ASCII first folder is part of the slug and names the collection', async () => {
   await withScratch('producer-cjk-collection-', async (root) => {
     writeTree(root, { '研究/note.md': '# Note\n', '🌱/other.md': '# Other\n' });
@@ -151,64 +198,6 @@ test('a non-ASCII first folder is part of the slug and names the collection', as
     assert.equal(found.entries.find((e) => e.slug === '研究-note')?.collection, '研究');
     assert.equal(found.entries.find((e) => e.slug === 'other')?.collection, undefined);
   });
-});
-
-test('producer limits and safety failures identify the source only in private detail', async () => {
-  const tagLimit = FIELD_LIMITS.arrays.tags;
-  for (const tags of [
-    Array.from({ length: tagLimit.items + 1 }, (_, i) => `tag-${i}`),
-    ['x'.repeat(tagLimit.itemChars + 1)],
-    ['private/path'],
-    [`safe${String.fromCharCode(0x202e)}name`],
-  ]) {
-    await withScratch('producer-tag-limit-', async (root) => {
-      writeText(root, 'bounded-tags.md', `---\ntags:\n${tags.map((t) => `  - ${JSON.stringify(t)}`).join('\n')}\n---\n\n# Note\n`);
-      const failure = await expectBuildFailure(() => discover(root));
-      assert.equal(failure.code, 'invalid-tags-frontmatter');
-      assert.ok(failure.detail.includes('bounded-tags.md') && !failure.message.includes('bounded-tags.md'));
-    });
-  }
-
-  await withScratch('producer-description-safety-', async (root) => {
-    writeText(root, 'bounded-description.md', '---\ndescription: "javascript:alert(1)"\n---\n\n# Note\n');
-    const failure = await expectBuildFailure(() => discover(root));
-    assert.equal(failure.code, 'invalid-description-frontmatter');
-    assert.equal(failure.message, 'frontmatter description must be valid public text');
-    assert.ok(failure.detail.includes('bounded-description.md') && !failure.message.includes('bounded-description.md'));
-  });
-
-  await withScratch('producer-title-limit-', async (root) => {
-    writeText(root, 'bounded-title.md', `# ${'x'.repeat(FIELD_LIMITS.strings.title + 1)}\n`);
-    const failure = await expectBuildFailure(async () => resolveCorpusLinks(await discover(root)));
-    assert.equal(failure.code, 'title-too-long');
-    assert.ok(failure.detail.includes('bounded-title.md') && !failure.message.includes('bounded-title.md'));
-  });
-
-  await withScratch('producer-collection-limit-', async (root) => {
-    writeText(root, `${'x'.repeat(FIELD_LIMITS.strings.collection + 1)}/note.md`, '# Note\n');
-    const failure = await expectBuildFailure(() => discover(root));
-    assert.equal(failure.code, 'collection-folder-too-long');
-    assert.ok(failure.detail.includes('/note.md') && !failure.message.includes('/note.md'));
-  });
-});
-
-test('invalid alias lists fail with the source only in private detail', async () => {
-  const limit = FIELD_LIMITS.arrays.aliases;
-  for (const aliases of [
-    'Older Name',
-    '["Same", "Same"]',
-    '["private/path"]',
-    JSON.stringify(['x'.repeat(limit.itemChars + 1)]),
-    JSON.stringify(Array.from({ length: limit.items + 1 }, (_, i) => `alias-${i}`)),
-  ]) {
-    await withScratch('producer-alias-invalid-', async (root) => {
-      writeText(root, 'private-alias.md', `---\naliases: ${aliases}\n---\n\n# Note\n`);
-      const failure = await expectBuildFailure(() => discover(root));
-      assert.equal(failure.code, 'invalid-aliases-frontmatter');
-      assert.equal(failure.message, 'frontmatter aliases must be a YAML list of non-empty text');
-      assert.ok(failure.detail.includes('private-alias.md') && !failure.message.includes('private-alias.md'));
-    });
-  }
 });
 
 test('the same alias may belong to two notes, and an alias may equal another note’s slug', async () => {
@@ -251,18 +240,6 @@ test('the configured site language fills in only the notes that declare none', a
   });
 });
 
-test('a scalar or empty frontmatter tag fails without naming the file publicly', async () => {
-  for (const tags of ['Security', '[Security, ""]', '[" Security " ]']) {
-    await withScratch('producer-tags-', async (root) => {
-      writeText(root, 'private-project.md', `---\ntags: ${tags}\n---\n\n# Note\n`);
-      const failure = await expectBuildFailure(() => discover(root));
-      assert.equal(failure.code, 'invalid-tags-frontmatter');
-      assert.equal(failure.message, 'frontmatter tags must be a YAML list of non-empty text');
-      assert.ok(failure.detail.includes('private-project.md'));
-    });
-  }
-});
-
 // --- `publish: false` opt-out & malformed frontmatter -------------------------
 
 test('an opt-out publishes nowhere whatever spelling its frontmatter block uses', async () => {
@@ -291,22 +268,10 @@ test('an opt-out publishes nowhere whatever spelling its frontmatter block uses'
   });
 });
 
-test('an unterminated block carrying publish fails rather than publishing as prose', async () => {
-  await withScratch('producer-optout-unterminated-', async (root) => {
-    writeText(root, 'withheld.md', '---\ntitle: Plan\npublish: false\n\n# Withheld\n\nCANARY-BODY\n');
-    const failure = await expectBuildFailure(() => discover(root));
-    assert.equal(failure.code, 'unrecognised-frontmatter');
-    assert.match(failure.detail, /withheld\.md/);
-    assert.ok(!failure.message.includes('withheld.md'));
-  });
+test('an unterminated break with no publish key is prose', async () => {
   await withScratch('producer-optout-rule-', async (root) => {
     writeText(root, 'note.md', '---\n\nOpens with a break and never closes it.\n');
     assert.equal((await discover(root)).entries.length, 1);
-  });
-  await withScratch('producer-optout-long-', async (root) => {
-    const keys = Array.from({ length: 200 }, (_, i) => `key${i}: value`).join('\n');
-    writeText(root, 'withheld.md', `---\n${keys}\npublish: false\n\n# Withheld\n\nCANARY-BODY\n`);
-    assert.equal((await expectBuildFailure(() => discover(root))).code, 'unrecognised-frontmatter');
   });
 });
 
@@ -334,32 +299,7 @@ test('publish: false is honoured, and outranks a re-including pattern', async ()
   });
 });
 
-test('a near-miss publish flag fails loudly rather than publishing', async () => {
-  for (const spelling of ['no', 'No', 'off', '"false"', '0', 'nope']) {
-    await withScratch('tk26-nearmiss-', async (root) => {
-      writeText(root, 'note.md', `---\npublish: ${spelling}\n---\n\n# Note\n\nwithheld prose\n`);
-      const failure = await expectBuildFailure(() => discover(root));
-      assert.equal(failure.code, 'non-boolean-publish-flag', spelling);
-      assert.match(failure.detail, /note\.md/);
-    });
-  }
-  await withScratch('tk26-nearmiss-ok-', async (root) => {
-    writeTree(root, {
-      'yes.md': '---\npublish: true\n---\n\n# Yes\n\nprose\n',
-      'no.md': '---\npublish: false\n---\n\n# No\n\nprose\n',
-    });
-    assert.deepEqual((await discover(root)).entries.map((e) => e.slug), ['yes']);
-  });
-});
-
-test('malformed YAML anywhere in the frontmatter fails rather than publishing', async () => {
-  await withScratch('tk26-badyaml-', async (root) => {
-    writeText(root, 'note.md', '---\ntitle: [unclosed\npublish: false\n---\n\n# Note\n\nwithheld prose\n');
-    const failure = await expectBuildFailure(() => discover(root));
-    assert.equal(failure.code, 'malformed-frontmatter');
-    assert.match(failure.detail, /note\.md/);
-    assert.ok(!failure.message.includes('note.md'));
-  });
+test('thematic breaks in a body are not frontmatter', async () => {
   await withScratch('tk26-thematic-', async (root) => {
     writeText(root, 'note.md', '# Note\n\n---\n\nAfter the break.\n\n---\n\nAnd after the second.\n');
     const found = await discover(root);
@@ -444,12 +384,6 @@ test('a frontmatter slug override accepts the Unicode grammar', async () => {
     writeText(root, 'a.md', `---\nslug: ${'笔记-一'.normalize('NFD')}\n---\n\n# A\n`);
     assert.equal((await discover(root)).entries[0]?.slug, '笔记-一');
   });
-  for (const bad of ['笔记--一', 'Café', '长'.repeat(43)]) {
-    await withScratch('producer-unicode-override-bad-', async (root) => {
-      writeText(root, 'a.md', `---\nslug: ${bad}\n---\n\n# A\n`);
-      assert.equal((await expectBuildFailure(() => discover(root))).code, 'invalid-slug-frontmatter', bad);
-    });
-  }
 });
 
 test('wikilinks and relative links to CJK-named notes resolve to their slugs', async () => {

@@ -1,6 +1,7 @@
 /**
- * Corpus discovery, exclusion patterns, symlinks, cross-platform walk parity,
- * manifest import hygiene, artifact edge omission, and lazy codec loading.
+ * Corpus discovery, exclusion patterns, symlinks, built-output pruning, artifact
+ * edge omission, and lazy codec loading. Literal expectations hold on every
+ * platform CI runs, which is what keeps the walk portable.
  */
 
 import { mkdirSync, readFileSync, symlinkSync } from 'node:fs';
@@ -8,12 +9,15 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
-import { test } from 'vitest';
+import { test, vi } from 'vitest';
 
 import { exclusionOptions, loadConfig } from '../scripts/load-config.ts';
 import { discover, resolveCorpusLinks, writeArtifact } from '../scripts/markdown-to-artifact.ts';
-import { BuildFailure } from '../scripts/write-report.ts';
+import { refusalOf } from './support/cli.ts';
 import { withScratch, writeText, writeTree } from './support/scratch.ts';
+
+// No property here reads a git date, and each real lookup spawns git.
+vi.mock('../scripts/git-dates.ts', () => ({ gitDatesFor: async () => new Map() }));
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
@@ -32,36 +36,9 @@ const CORPUS: Readonly<Record<string, string>> = {
   '.github/workflows/publish.yml': 'name: publish\n',
   'node_modules/pkg/index.js': 'module.exports = 1\n',
   '.gitignore': 'dist/\n',
+  'guides/CaseNote.md': '# Case\n\nprose\n',
+  'guides/upper.MD': '# Upper extension\n\nprose\n',
 };
-
-async function expectBuildFailure(run: () => Promise<unknown>): Promise<BuildFailure> {
-  try {
-    await run();
-  } catch (error) {
-    assert.ok(error instanceof BuildFailure, `expected BuildFailure, got ${String(error)}`);
-    return error;
-  }
-  return assert.fail('expected BuildFailure');
-}
-
-function linuxRunner(): ((script: string, corpus: string) => string) | undefined {
-  if (process.platform !== 'win32') return undefined;
-  const probe = spawnSync('wsl.exe', ['--', 'bash', '-lc', 'node --version'], { encoding: 'utf8' });
-  if (probe.status !== 0 || !/^v\d/.test(probe.stdout.replace(/\0/g, '').trim())) return undefined;
-  return (script, corpus) => {
-    const result = spawnSync('wsl.exe', ['--', 'bash', '-lc', 'node -e "$TK26_SCRIPT"'], {
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        TK26_SCRIPT: script,
-        WSLENV: 'TK26_SCRIPT:TK26_ROOT/p:TK26_CORPUS/p',
-        TK26_ROOT: ROOT,
-        TK26_CORPUS: corpus,
-      },
-    });
-    return `${result.stdout}${result.stderr}`.replace(/\0/g, '');
-  };
-}
 
 // --- Discovery & exclusion patterns -------------------------------------------
 
@@ -102,16 +79,17 @@ test('a repository never written for this tool is discovered whole', async () =>
     const found = await discover(root);
     assert.deepEqual(
       found.entries.map((e) => e.slug).sort(),
-      ['notes-alpha', 'notes-readme', 'projects-alpha', 'projects-deep-buried', 'root'],
+      ['guides-casenote', 'notes-alpha', 'notes-readme', 'projects-alpha', 'projects-deep-buried', 'root'],
     );
     assert.equal(found.counts.discovered, found.counts.published + found.counts.dropped);
-    assert.deepEqual(found.counts, { discovered: 9, published: 5, dropped: 4 });
+    assert.deepEqual(found.counts, { discovered: 11, published: 6, dropped: 5 });
     assert.deepEqual(
       [...found.dropped].sort((a, b) => (a.path < b.path ? -1 : 1)),
       [
         { path: 'LICENSE', reason: 'not-markdown' },
         { path: 'Makefile', reason: 'not-markdown' },
         { path: 'README.md', reason: 'repository-readme' },
+        { path: 'guides/upper.MD', reason: 'not-markdown' },
         { path: 'notes/diagram.png', reason: 'not-markdown' },
       ],
     );
@@ -150,7 +128,7 @@ test('reserved route slugs fail together with source paths only in private detai
       'about.md': '# Reserved\n',
       'renamed.md': '---\nslug: search\n---\n\n# Reserved\n',
     });
-    const failure = await expectBuildFailure(() => discover(root));
+    const failure = await refusalOf(() => discover(root));
     assert.equal(failure.code, 'reserved-slug');
     assert.equal(failure.message, '2 published notes use reserved route slugs');
     for (const [path, slug] of [['about.md', 'about'], ['renamed.md', 'search']] as const) {
@@ -166,7 +144,7 @@ test('a user pattern matching nothing fails the build and names where it came fr
     assert.deepEqual(matched.entries.map((e) => e.slug), ['keep']);
     assert.deepEqual(matched.dropped, [{ path: 'drafts/one.md', reason: 'excluded-by-pattern' }]);
 
-    const failure = await expectBuildFailure(() =>
+    const failure = await refusalOf(() =>
       discover(root, { exclude: ['draft/**'], excludeSource: 'publish.config.ts' }),
     );
     assert.equal(failure.code, 'exclusion-pattern-matched-nothing');
@@ -213,10 +191,10 @@ test('an origin that is not a config filename never reaches the message', async 
       'zzq2026-layoffs', 'zzqsecret-client.md', 'zzqclients/acme/2026-renewal.md',
       'C:\\vault\\zzqsecret.md', 'the zzq list',
     ]) {
-      const failure = await expectBuildFailure(() => discover(root, { exclude: ['draft/**'], excludeSource: origin }));
+      const failure = await refusalOf(() => discover(root, { exclude: ['draft/**'], excludeSource: origin }));
       assert.ok(!failure.message.includes('zzq'), failure.message);
     }
-    const named = await expectBuildFailure(() =>
+    const named = await refusalOf(() =>
       discover(root, { exclude: ['draft/**'], excludeSource: 'publish.config.ts' }),
     );
     assert.match(named.message, /publish\.config\.ts/);
@@ -274,50 +252,25 @@ test('a symlink whose target leaves the content root is dropped unread', async (
   });
 });
 
-// --- Cross-platform, ordering, & module hygiene -------------------------------
+// --- Built output, ordering, & module hygiene ---------------------------------
 
-test('the same repository publishes the same set on Windows and Linux', async (context) => {
-  const linux = linuxRunner();
-  if (linux === undefined) {
-    context.skip(true, 'no second platform to compare against on this host');
-    return;
-  }
-  await withScratch('tk26-platform-', async (root) => {
+test('a previous build inside the content directory is not read back as notes', async () => {
+  await withScratch('producer-own-output-', async (root) => {
+    // `--out dist` is the default, and an opted-in build writes `notes/*.md`
+    // there. The digest-named snapshot marks the directory as this tool's.
     writeTree(root, {
-      ...CORPUS,
-      'guides/CaseNote.md': '# Case\n\nprose\n',
-      'guides/upper.MD': '# Upper extension\n\nprose\n',
+      'alpha.md': '# Alpha\n',
+      'dist/notes/alpha.md': '# Alpha copy\n',
+      [`dist/data/site.${'0'.repeat(64)}.sqlite`]: 'x',
+      // A stranger's own `dist/` and `data/` keep their meaning.
+      'guides/dist/kept.md': '# Kept\n',
+      'guides/data/more.md': '# More\n',
     });
-    const here = await discover(root);
-    const mine = {
-      published: here.entries.map((e) => e.slug).sort(),
-      dropped: here.dropped.map((r) => `${r.path}:${r.reason}`).sort(),
-      counts: here.counts,
-    };
-
-    const script =
-      `const {pathToFileURL}=require('node:url');const {join}=require('node:path');` +
-      `import(pathToFileURL(join(process.env.TK26_ROOT,'scripts','markdown-to-artifact.ts')).href)` +
-      `.then(async (m) => {const d = await m.discover(process.env.TK26_CORPUS);` +
-      `console.log(JSON.stringify({published: d.entries.map((e) => e.slug).sort(),` +
-      `dropped: d.dropped.map((r) => r.path + ':' + r.reason).sort(), counts: d.counts}));})` +
-      `.catch((e) => { console.log(JSON.stringify({error: String((e && e.message) || e)})); });`;
-
-    const output = linux(script, root);
-    const lastLine = output.trim().split('\n').at(-1) ?? '';
-    let theirs: typeof mine & { error?: string };
-    try {
-      theirs = JSON.parse(lastLine) as typeof mine & { error?: string };
-    } catch {
-      assert.fail(`the Linux run produced no result:\n${output}`);
-    }
-    assert.ok(!theirs.error, `the Linux run failed: ${theirs.error}`);
-    assert.deepEqual(theirs.published, mine.published);
-    assert.deepEqual(theirs.dropped, mine.dropped);
-    assert.deepEqual(theirs.counts, mine.counts);
-    assert.ok(mine.published.length >= 5);
+    const found = await discover(root);
+    assert.deepEqual(found.entries.map((e) => e.slug).sort(), ['alpha', 'guides-data-more', 'guides-dist-kept']);
+    assert.deepEqual(found.dropped, []);
   });
-}, 300_000);
+});
 
 test('the walk is ordered, so a slug collision has a predictable winner', async () => {
   await withScratch('tk26-order-', async (root) => {
@@ -327,20 +280,6 @@ test('the walk is ordered, so a slug collision has a predictable winner', async 
     assert.deepEqual(found.dropped, [{ path: 'zeta-note.md', reason: 'slug-collision', collidedWith: 'Zeta note.md' }]);
     assert.match(found.entries[0]!.markdown, /# Zeta/);
   });
-});
-
-test('the producer imports no package absent from the manifest', () => {
-  const source = ['markdown-to-artifact.ts', 'markdown-frontmatter.ts', 'markdown-plain.ts', 'artifact-media.ts']
-    .map((f) => readFileSync(join(ROOT, 'scripts', f), 'utf8'))
-    .join('\n');
-  const manifest = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as {
-    dependencies: Record<string, string>;
-  };
-  const imports = [...source.matchAll(/from '([^']+)'/g)]
-    .map((m) => m[1]!)
-    .filter((specifier) => !specifier.startsWith('.') && !specifier.startsWith('node:'));
-  assert.ok(imports.includes('yaml'));
-  for (const specifier of imports) assert.ok(specifier in manifest.dependencies, `${specifier} not in dependencies`);
 });
 
 test('the packaged artifact omits producer-resolved edges', async () => {

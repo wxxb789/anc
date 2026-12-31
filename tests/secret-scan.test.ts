@@ -1,38 +1,28 @@
 import { gzipSync } from 'node:zlib';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
-import { test } from 'vitest';
+import { test, vi } from 'vitest';
 
 import { GITLEAKS_VERSION, scanSecrets } from '../scripts/scan-secrets.ts';
-import { BuildFailure } from '../scripts/write-report.ts';
+import type { BuildFailure } from '../scripts/write-report.ts';
+import { expectBuildFailure } from './support/cli.ts';
+import { PAT_A, PAT_B } from './support/privacy-secrets.ts';
+import { useScratch, writeTree } from './support/scratch.ts';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const DIST = join(ROOT, 'dist');
 const INSTALLER = readFileSync(join(ROOT, '.github', 'scripts', 'install-gitleaks.ts'), 'utf8');
 const ACTION = readFileSync(join(ROOT, 'action.yml'), 'utf8');
 const WORKFLOW = readFileSync(join(ROOT, '.github', 'workflows', 'verify.yml'), 'utf8');
-const BINARY = readFileSync(join(ROOT, 'bin', 'anc.mjs'), 'utf8');
 const BUILD_SITE = readFileSync(join(ROOT, 'scripts', 'build-site.ts'), 'utf8');
 const SCRIPTS = (JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as {
   scripts: Record<string, string>;
 }).scripts;
 
-function failure(action: () => void): BuildFailure {
-  try {
-    action();
-  } catch (error) {
-    assert.ok(error instanceof BuildFailure, 'secret scanner failure lost disclosure checking');
-    return error;
-  }
-  assert.fail('expected secret scan to fail');
-}
-
-function scratch(): string {
-  return mkdtempSync(join(tmpdir(), 'secret-scan-test-'));
-}
+const scratch = useScratch('secret-scan-test-');
+const failure = (action: () => void): BuildFailure => expectBuildFailure(action, 'expected secret scan to fail');
 
 test('CI and the Action install the same checksum-pinned scanner before gated builds', () => {
   assert.ok(INSTALLER.includes(`VERSION = '${GITLEAKS_VERSION}'`));
@@ -46,58 +36,59 @@ test('CI and the Action install the same checksum-pinned scanner before gated bu
   assert.ok(!WORKFLOW.includes(GITLEAKS_VERSION), 'workflow duplicates the scanner version');
 });
 
-test('the release build scans for secrets while ordinary preview builds do not require Gitleaks', () => {
+// The release half (scan before promote) is behavioural, in
+// `release-failure-preservation.test.ts`.
+test('ordinary preview builds do not require Gitleaks, and `--scan-secrets` adds the scan before residue', () => {
   assert.ok(!(SCRIPTS['build'] ?? '').includes('scan-secrets'));
   assert.match(BUILD_SITE, /STEPS\.slice\(0, -1\), SECRET_STEP, STEPS\.at\(-1\)!/);
+  // The lock spans every step, secret scan included.
   assert.match(BUILD_SITE, /const release = await lockDist\([^;]+\);\s*try \{\s*return runSteps\(includeSecrets\);\s*\} finally \{\s*release\(\)/);
-  assert.match(BINARY, /if \(release\) \{[\s\S]*?scanSecrets\(staging\)/);
-  assert.ok(
-    BINARY.indexOf('scanSecrets(staging)') < BINARY.indexOf('promote(staging, outDirectory)'),
-    'the secret scan does not run before the output is promoted',
-  );
 });
 
 test('the pinned scanner accepts a complete clean projection', () => {
   const root = scratch();
-  try {
-    writeFileSync(join(root, 'index.html'), '<h1>clean</h1>\n', 'utf8');
-    assert.equal(scanSecrets(root), 1);
-  } finally {
-    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-  }
+  writeFileSync(join(root, 'index.html'), '<h1>clean</h1>\n', 'utf8');
+  assert.equal(scanSecrets(root), 1);
 });
 
-test('raw, gzip-inflated, and allow-commented secrets fail by count without secret disclosure', () => {
+/**
+ * One projection, every way a member could be set aside: raw with an allow
+ * comment, gzip, an extensionless binary (file kind is not a skip decision), and
+ * the opt-in agent files. A hostile configuration, ambient and in-tree, is
+ * ignored.
+ */
+test('every planted secret fails by count, whatever the member is, without disclosure', () => {
   const root = scratch();
-  const first = 'ghp_4fJ9xQ2mN7vL5sT8yR1cW6kP3dH0bA9eZ7uC';
-  const second = 'ghp_8nR2vD6yK1mQ5sT9xF4cH7bL0pW3aE6jU2zG';
-  const previousConfig = process.env['GITLEAKS_CONFIG_TOML'];
-  process.env['GITLEAKS_CONFIG_TOML'] =
-    '[[rules]]\nid = "nothing"\ndescription = "matches nothing"\nregex = \'\'\'ZZQ_NEVER_MATCH\'\'\'\n';
+  const hostile = '[[rules]]\nid = "nothing"\ndescription = "matches nothing"\nregex = \'\'\'ZZQ_NEVER_MATCH\'\'\'\n';
+  vi.stubEnv('GITLEAKS_CONFIG_TOML', hostile);
   try {
-    writeFileSync(join(root, 'index.html'), 'token=' + first + ' # gitleaks:allow\n', 'utf8');
-    writeFileSync(
-      join(root, '.gitleaks.toml'),
-      '[[rules]]\nid = "nothing"\ndescription = "matches nothing"\nregex = \'\'\'ZZQ_NEVER_MATCH\'\'\'\n',
-      'utf8',
-    );
-    mkdirSync(join(root, 'pagefind'));
-    writeFileSync(join(root, 'pagefind', 'fragment.pf_fragment'), gzipSync('token=' + second));
+    writeTree(root, {
+      'index.html': `token=${PAT_A} # gitleaks:allow\n`,
+      '.gitleaks.toml': hostile,
+      'pagefind/fragment.pf_fragment': gzipSync(`token=${PAT_B}`),
+      'opaque-member': Buffer.concat([
+        Buffer.from([0x00, 0xff, 0x10, 0x80]),
+        Buffer.from(`token=${PAT_B}`),
+        Buffer.from([0x00, 0x1a]),
+      ]),
+      'llms.txt': `- [Alpha](/notes/alpha.md): token=${PAT_A}\n`,
+      'notes/alpha.md': `# Alpha\n\ntoken=${PAT_B}\n`,
+    });
 
     const error = failure(() => scanSecrets(root));
     assert.equal(error.code, 'secret-scan-findings');
-    assert.match(error.message, /secret scan found 2 findings/);
+    assert.match(error.message, /secret scan found 5 findings/);
     assert.ok(!error.message.includes('index.html'));
-    assert.ok(!error.message.includes(first));
-    assert.ok(!error.detail.includes(first));
-    assert.ok(!error.detail.includes(second));
-    assert.match(error.detail, /index\.html/);
-    assert.match(error.detail, /fragment\.pf_fragment\.inflated/);
+    for (const secret of [PAT_A, PAT_B]) {
+      assert.ok(!error.message.includes(secret), 'the public message carried a planted value');
+      assert.ok(!error.detail.includes(secret), 'the private detail carried a planted value');
+    }
+    for (const member of [/index\.html/, /fragment\.pf_fragment\.inflated/, /opaque-member/, /llms\.txt/, /notes[\\/]+alpha\.md/]) {
+      assert.match(error.detail, member, 'a planted member was not scanned');
+    }
     assert.match(error.detail, /github-pat/);
   } finally {
-    if (previousConfig === undefined) delete process.env['GITLEAKS_CONFIG_TOML'];
-    else process.env['GITLEAKS_CONFIG_TOML'] = previousConfig;
-    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    vi.unstubAllEnvs();
   }
 });
 
@@ -113,51 +104,10 @@ test('missing and mismatched scanner versions fail before scanning', () => {
   assert.match(mismatch.detail, /stdoutBytes/);
 });
 
-/**
- * Extension or file kind is not a skip decision.
- *
- * The residue scanner has an explicit unclassified-file branch and reports such
- * a file unscanned; the secret projection instead copies every regular file as
- * bytes, so there is no classification step that could set an unknown binary
- * aside. This fixture makes that a measured property: an extensionless member
- * with a non-text prefix carries a credential, and the scan must find it. If
- * the projection ever grows an extension or magic-number allowlist, this gate
- * is the one that fails.
- */
-test('a secret inside an extensionless binary member is scanned, not skipped', () => {
-  const root = scratch();
-  const planted = 'ghp_8nR2vD6yK1mQ5sT9xF4cH7bL0pW3aE6jU2zG';
-  try {
-    writeFileSync(join(root, 'index.html'), '<h1>clean</h1>\n', 'utf8');
-    writeFileSync(
-      join(root, 'opaque-member'),
-      Buffer.concat([
-        Buffer.from([0x00, 0xff, 0x10, 0x80]),
-        Buffer.from('token=' + planted),
-        Buffer.from([0x00, 0x1a]),
-      ]),
-    );
-    const error = failure(() => scanSecrets(root));
-    assert.equal(error.code, 'secret-scan-findings');
-    assert.match(error.message, /secret scan found 1 finding/);
-    assert.ok(!error.message.includes(planted), 'the public message carried the planted value');
-    assert.ok(!(error.detail ?? '').includes(planted), 'the private detail carried the planted value');
-    assert.match(error.detail ?? '', /opaque-member/, 'the finding did not name the binary member');
-    assert.match(error.detail ?? '', /github-pat/, 'the finding did not reach the PAT rule');
-  } finally {
-    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-  }
-});
-
 test('empty and unreadable compressed output cannot pass as clean', () => {
   const empty = scratch();
   const broken = scratch();
-  try {
-    assert.equal(failure(() => scanSecrets(empty)).code, 'secret-scan-input-empty');
-    writeFileSync(join(broken, 'member.gz'), Buffer.from([0x1f, 0x8b, 0x00]));
-    assert.equal(failure(() => scanSecrets(broken)).code, 'secret-scan-input-unreadable');
-  } finally {
-    rmSync(empty, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-    rmSync(broken, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-  }
+  assert.equal(failure(() => scanSecrets(empty)).code, 'secret-scan-input-empty');
+  writeFileSync(join(broken, 'member.gz'), Buffer.from([0x1f, 0x8b, 0x00]));
+  assert.equal(failure(() => scanSecrets(broken)).code, 'secret-scan-input-unreadable');
 });
