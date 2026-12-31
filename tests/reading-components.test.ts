@@ -1,23 +1,19 @@
 /**
  * Markdown longevity components: callouts, delimited tables, timelines,
- * formula cards and chemistry.
+ * formula cards and chemistry. Dollar-math carriers and the mhchem render
+ * corpus live in `tests/math-and-diagrams.test.ts`.
  *
  * Each expectation is an authored string or a structural rule, not a value read
- * back from the renderer. The chemistry corpus is the four forms the goal names
- * plus an isotope, rendered through the same `renderMath` the build uses.
+ * back from the renderer.
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
 import { renderMarkdown } from '../src/lib/markdown.ts';
-import { renderMath } from '../src/lib/math.ts';
 import { parseDelimitedTable } from '../src/lib/table-data.ts';
 import { translate } from '../src/lib/translations.ts';
-import { scanResidue } from '../scripts/scan-residue.ts';
+import { residueFor } from './support/markdown-residue.ts';
 
 // --- Collapsible callouts ----------------------------------------------------
 
@@ -178,14 +174,6 @@ test('a timeline accepts structured items and date:title pairs', async () => {
   );
 });
 
-test('a malformed timeline fails rather than publishing its YAML', async () => {
-  await assert.rejects(
-    renderMarkdown('```timeline\n- date: 2024-01\n  title: Fine\n  colour: red\n```\n'),
-    /unknown field "colour"/,
-  );
-  await assert.rejects(renderMarkdown('```timeline\ndate: 2024-01\n```\n'), /not a YAML sequence/);
-});
-
 test('timeline text is escaped, not interpreted', async () => {
   const { html } = await renderMarkdown(
     '```timeline\n- date: 2024-01\n  title: "<script>alert(1)</script>"\n```\n',
@@ -194,23 +182,15 @@ test('timeline text is escaped, not interpreted', async () => {
   assert.doesNotMatch(html, /<script/);
 });
 
-test('a timeline rejects duplicate aliases and non-scalar fields', async () => {
-  await assert.rejects(
-    renderMarkdown('```timeline\n- date: 2024-01\n  title: T\n  tag: a\n  status: b\n```\n'),
-    /uses both "tag" and "status"/,
-  );
-  await assert.rejects(
-    renderMarkdown('```timeline\n- date: 2024-01\n  title: T\n  description: { a: 1 }\n```\n'),
-    /non-scalar "description"/,
-  );
-  await assert.rejects(
-    renderMarkdown('```timeline\n- date: 2024-01\n  title: T\n  tag: [a, b]\n```\n'),
-    /non-scalar "tag"/,
-  );
-  await assert.rejects(
-    renderMarkdown('```timeline\n- date: 2024-01\n  title: T\n  status: { b: 2 }\n```\n'),
-    /non-scalar "status"/,
-  );
+test.each([
+  ['an unknown field', '- date: 2024-01\n  title: Fine\n  colour: red', /unknown field "colour"/],
+  ['a mapping instead of a sequence', 'date: 2024-01', /not a YAML sequence/],
+  ['both alias spellings', '- date: 2024-01\n  title: T\n  tag: a\n  status: b', /uses both "tag" and "status"/],
+  ['a mapping description', '- date: 2024-01\n  title: T\n  description: { a: 1 }', /non-scalar "description"/],
+  ['a sequence tag', '- date: 2024-01\n  title: T\n  tag: [a, b]', /non-scalar "tag"/],
+  ['a mapping status', '- date: 2024-01\n  title: T\n  status: { b: 2 }', /non-scalar "status"/],
+])('a timeline with %s fails rather than publishing its YAML', async (_name, yaml, refusal) => {
+  await assert.rejects(renderMarkdown(`\`\`\`timeline\n${yaml}\n\`\`\`\n`), refusal);
 });
 
 test('a timeline emits datetime only for a real calendar date', async () => {
@@ -297,35 +277,6 @@ test('chem wraps raw chemistry in ce, and keeps authored mhchem commands', async
   assert.match(authored.html, /data-formula-tex="\\pu\{123 kJ mol-1\}"/);
 });
 
-test('display and inline dollar math keep their existing carriers', async () => {
-  const display = await renderMarkdown('$$\na+b\n$$\n');
-  assert.match(display.html, /<span class="math-display" tabindex="0"><math\b/);
-  assert.equal(display.hasFormulaCard, false);
-  const inline = await renderMarkdown('See $$x^2$$ inline.\n');
-  assert.match(inline.html, /<span class="math-inline"><math\b/);
-});
-
-// --- mhchem ------------------------------------------------------------------
-
-test('mhchem renders formulas, reactions, equilibrium, units and isotopes as CSP-clean MathML', () => {
-  const corpus = [
-    String.raw`\ce{H2O}`,
-    String.raw`\ce{2H2 + O2 -> 2H2O}`,
-    String.raw`\ce{CO2 + C <=> 2CO}`,
-    String.raw`\pu{123 kJ mol-1}`,
-    String.raw`\ce{^{227}_{90}Th+}`,
-  ];
-  for (const tex of corpus) {
-    const markup = renderMath(tex, true);
-    assert.match(markup, /^<math\b/, `${tex}: no MathML root`);
-    assert.doesNotMatch(markup, /\sstyle="/, `${tex}: an inline style survived extraction`);
-    assert.doesNotMatch(markup, /\sid=|<a\b/, `${tex}: a document identifier or link survived`);
-    for (const [, attribute, value] of markup.matchAll(/\s(mathcolor|mathbackground|color|background)="([^"]*)"/g)) {
-      assert.equal(value, 'currentColor', `${tex}: author-chosen ${attribute}="${value}"`);
-    }
-  }
-});
-
 // --- Image zoom eligibility --------------------------------------------------
 
 test('the zoom capability matches standalone described images only', async () => {
@@ -357,21 +308,6 @@ test('an image the sanitizer strips never opts a page into the zoom assets', asy
 });
 
 // --- Residue scan over component markup --------------------------------------
-
-/** Write one page into a scratch site and return what the residue scan reports. */
-function residueFor(html: string): string[] {
-  const root = mkdtempSync(join(tmpdir(), 'anc-residue-'));
-  try {
-    writeFileSync(
-      join(root, 'index.html'),
-      `<!doctype html><html lang="en"><body>${html}</body></html>`,
-      'utf8',
-    );
-    return scanResidue(root).findings;
-  } finally {
-    rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-  }
-}
 
 test("a formula card's TeX may contain [[ without tripping the residue scan", async () => {
   const cases = [

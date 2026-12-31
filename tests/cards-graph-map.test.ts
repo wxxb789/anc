@@ -8,13 +8,10 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'vitest';
 
 import { parseConfig } from '../scripts/load-config.ts';
-import { scanResidue } from '../scripts/scan-residue.ts';
+import { residueFor } from './support/markdown-residue.ts';
 import type { ContentEntry } from '../src/lib/schema.ts';
 import { tagFacets } from '../src/lib/routes.ts';
 import { translate } from '../src/lib/translations.ts';
@@ -196,15 +193,7 @@ test('malformed or bracket-carrying card text fails the block instead of printin
   const { html } = await render(
     '```cards\n- alpha\n- [[Hidden Note|Written Label]]\n- url: https://example.org/a\n  title: About Wikilinks\n```\n',
   );
-  const directory = mkdtempSync(join(tmpdir(), 'anc-cards-residue-'));
-  try {
-    writeFileSync(join(directory, 'index.html'), html);
-    const { findings, scannedCount } = scanResidue(directory);
-    assert.ok(scannedCount > 0, 'the residue scan inspected nothing');
-    assert.deepEqual(findings, [], 'a rendered card carried residue');
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  assert.deepEqual(residueFor(html), [], 'a rendered card carried residue');
 });
 
 test('external cards accept http and https and refuse another scheme', async () => {
@@ -409,19 +398,13 @@ test('GeoJSON coordinates are bounds-checked and the document is bounded', async
   await assert.rejects(render(`\`\`\`geojson\n{"type":"Point","coordinates":[0,0,0,0]}\n\`\`\`\n`), GeoMapError);
 });
 
-test('concise map markers reject non-finite and out-of-range coordinates', async () => {
-  for (const marker of [
-    ['lat: 95', 'lon: 0'],
-    ['lat: 0', 'lon: 200'],
-    ['lat: .nan', 'lon: 0'],
-    ['lat: 0', 'lon: .inf'],
-  ]) {
-    await assert.rejects(
-      render(`\`\`\`map\nmarkers:\n  - name: Bad\n    ${marker[0]}\n    ${marker[1]}\n\`\`\`\n`),
-      GeoMapError,
-      `accepted ${marker.join(', ')}`,
-    );
-  }
+test.each([
+  ['lat: 95', 'lon: 0'],
+  ['lat: 0', 'lon: 200'],
+  ['lat: .nan', 'lon: 0'],
+  ['lat: 0', 'lon: .inf'],
+])('a concise map marker at %s, %s is rejected', async (lat, lon) => {
+  await assert.rejects(render(`\`\`\`map\nmarkers:\n  - name: Bad\n    ${lat}\n    ${lon}\n\`\`\`\n`), GeoMapError);
 });
 
 test('concise map text is bounded before it reaches a label or the status line', async () => {

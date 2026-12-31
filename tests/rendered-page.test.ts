@@ -1,11 +1,16 @@
 /**
  * Rendered-page browser gates for layout, progressive enhancement, and
  * no-script reading surfaces (320 px overflow, tables, images, JS-only
- * controls, TOC, math, code copy, relationships, and collection rail).
+ * controls, TOC, math, relationships, and collection rail). Code copy and TOC
+ * tracking live in `reading-components-browser.test.ts`, on a corpus that
+ * always has a fence and headings.
+ *
+ * Without scripting, layout depends on the viewport alone, so each route is
+ * loaded once and measured at both widths by resizing.
  */
 
 import assert from 'node:assert/strict';
-import { test } from 'vitest';
+import { test, type TestContext } from 'vitest';
 import type { Page } from 'playwright';
 
 import { assetDimensions, entries, publishedAssets } from '../src/lib/content.ts';
@@ -71,21 +76,6 @@ function jsOnlyControls(page: Page): Promise<{ name: string; display: string }[]
       display: getComputedStyle(element).display,
     })),
   );
-}
-
-async function forEachRenderedRoute(
-  page: Page,
-  visitRoute: (page: Page, route: string, width: number) => Promise<number>,
-): Promise<void> {
-  for (const width of CASCADE_WIDTHS_PX) {
-    await page.setViewportSize({ width, height: VIEWPORT_HEIGHT_PX });
-    let seen = 0;
-    for (const route of dist.routes) {
-      await dist.visit(page, route);
-      seen += await visitRoute(page, route, width);
-    }
-    assert.ok(seen > 0, `no [data-js-only] control was rendered at ${width}px, so nothing was checked`);
-  }
 }
 
 test('no built page overflows horizontally at 320 px', async (context) => {
@@ -212,106 +202,183 @@ test.runIf(entries.some((entry) => entry.markdown.includes('/_assets/')))(
   90_000,
 );
 
-test('JavaScript-only controls are hidden when scripting is unavailable', async (context) => {
-  await dist.withContext(
-    context,
-    { javaScriptEnabled: false, viewport: { width: NARROWEST_PX, height: VIEWPORT_HEIGHT_PX } },
-    async (_, page) => {
-      await forEachRenderedRoute(page, async (p, route, width) => {
-        const controls = await jsOnlyControls(p);
-        for (const control of controls) {
-          assert.equal(control.display, 'none', `${route} at ${width}px: ${control.name} visible without JS`);
-        }
-        return controls.length;
-      });
-    },
-  );
-}, 120_000);
-
-test('JavaScript-only controls are offered when scripting is available', async (context) => {
-  await dist.withContext(context, { viewport: { width: NARROWEST_PX, height: VIEWPORT_HEIGHT_PX } }, async (_, page) => {
-    await forEachRenderedRoute(page, async (p, route, width) => {
-      const controls = await jsOnlyControls(p);
-      const hidden = controls.filter((c) => c.display === 'none').map((c) => c.name);
-      assert.deepEqual(hidden, [], `${route} at ${width}px: control stays hidden with scripting enabled`);
-      return controls.length;
-    });
+function measureToc(page: Page) {
+  return page.evaluate(() => {
+    const nav = document.querySelector<HTMLElement>('nav.toc');
+    if (nav === null) return undefined;
+    const details = nav.querySelector('details');
+    const summary = nav.querySelector<HTMLElement>('summary');
+    const links = [...nav.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')];
+    return {
+      navDisplay: getComputedStyle(nav).display,
+      isOpen: details?.open ?? false,
+      summaryDisplay: summary === null ? 'missing' : getComputedStyle(summary).display,
+      visibleLinks: links.filter((link) => link.getBoundingClientRect().height > 0).length,
+      linkCount: links.length,
+      resolved: links.filter((link) => document.getElementById(link.getAttribute('href')!.slice(1)) !== null)
+        .length,
+    };
   });
-}, 120_000);
+}
 
-test('the table of contents is visible and operable with scripting disabled', async (context) => {
-  await dist.withContext(
-    context,
-    { javaScriptEnabled: false, viewport: { width: NARROWEST_PX, height: VIEWPORT_HEIGHT_PX } },
-    async (_, page) => {
-      let checked = 0;
+function measureRelations(page: Page) {
+  return page.evaluate(() => {
+    const box = (element: Element) => element.getBoundingClientRect();
+    const sections = [...document.querySelectorAll<HTMLElement>('aside.relations')].map((section) => {
+      const links = [...section.querySelectorAll<HTMLAnchorElement>('a[href^="/notes/"]')];
+      const outer = box(section);
+      return {
+        name: section.getAttribute('aria-labelledby') ?? '(unlabelled)',
+        display: getComputedStyle(section).display,
+        height: outer.height,
+        headingVisible: (() => {
+          const h = section.querySelector('h2');
+          return h !== null && box(h).height > 0;
+        })(),
+        itemCount: section.querySelectorAll('li').length,
+        linkCount: links.length,
+        visibleLinks: links.filter((l) => box(l).height > 0 && box(l).width > 0).length,
+        containedLinks: links.filter((l) => box(l).top >= outer.top - 1 && box(l).bottom <= outer.bottom + 1)
+          .length,
+        emptyStateVisible: (() => {
+          const e = section.querySelector('.empty-state');
+          return e !== null && box(e).height > 0;
+        })(),
+      };
+    });
+    const pagerElement = document.querySelector<HTMLElement>('nav.collection-pager');
+    const pager =
+      pagerElement === null
+        ? undefined
+        : {
+            display: getComputedStyle(pagerElement).display,
+            links: [...pagerElement.querySelectorAll<HTMLAnchorElement>('a')].map((l) => ({
+              href: l.getAttribute('href') ?? '',
+              height: box(l).height,
+              text: (l.textContent ?? '').replaceAll(/\s+/g, ' ').trim(),
+            })),
+          };
+    return { sections, pager };
+  });
+}
+
+function measureRail(page: Page) {
+  return page.evaluate(() => {
+    const rail = document.querySelector<HTMLElement>('nav.explorer');
+    if (rail === null) return undefined;
+    const box = (element: Element) => element.getBoundingClientRect();
+    const outer = box(rail);
+    const open = rail.querySelector<HTMLDetailsElement>('details[open]');
+    const links = open === null ? [] : [...open.querySelectorAll<HTMLAnchorElement>('a[href]')];
+    return {
+      display: getComputedStyle(rail).display,
+      height: outer.height,
+      groupCount: rail.querySelectorAll('details').length,
+      hasOpenGroup: open !== null,
+      hiddenSummaries: [...rail.querySelectorAll<HTMLElement>('summary')].filter((s) => !s.checkVisibility())
+        .length,
+      openLinks: links.length,
+      visibleLinks: links.filter((l) => l.checkVisibility()).length,
+      containedLinks: links.filter((link) => {
+        const rect = box(link);
+        const group = box(open!);
+        return (
+          rect.left >= outer.left - 1 &&
+          rect.right <= outer.right + 1 &&
+          rect.top >= group.top - 1 &&
+          rect.bottom <= group.bottom + 1
+        );
+      }).length,
+    };
+  });
+}
+
+interface StaticView {
+  route: string;
+  width: number;
+  controls: Awaited<ReturnType<typeof jsOnlyControls>>;
+  toc: Awaited<ReturnType<typeof measureToc>>;
+  relations: Awaited<ReturnType<typeof measureRelations>>;
+  rail: Awaited<ReturnType<typeof measureRail>>;
+}
+
+let survey: Promise<StaticView[]> | undefined;
+
+/** Every route at every width with scripting disabled, loaded once for the whole file. */
+function staticSurvey(context: TestContext): Promise<StaticView[]> {
+  dist.requireBrowser(context);
+  survey ??= dist.withContext(context, { javaScriptEnabled: false }, async (_, page) => {
+    const views: StaticView[] = [];
+    for (const route of dist.routes) {
+      await page.setViewportSize({ width: NARROWEST_PX, height: VIEWPORT_HEIGHT_PX });
+      await dist.visit(page, route);
       for (const width of CASCADE_WIDTHS_PX) {
         await page.setViewportSize({ width, height: VIEWPORT_HEIGHT_PX });
-        for (const route of dist.routes.filter((candidate) => candidate.startsWith('/notes/'))) {
-          await dist.visit(page, route);
-          const toc = await page.evaluate(() => {
-            const nav = document.querySelector<HTMLElement>('nav.toc');
-            if (nav === null) return undefined;
-            const details = nav.querySelector('details');
-            const summary = nav.querySelector<HTMLElement>('summary');
-            const links = [...nav.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')];
-            return {
-              navDisplay: getComputedStyle(nav).display,
-              isOpen: details?.open ?? false,
-              summaryDisplay: summary === null ? 'missing' : getComputedStyle(summary).display,
-              visibleLinks: links.filter((link) => link.getBoundingClientRect().height > 0).length,
-              linkCount: links.length,
-              resolved: links.filter((link) => document.getElementById(link.getAttribute('href')!.slice(1)) !== null)
-                .length,
-            };
-          });
-          if (toc === undefined) continue;
-          checked += 1;
-          assert.notEqual(toc.navDisplay, 'none', `${route} at ${width}px: TOC hidden`);
-          assert.equal(toc.isOpen, true, `${route} at ${width}px: disclosure starts closed`);
-          assert.notEqual(toc.summaryDisplay, 'none', `${route} at ${width}px: summary hidden`);
-          assert.ok(toc.linkCount > 0, `${route} at ${width}px: TOC has no links`);
-          assert.equal(toc.visibleLinks, toc.linkCount, `${route} at ${width}px: zero-height TOC links`);
-          assert.equal(toc.resolved, toc.linkCount, `${route} at ${width}px: dangling TOC fragment`);
-        }
+        views.push({
+          route,
+          width,
+          controls: await jsOnlyControls(page),
+          toc: await measureToc(page),
+          relations: await measureRelations(page),
+          rail: await measureRail(page),
+        });
       }
-      assert.ok(checked > 0, 'no note page rendered a table of contents, so nothing was measured');
-    },
-  );
+    }
+    return views;
+  });
+  return survey;
+}
+
+const isNote = (view: StaticView): boolean => view.route.startsWith('/notes/');
+
+test('JavaScript-only controls are hidden when scripting is unavailable', async (context) => {
+  const views = await staticSurvey(context);
+  for (const { route, width, controls } of views) {
+    for (const control of controls) {
+      assert.equal(control.display, 'none', `${route} at ${width}px: ${control.name} visible without JS`);
+    }
+  }
+  for (const width of CASCADE_WIDTHS_PX) {
+    assert.ok(
+      views.some((view) => view.width === width && view.controls.length > 0),
+      `no [data-js-only] control was rendered at ${width}px, so nothing was checked`,
+    );
+  }
 }, 180_000);
 
-test.runIf(entries.length > 1)(
-  'the TOC marks the section crossing the reading offset',
-  async (context) => {
-    await dist.withContext(
-      context,
-      { viewport: { width: NARROWEST_PX, height: VIEWPORT_HEIGHT_PX }, reducedMotion: 'reduce' },
-      async (_, page) => {
-        await dist.visit(page, '/notes/long-form-essay/');
-        const links = page.locator('.toc a[href^="#"]');
-        const count = await links.count();
-        assert.ok(count > 2, 'the fixture page has too few TOC entries to track scrolling');
-        const target = links.nth(Math.floor(count / 2));
-        const hash = await target.getAttribute('href');
-        if (!hash?.startsWith('#')) assert.fail('the tracked TOC link has no heading fragment');
-        await target.click();
-        await page.waitForFunction(
-          (href) => document.querySelector(`.toc a[href="${href}"]`)?.getAttribute('aria-current') === 'location',
-          hash,
-        );
-        assert.equal(await target.getAttribute('aria-current'), 'location');
-        assert.equal(await page.locator('.toc a[aria-current="location"]').count(), 1);
-        const position = await page.evaluate((id) => {
-          const heading = document.getElementById(id)!;
-          const padding = Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop);
-          return { top: heading.getBoundingClientRect().top, padding };
-        }, decodeURIComponent(hash.slice(1)));
-        assert.ok(Math.abs(position.top - position.padding) <= 2);
-      },
-    );
-  },
-  120_000,
-);
+test('JavaScript-only controls are offered when scripting is available', async (context) => {
+  await dist.withContext(context, {}, async (_, page) => {
+    let seen = 0;
+    for (const route of dist.routes) {
+      await page.setViewportSize({ width: NARROWEST_PX, height: VIEWPORT_HEIGHT_PX });
+      await dist.visit(page, route);
+      for (const width of CASCADE_WIDTHS_PX) {
+        await page.setViewportSize({ width, height: VIEWPORT_HEIGHT_PX });
+        const controls = await jsOnlyControls(page);
+        const hidden = controls.filter((c) => c.display === 'none').map((c) => c.name);
+        assert.deepEqual(hidden, [], `${route} at ${width}px: control stays hidden with scripting enabled`);
+        seen += controls.length;
+      }
+    }
+    assert.ok(seen > 0, 'no [data-js-only] control was rendered, so nothing was checked');
+  });
+}, 180_000);
+
+test('the table of contents is visible and operable with scripting disabled', async (context) => {
+  let checked = 0;
+  for (const view of (await staticSurvey(context)).filter(isNote)) {
+    const { route, width, toc } = view;
+    if (toc === undefined) continue;
+    checked += 1;
+    assert.notEqual(toc.navDisplay, 'none', `${route} at ${width}px: TOC hidden`);
+    assert.equal(toc.isOpen, true, `${route} at ${width}px: disclosure starts closed`);
+    assert.notEqual(toc.summaryDisplay, 'none', `${route} at ${width}px: summary hidden`);
+    assert.ok(toc.linkCount > 0, `${route} at ${width}px: TOC has no links`);
+    assert.equal(toc.visibleLinks, toc.linkCount, `${route} at ${width}px: zero-height TOC links`);
+    assert.equal(toc.resolved, toc.linkCount, `${route} at ${width}px: dangling TOC fragment`);
+  }
+  assert.ok(checked > 0, 'no note page rendered a table of contents, so nothing was measured');
+}, 180_000);
 
 test('math is typeset and readable with scripting disabled', async (context) => {
   dist.requireBrowser(context);
@@ -365,150 +432,45 @@ test('math is typeset and readable with scripting disabled', async (context) => 
   );
 }, 120_000);
 
-test.runIf(entries.length > 1)(
-  'a code fence gains a working copy control only with scripting',
-  async (context) => {
-    const browser = dist.requireBrowser(context);
-    const page = await browser.newPage();
-    try {
-      await page.addInitScript(() => {
-        Object.defineProperty(navigator, 'clipboard', {
-          configurable: true,
-          value: {
-            writeText: async (text: string) => {
-              const state = window as typeof window & { __copiedCode?: string; __copyFails?: boolean };
-              if (state.__copyFails) {
-                state.__copyFails = false;
-                throw new Error('simulated clipboard denial');
-              }
-              state.__copiedCode = text;
-            },
-          },
-        });
-        (window as typeof window & { __copyFails?: boolean }).__copyFails = true;
-      });
-      await dist.visit(page, '/notes/code-heavy-shell-recipes/');
-      const button = page.locator('.code-copy').first();
-      const code = page.locator('.code-block > pre > code').first();
-      assert.ok((await button.count()) > 0, 'a code page has no runtime copy control');
-      const expected = await code.textContent();
-      const copiedLabel = await page.getAttribute('.prose', 'data-code-copied');
-      const failedLabel = await page.getAttribute('.prose', 'data-code-copy-failed');
-      assert.ok(copiedLabel !== null && copiedLabel !== '');
-      assert.ok(failedLabel !== null && failedLabel !== '');
-
-      await button.click();
-      await page.waitForFunction((label) => document.querySelector('.code-copy')?.textContent === label, failedLabel);
-      assert.equal(await page.textContent('.code-block [role="status"]'), failedLabel);
-
-      await button.click();
-      await page.waitForFunction((label) => document.querySelector('.code-copy')?.textContent === label, copiedLabel);
-      assert.equal(
-        await page.evaluate(() => (window as typeof window & { __copiedCode?: string }).__copiedCode),
-        expected,
-      );
-      assert.equal(await page.textContent('.code-block [role="status"]'), copiedLabel);
-
-      await dist.withContext(context, { javaScriptEnabled: false }, async (_, noScriptPage) => {
-        await noScriptPage.goto(`${dist.origin}/notes/code-heavy-shell-recipes/`);
-        assert.equal(await noScriptPage.locator('.code-copy').count(), 0);
-      });
-    } finally {
-      await page.close();
-    }
-  },
-  120_000,
-);
-
 test('the relationship sections are readable and complete with scripting disabled', async (context) => {
-  await dist.withContext(
-    context,
-    { javaScriptEnabled: false, viewport: { width: NARROWEST_PX, height: VIEWPORT_HEIGHT_PX } },
-    async (_, page) => {
-      let sectionsChecked = 0;
-      let linksChecked = 0;
-      let pagersChecked = 0;
-
-      for (const width of CASCADE_WIDTHS_PX) {
-        await page.setViewportSize({ width, height: VIEWPORT_HEIGHT_PX });
-        for (const route of dist.routes.filter((candidate) => candidate.startsWith('/notes/'))) {
-          await dist.visit(page, route);
-          const measured = await page.evaluate(() => {
-            const box = (element: Element) => element.getBoundingClientRect();
-            const sections = [...document.querySelectorAll<HTMLElement>('aside.relations')].map((section) => {
-              const links = [...section.querySelectorAll<HTMLAnchorElement>('a[href^="/notes/"]')];
-              const outer = box(section);
-              return {
-                name: section.getAttribute('aria-labelledby') ?? '(unlabelled)',
-                display: getComputedStyle(section).display,
-                height: outer.height,
-                headingVisible: (() => {
-                  const h = section.querySelector('h2');
-                  return h !== null && box(h).height > 0;
-                })(),
-                itemCount: section.querySelectorAll('li').length,
-                linkCount: links.length,
-                visibleLinks: links.filter((l) => box(l).height > 0 && box(l).width > 0).length,
-                containedLinks: links.filter((l) => box(l).top >= outer.top - 1 && box(l).bottom <= outer.bottom + 1)
-                  .length,
-                emptyStateVisible: (() => {
-                  const e = section.querySelector('.empty-state');
-                  return e !== null && box(e).height > 0;
-                })(),
-              };
-            });
-            const pagerElement = document.querySelector<HTMLElement>('nav.collection-pager');
-            const pager =
-              pagerElement === null
-                ? undefined
-                : {
-                    display: getComputedStyle(pagerElement).display,
-                    links: [...pagerElement.querySelectorAll<HTMLAnchorElement>('a')].map((l) => ({
-                      href: l.getAttribute('href') ?? '',
-                      height: box(l).height,
-                      text: (l.textContent ?? '').replaceAll(/\s+/g, ' ').trim(),
-                    })),
-                  };
-            return { sections, pager };
-          });
-
-          assert.equal(measured.sections.length, 3, `${route} at ${width}px: expected 3 relationship sections`);
-          for (const section of measured.sections) {
-            const where = `${route} at ${width}px, ${section.name}`;
-            assert.notEqual(section.display, 'none', `${where}: hidden`);
-            assert.ok(section.height > 0, `${where}: zero height`);
-            assert.ok(section.headingVisible, `${where}: heading not visible`);
-            if (section.itemCount === 0) {
-              assert.ok(section.emptyStateVisible, `${where}: empty state not visible`);
-            } else {
-              assert.equal(section.linkCount, section.itemCount, `${where}: list items without link`);
-              assert.equal(section.visibleLinks, section.linkCount, `${where}: zero-size links`);
-              assert.equal(section.containedLinks, section.linkCount, `${where}: clipped links`);
-              linksChecked += section.linkCount;
-            }
-            sectionsChecked += 1;
-          }
-          if (measured.pager !== undefined) {
-            assert.notEqual(measured.pager.display, 'none', `${route} at ${width}px: pager hidden`);
-            assert.ok(measured.pager.links.length > 0, `${route} at ${width}px: pager has no links`);
-            for (const link of measured.pager.links) {
-              assert.ok(link.height > 0, `${route} at ${width}px: zero-height pager link`);
-              assert.match(link.href, /^\/notes\//, `${route} at ${width}px: pager link leaves note routes`);
-              assert.ok(!/^(Previous|Next)$/.test(link.text), `${route} at ${width}px: bare "${link.text}" pager link`);
-            }
-            pagersChecked += 1;
-          }
-        }
+  let sectionsChecked = 0;
+  let linksChecked = 0;
+  let pagersChecked = 0;
+  for (const { route, width, relations: measured } of (await staticSurvey(context)).filter(isNote)) {
+    assert.equal(measured.sections.length, 3, `${route} at ${width}px: expected 3 relationship sections`);
+    for (const section of measured.sections) {
+      const where = `${route} at ${width}px, ${section.name}`;
+      assert.notEqual(section.display, 'none', `${where}: hidden`);
+      assert.ok(section.height > 0, `${where}: zero height`);
+      assert.ok(section.headingVisible, `${where}: heading not visible`);
+      if (section.itemCount === 0) {
+        assert.ok(section.emptyStateVisible, `${where}: empty state not visible`);
+      } else {
+        assert.equal(section.linkCount, section.itemCount, `${where}: list items without link`);
+        assert.equal(section.visibleLinks, section.linkCount, `${where}: zero-size links`);
+        assert.equal(section.containedLinks, section.linkCount, `${where}: clipped links`);
+        linksChecked += section.linkCount;
       }
-      assert.ok(sectionsChecked > 0, 'no relationship section was measured');
-      if (entries.some((entry) => entry.outgoing.length + entry.backlinks.length > 0)) {
-        assert.ok(linksChecked > 0, 'the corpus has edges but no relationship link was measured');
+      sectionsChecked += 1;
+    }
+    if (measured.pager !== undefined) {
+      assert.notEqual(measured.pager.display, 'none', `${route} at ${width}px: pager hidden`);
+      assert.ok(measured.pager.links.length > 0, `${route} at ${width}px: pager has no links`);
+      for (const link of measured.pager.links) {
+        assert.ok(link.height > 0, `${route} at ${width}px: zero-height pager link`);
+        assert.match(link.href, /^\/notes\//, `${route} at ${width}px: pager link leaves note routes`);
+        assert.ok(!/^(Previous|Next)$/.test(link.text), `${route} at ${width}px: bare "${link.text}" pager link`);
       }
-      if (entries.some((entry) => collectionNeighbours(entry, entries).next !== undefined)) {
-        assert.ok(pagersChecked > 0, 'the corpus has a collection sequence but no pager was measured');
-      }
-    },
-  );
+      pagersChecked += 1;
+    }
+  }
+  assert.ok(sectionsChecked > 0, 'no relationship section was measured');
+  if (entries.some((entry) => entry.outgoing.length + entry.backlinks.length > 0)) {
+    assert.ok(linksChecked > 0, 'the corpus has edges but no relationship link was measured');
+  }
+  if (entries.some((entry) => collectionNeighbours(entry, entries).next !== undefined)) {
+    assert.ok(pagersChecked > 0, 'the corpus has a collection sequence but no pager was measured');
+  }
 }, 180_000);
 
 /**
@@ -518,83 +480,50 @@ test('the relationship sections are readable and complete with scripting disable
  * while unrendered and unreachable (referenced by `src/styles/graph.css`).
  */
 test('the collection rail is complete and operable with scripting disabled', async (context) => {
-  await dist.withContext(
-    context,
-    { javaScriptEnabled: false, viewport: { width: NARROWEST_PX, height: VIEWPORT_HEIGHT_PX } },
-    async (_, page) => {
-      const visibleLinksIn = (selector: string): Promise<number> =>
-        page.evaluate(
-          (query) => [...document.querySelectorAll<HTMLAnchorElement>(query)].filter((l) => l.checkVisibility()).length,
-          selector,
-        );
+  let checked = 0;
+  for (const { route, width, rail: measured } of await staticSurvey(context)) {
+    if (measured === undefined) continue;
+    const where = `${route} at ${width}px`;
+    checked += 1;
+    assert.notEqual(measured.display, 'none', `${where}: rail hidden`);
+    assert.ok(measured.height > 0, `${where}: rail zero height`);
+    assert.ok(measured.groupCount > 0, `${where}: rail has no groups`);
+    assert.equal(measured.hiddenSummaries, 0, `${where}: hidden disclosure summaries`);
+    if (measured.hasOpenGroup) {
+      assert.ok(measured.openLinks > 0, `${where}: open group has no links`);
+      assert.equal(measured.visibleLinks, measured.openLinks, `${where}: hidden links in open group`);
+      assert.equal(measured.containedLinks, measured.openLinks, `${where}: rail links outside container`);
+    }
+  }
 
-      let checked = 0;
-      let toggled = 0;
-      for (const width of CASCADE_WIDTHS_PX) {
-        await page.setViewportSize({ width, height: VIEWPORT_HEIGHT_PX });
-        for (const route of dist.routes) {
-          await dist.visit(page, route);
-          const measured = await page.evaluate(() => {
-            const rail = document.querySelector<HTMLElement>('nav.explorer');
-            if (rail === null) return undefined;
-            const box = (element: Element) => element.getBoundingClientRect();
-            const outer = box(rail);
-            const open = rail.querySelector<HTMLDetailsElement>('details[open]');
-            const links = open === null ? [] : [...open.querySelectorAll<HTMLAnchorElement>('a[href]')];
-            return {
-              display: getComputedStyle(rail).display,
-              height: outer.height,
-              groupCount: rail.querySelectorAll('details').length,
-              hasOpenGroup: open !== null,
-              hiddenSummaries: [...rail.querySelectorAll<HTMLElement>('summary')].filter((s) => !s.checkVisibility())
-                .length,
-              openLinks: links.length,
-              visibleLinks: links.filter((l) => l.checkVisibility()).length,
-              containedLinks: links.filter((link) => {
-                const rect = box(link);
-                const group = box(open!);
-                return (
-                  rect.left >= outer.left - 1 &&
-                  rect.right <= outer.right + 1 &&
-                  rect.top >= group.top - 1 &&
-                  rect.bottom <= group.bottom + 1
-                );
-              }).length,
-            };
-          });
-          if (measured === undefined) continue;
-          const where = `${route} at ${width}px`;
-          checked += 1;
-          assert.notEqual(measured.display, 'none', `${where}: rail hidden`);
-          assert.ok(measured.height > 0, `${where}: rail zero height`);
-          assert.ok(measured.groupCount > 0, `${where}: rail has no groups`);
-          assert.equal(measured.hiddenSummaries, 0, `${where}: hidden disclosure summaries`);
-          if (measured.hasOpenGroup) {
-            assert.ok(measured.openLinks > 0, `${where}: open group has no links`);
-            assert.equal(measured.visibleLinks, measured.openLinks, `${where}: hidden links in open group`);
-            assert.equal(measured.containedLinks, measured.openLinks, `${where}: rail links outside container`);
-          }
-        }
+  let toggled = 0;
+  await dist.withContext(context, { javaScriptEnabled: false }, async (_, page) => {
+    const visibleLinksIn = (selector: string): Promise<number> =>
+      page.evaluate(
+        (query) => [...document.querySelectorAll<HTMLAnchorElement>(query)].filter((l) => l.checkVisibility()).length,
+        selector,
+      );
 
-        const first = dist.routes[0];
-        if (first === undefined) continue;
-        await dist.visit(page, first);
-        const closed = page.locator('nav.explorer details:not([open]) > summary').first();
-        if ((await closed.count()) === 0) continue;
-        assert.equal(await visibleLinksIn('nav.explorer details:not([open]) a[href]'), 0, `closed links visible`);
-        await closed.click();
-        let revealed = 0;
-        for (let attempt = 0; attempt < 25 && revealed === 0; attempt += 1) {
-          revealed = await visibleLinksIn('nav.explorer details[open] a[href]');
-          if (revealed === 0) await page.waitForTimeout(40);
-        }
-        assert.ok(revealed > 0, `at ${width}px: opening a group with scripting disabled revealed no links`);
-        toggled += 1;
+    for (const width of CASCADE_WIDTHS_PX) {
+      await page.setViewportSize({ width, height: VIEWPORT_HEIGHT_PX });
+      const first = dist.routes[0];
+      if (first === undefined) continue;
+      await dist.visit(page, first);
+      const closed = page.locator('nav.explorer details:not([open]) > summary').first();
+      if ((await closed.count()) === 0) continue;
+      assert.equal(await visibleLinksIn('nav.explorer details:not([open]) a[href]'), 0, `closed links visible`);
+      await closed.click();
+      let revealed = 0;
+      for (let attempt = 0; attempt < 25 && revealed === 0; attempt += 1) {
+        revealed = await visibleLinksIn('nav.explorer details[open] a[href]');
+        if (revealed === 0) await page.waitForTimeout(40);
       }
-      if (entries.length > 1) {
-        assert.ok(checked > 0, 'the corpus has notes to browse but no rail was measured');
-        assert.ok(toggled > 0, 'no closed group was ever toggled, so the collapse was not exercised');
-      }
-    },
-  );
+      assert.ok(revealed > 0, `at ${width}px: opening a group with scripting disabled revealed no links`);
+      toggled += 1;
+    }
+  });
+  if (entries.length > 1) {
+    assert.ok(checked > 0, 'the corpus has notes to browse but no rail was measured');
+    assert.ok(toggled > 0, 'no closed group was ever toggled, so the collapse was not exercised');
+  }
 }, 180_000);
