@@ -16,8 +16,9 @@
  * and swap failures in `tests/promote-output.test.ts`.
  *
  * The instrument is a whole-tree digest, and the reproducibility test requires
- * two release builds (the run's shared one and a fresh one) to agree on it: comparing hashes of a nondeterministic
- * build would measure noise, not preservation (`docs/gate-reading.md`).
+ * two release builds (the run's shared one and a fresh one) to agree on it:
+ * comparing hashes of a nondeterministic build would measure noise, not
+ * preservation (`docs/gate-reading.md`).
  */
 
 import assert from 'node:assert/strict';

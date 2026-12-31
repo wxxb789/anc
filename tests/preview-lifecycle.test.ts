@@ -39,7 +39,9 @@ const scratch = useScratch('anc-redeploy-', 'all');
 let redeployed = '';
 beforeAll(async () => {
   const workspace = scratch();
-  // `site`'s own hook registered first, so its build is finished.
+  // `site`'s own hook registered first, so its build is finished. Checked: an
+  // empty path would copy the working directory instead of the cache entry.
+  assert.notEqual(site.dist, '', 'the shared preview build has not run yet');
   cpSync(dirname(site.dist), workspace, { recursive: true });
   writeTree(join(workspace, 'notes'), runtimeCorpus('Alpha Two'));
   const result = await runAncAsync(workspace, ['build', '--content', 'notes', '--out', 'dist2']);
