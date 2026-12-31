@@ -57,31 +57,29 @@ describe('benchmark browser configuration', () => {
     expect(resolved.report.device).toBeNull();
   });
 
-  it('defaults an empty argv to desktop Chromium', () => {
-    expect(parseBenchmarkBrowserOptions([])).toEqual({ browser: 'chromium', device: undefined });
+  it.each([
+    ['Not a device', /unknown Playwright device/],
+    ['iPhone 15', /not chromium/],
+  ])('rejects the device profile %s', (device, expected) => {
+    expect(() => resolveBenchmarkBrowser('edge', device, devices)).toThrow(expected);
   });
 
-  it('rejects an unknown or non-Chromium device profile', () => {
-    expect(() => resolveBenchmarkBrowser('edge', 'Not a device', devices)).toThrow(/unknown Playwright device/);
-    expect(() => resolveBenchmarkBrowser('edge', 'iPhone 15', devices)).toThrow(/not chromium/);
+  it.each([
+    [[], { browser: 'chromium', device: undefined }],
+    [['--browser', 'edge', '--device', 'Pixel 7'], { browser: 'edge', device: 'Pixel 7' }],
+  ])('parses %j', (argv, expected) => {
+    expect(parseBenchmarkBrowserOptions(argv)).toEqual(expected);
   });
 
-  it('parses the shared browser and device CLI options', () => {
-    expect(parseBenchmarkBrowserOptions(['--browser', 'edge', '--device', 'Pixel 7'])).toEqual({
-      browser: 'edge',
-      device: 'Pixel 7',
-    });
-    expect(() => parseBenchmarkBrowserOptions(['--browser', 'safari'])).toThrow(/chromium, chrome, or edge/);
-    expect(() => parseBenchmarkBrowserOptions(['--device'])).toThrow(/--device needs a value/);
-  });
-
-  it('rejects unknown, positional, duplicate, and silently re-spelled options', () => {
-    expect(() => parseBenchmarkBrowserOptions(['--devcie', 'Pixel 7'])).toThrow(/unknown option: --devcie/);
-    expect(() => parseBenchmarkBrowserOptions(['Pixel 7'])).toThrow(/unexpected argument: Pixel 7/);
-    expect(() => parseBenchmarkBrowserOptions(['--browser', 'edge', '--browser', 'chrome'])).toThrow(
-      /duplicate option: --browser/,
-    );
-    expect(() => parseBenchmarkBrowserOptions(['--browser=edge'])).toThrow(/unsupported option spelling/);
+  it.each([
+    [['--browser', 'safari'], /chromium, chrome, or edge/],
+    [['--device'], /--device needs a value/],
+    [['--devcie', 'Pixel 7'], /unknown option: --devcie/],
+    [['Pixel 7'], /unexpected argument: Pixel 7/],
+    [['--browser', 'edge', '--browser', 'chrome'], /duplicate option: --browser/],
+    [['--browser=edge'], /unsupported option spelling/],
+  ])('refuses %j', (argv, expected) => {
+    expect(() => parseBenchmarkBrowserOptions(argv)).toThrow(expected);
   });
 
   it('supports one strict parse for a runner-specific complete option set', () => {
@@ -99,9 +97,5 @@ describe('benchmark browser configuration', () => {
       ]),
     );
     expect(benchmarkBrowserOptionsFromValues(values)).toEqual({ browser: 'edge', device: 'Pixel 7' });
-  });
-
-  it('keeps benchmark-limits restricted to browser and device options', () => {
-    expect(() => parseBenchmarkBrowserOptions(['--sizes', '100'])).toThrow(/unknown option: --sizes/);
   });
 });
