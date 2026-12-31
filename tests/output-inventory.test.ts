@@ -280,7 +280,7 @@ test('unexpected routes, assets, namespaces, and private build files fail by cou
  * opens the database: measured before that check existed, a `-wal` sibling made
  * the read-only open recover, fail, and leave a generated `-shm` file inside the
  * inspected directory. (The WAL header inside the database itself is held by
- * `tests/snapshot-rows.test.ts` and `tests/secret-scan-database.test.ts`.)
+ * `tests/database-residue.test.ts` and `tests/secret-scan-database.test.ts`.)
  */
 test('a snapshot journal sidecar is refused without touching the artifact', () => {
   const snapshotName = basename(snapshotPath(shared));

@@ -11,9 +11,8 @@
  * closed and the lazy runtime never started — with no build error.
  *
  * `snapshot.ts` now owns the empty-as-unset choice in one function, and both
- * sites call it. The config half has to be evaluated in a child process: it
- * reads the environment and the working directory once at module scope, so one
- * process cannot see both an empty and a set value.
+ * sites call it. The config reads the environment and the working directory once
+ * at module scope, so each case re-evaluates it from a fresh module registry.
  *
  * **Mutation:** restoring `??` in `astro.config.mjs` (or whatever single site
  * stops calling `configuredSnapshotWorkspace`) turns the empty case red at the
@@ -21,67 +20,19 @@
  * there while the probe's reader still names `.astro/snapshot`.
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import assert from 'node:assert/strict';
-import { test } from 'vitest';
+import { afterEach, test, vi } from 'vitest';
 
 import { DEFAULT_SNAPSHOT_WORKSPACE, configuredSnapshotWorkspace } from '../src/lib/snapshot.ts';
+import { useScratch, writeText } from './support/scratch.ts';
 
-const CONFIG_URL = new URL('../astro.config.mjs', import.meta.url).href;
-const READER_URL = new URL('../src/lib/snapshot-reader.ts', import.meta.url).href;
+const scratch = useScratch('anc-workspace-');
 
-/** A well-formed binding, distinct per caller so the two cases cannot alias. */
-function bindingFor(letter: string): { url: string; digest: string } {
-  const hex = letter.repeat(64);
-  return { url: `/data/site.${hex}.sqlite`, digest: hex };
-}
-
-/** A scratch directory removed when the callback returns, however it returns. */
-function scratch<T>(prefix: string, body: (directory: string) => T): T {
-  const directory = mkdtempSync(join(tmpdir(), prefix));
-  try {
-    return body(directory);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-}
-
-interface Probe {
-  /** The directory the reader resolved. */
-  workspace: string;
-  /** The `vite.define` substitution, still JSON-encoded as the config writes it. */
-  binding: string;
-}
-
-/**
- * Evaluate the config and the reader in one child process whose working
- * directory is `directory`, and report what each resolved.
- *
- * `PUBLISH_CONFIG_DIR` is pointed at the same scratch directory so no
- * repository config can reach the probe; a directory with no config file is the
- * "unconfigured" case the loader already handles.
- */
-function probe(directory: string, workspace: string): Probe {
-  const script = `Promise.all([import(${JSON.stringify(CONFIG_URL)}), import(${JSON.stringify(READER_URL)})]).then(
-  ([config, reader]) => {
-    console.log(JSON.stringify({
-      workspace: reader.snapshotWorkspace(),
-      binding: config.default.vite.define.__ANC_SNAPSHOT_BINDING__,
-    }));
-  },
-);`;
-  const child = spawnSync(process.execPath, ['--experimental-strip-types', '-e', script], {
-    cwd: directory,
-    encoding: 'utf8',
-    env: { ...process.env, SNAPSHOT_WORKSPACE: workspace, PUBLISH_CONFIG_DIR: directory },
-  });
-  assert.equal(child.status, 0, `evaluating astro.config.mjs failed:\n${child.stderr}`);
-  const line = child.stdout.trim().split('\n').at(-1) ?? '';
-  return JSON.parse(line) as Probe;
-}
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 
 test('the shared resolver treats empty as unset and passes a set value through', () => {
   assert.equal(configuredSnapshotWorkspace(''), DEFAULT_SNAPSHOT_WORKSPACE);
@@ -90,34 +41,27 @@ test('the shared resolver treats empty as unset and passes a set value through',
   assert.equal(configuredSnapshotWorkspace('relative/workspace'), 'relative/workspace');
 });
 
-test('an empty SNAPSHOT_WORKSPACE resolves to the default in both the config and the reader', () => {
-  scratch('anc-workspace-empty-', (directory) => {
-    const binding = bindingFor('a');
-    const staged = join(directory, DEFAULT_SNAPSHOT_WORKSPACE);
-    mkdirSync(staged, { recursive: true });
-    writeFileSync(join(staged, 'binding.json'), JSON.stringify(binding), 'utf8');
+test.each([
+  ['an empty', '', DEFAULT_SNAPSHOT_WORKSPACE, 'a'],
+  ['a set', 'staged-elsewhere', 'staged-elsewhere', 'b'],
+])('%s SNAPSHOT_WORKSPACE selects one directory in both the config and the reader', async (_name, value, selected, letter) => {
+  const directory = scratch();
+  const hex = letter.repeat(64);
+  const binding = { url: `/data/site.${hex}.sqlite`, digest: hex };
+  writeText(directory, join(selected, 'binding.json'), JSON.stringify(binding));
 
-    const result = probe(directory, '');
+  vi.spyOn(process, 'cwd').mockReturnValue(directory);
+  vi.stubEnv('SNAPSHOT_WORKSPACE', value);
+  // No repository config can reach the config under test.
+  vi.stubEnv('PUBLISH_CONFIG_DIR', directory);
+  vi.resetModules();
+  const { default: config } = await import('../astro.config.mjs');
+  const { snapshotWorkspace } = await import('../src/lib/snapshot-reader.ts');
 
-    assert.equal(result.workspace, resolve(directory, DEFAULT_SNAPSHOT_WORKSPACE));
-    assert.deepEqual(
-      JSON.parse(result.binding),
-      binding,
-      'the config did not read the workspace the reader resolves; the Worker would silently never start',
-    );
-  });
-});
-
-test('a set SNAPSHOT_WORKSPACE still selects the named directory at both sites', () => {
-  scratch('anc-workspace-set-', (directory) => {
-    const binding = bindingFor('b');
-    const workspace = 'staged-elsewhere';
-    mkdirSync(join(directory, workspace), { recursive: true });
-    writeFileSync(join(directory, workspace, 'binding.json'), JSON.stringify(binding), 'utf8');
-
-    const result = probe(directory, workspace);
-
-    assert.equal(result.workspace, resolve(directory, workspace));
-    assert.deepEqual(JSON.parse(result.binding), binding);
-  });
+  assert.equal(snapshotWorkspace(), resolve(directory, selected));
+  assert.deepEqual(
+    JSON.parse(config.vite!.define!['__ANC_SNAPSHOT_BINDING__'] as string),
+    binding,
+    'the config did not read the workspace the reader resolves; the Worker would silently never start',
+  );
 });

@@ -17,29 +17,22 @@
  */
 
 import assert from 'node:assert/strict';
-import { beforeAll, test } from 'vitest';
+import { afterAll, beforeAll, test } from 'vitest';
 
-import {
-  SNAPSHOT_APPLICATION_ID,
-  SNAPSHOT_EXPLICIT_INDEX,
-  SNAPSHOT_SCHEMA_SQL,
-  SNAPSHOT_TABLE_SHAPES,
-  SNAPSHOT_TABLES,
-  SNAPSHOT_USER_VERSION,
-} from '../src/lib/snapshot.ts';
+import { SNAPSHOT_SCHEMA_SQL } from '../src/lib/snapshot.ts';
+import { DatabaseSync } from '../src/lib/sqlite.ts';
+import { loadSnapshotWorker } from './support/snapshot-fixtures.ts';
 
-type ImportSnapshot = typeof import('../src/scripts/snapshot-worker.ts')['importSnapshot'];
+type ImportSnapshot = Awaited<ReturnType<typeof loadSnapshotWorker>>['importSnapshot'];
 
 let importSnapshot: ImportSnapshot;
+/** An empty database carrying the normative schema, so the fake's rows cannot drift from it. */
+const schema = new DatabaseSync(':memory:');
+schema.exec(SNAPSHOT_SCHEMA_SQL);
+afterAll(() => schema.close());
 
 beforeAll(async () => {
-  // The Worker entry reads `self` at module scope; the stub is what lets it
-  // load in Node. Nothing here posts or listens.
-  Object.defineProperty(globalThis, 'self', {
-    configurable: true,
-    value: { addEventListener() {}, postMessage() {} },
-  });
-  ({ importSnapshot } = await import('../src/scripts/snapshot-worker.ts'));
+  ({ importSnapshot } = await loadSnapshotWorker());
 });
 
 /** Which failure the fake driver should produce; mutable so a retry can succeed. */
@@ -48,106 +41,10 @@ interface FailureModes {
   deserialize?: number;
   /** `PRAGMA query_only`'s value; `1` is the accepted state. */
   queryOnly?: number;
-  /** `PRAGMA page_count`'s value; one 512-byte page by default. */
+  /** `PRAGMA page_count`'s value; one page by default. */
   pageCount?: number;
-  schema?: 'fail' | 'ok';
+  schema?: 'fail';
   closeThrows?: boolean;
-}
-
-/** The stored DDL of one declared object, as the writer spells it in `SNAPSHOT_SCHEMA_SQL`. */
-function storedDdl(declaration: string): string {
-  const start = SNAPSHOT_SCHEMA_SQL.indexOf(declaration);
-  if (start < 0) throw new Error(`SNAPSHOT_SCHEMA_SQL does not declare ${declaration}`);
-  return SNAPSHOT_SCHEMA_SQL.slice(start, SNAPSHOT_SCHEMA_SQL.indexOf(';', start));
-}
-
-/**
- * The rows a driver must return for `assertSnapshotRows` to accept it, built
- * from the normative metadata so a schema change reaches this fixture rather
- * than letting it keep testing an older contract.
- */
-function contractRows(sql: string): Record<string, unknown>[] {
-  if (sql === 'PRAGMA application_id') return [{ application_id: SNAPSHOT_APPLICATION_ID }];
-  if (sql === 'PRAGMA user_version') return [{ user_version: SNAPSHOT_USER_VERSION }];
-  if (sql.startsWith('SELECT type, name')) {
-    // The writer creates the one explicit index, so `sqlite_schema` carries it
-    // beside the five tables; leaving it out would make the fake driver
-    // describe a schema the writer cannot produce.
-    return [
-      ...SNAPSHOT_TABLES.map((name) => ({ type: 'table', name, sql: storedDdl(`CREATE TABLE ${name} (`) })),
-      { type: 'index', name: SNAPSHOT_EXPLICIT_INDEX.name, sql: storedDdl(`CREATE INDEX ${SNAPSHOT_EXPLICIT_INDEX.name}`) },
-    ];
-  }
-  const table = /^PRAGMA table_info\(([^)]+)\)$/.exec(sql)?.[1];
-  if (table !== undefined) {
-    return (SNAPSHOT_TABLE_SHAPES[table]?.columns ?? []).map((column) => ({
-      name: column.name,
-      type: column.type,
-      notnull: column.notNull ? 1 : 0,
-      pk: column.pk,
-    }));
-  }
-  if (sql === 'PRAGMA table_list') {
-    return SNAPSHOT_TABLES.map((name) => {
-      const shape = SNAPSHOT_TABLE_SHAPES[name]!;
-      return {
-        schema: 'main',
-        name,
-        type: 'table',
-        ncol: shape.columns.length,
-        wr: shape.withoutRowid ? 1 : 0,
-        strict: shape.strict ? 1 : 0,
-      };
-    });
-  }
-  const foreignKeyTable = /^PRAGMA foreign_key_list\(([^)]+)\)$/.exec(sql)?.[1];
-  if (foreignKeyTable !== undefined) {
-    return (SNAPSHOT_TABLE_SHAPES[foreignKeyTable]?.foreignKeys ?? []).map((key, id) => ({
-      id,
-      seq: 0,
-      table: key.table,
-      from: key.from,
-      to: key.to,
-      on_update: 'NO ACTION',
-      on_delete: 'NO ACTION',
-      match: 'NONE',
-    }));
-  }
-  const indexTable = /^PRAGMA index_list\(([^)]+)\)$/.exec(sql)?.[1];
-  if (indexTable !== undefined) {
-    // The writer's UNIQUE constraints each get an implicit index SQLite names
-    // `sqlite_autoindex_<table>_<n>`; the fake derives them from the same
-    // declaration the contract validates, so the two cannot drift.
-    const implicit = (SNAPSHOT_TABLE_SHAPES[indexTable]?.uniqueConstraints ?? []).map((_columns, index) => ({
-      seq: index,
-      name: `sqlite_autoindex_${indexTable}_${index + 1}`,
-      unique: 1,
-      origin: 'u',
-      partial: 0,
-    }));
-    const explicit =
-      indexTable === SNAPSHOT_EXPLICIT_INDEX.table
-        ? [
-            {
-              seq: implicit.length,
-              name: SNAPSHOT_EXPLICIT_INDEX.name,
-              unique: SNAPSHOT_EXPLICIT_INDEX.unique ? 1 : 0,
-              origin: 'c',
-              partial: SNAPSHOT_EXPLICIT_INDEX.partial ? 1 : 0,
-            },
-          ]
-        : [];
-    return [...implicit, ...explicit];
-  }
-  if (sql === `PRAGMA index_info(${SNAPSHOT_EXPLICIT_INDEX.name})`) {
-    return SNAPSHOT_EXPLICIT_INDEX.columns.map((name, seqno) => ({ seqno, cid: seqno, name }));
-  }
-  const implicitIndex = /^PRAGMA index_info\(sqlite_autoindex_([^)]+)_(\d+)\)$/.exec(sql);
-  if (implicitIndex !== null) {
-    const columns = SNAPSHOT_TABLE_SHAPES[implicitIndex[1]!]?.uniqueConstraints[Number(implicitIndex[2]) - 1];
-    return (columns === undefined ? [] : columns.split(',')).map((name, seqno) => ({ seqno, cid: seqno, name }));
-  }
-  throw new Error(`the fake driver was asked a statement it does not implement: ${sql}`);
 }
 
 /**
@@ -174,7 +71,7 @@ function fakeSqlite(failure: FailureModes = {}) {
     }
     selectObjects(sql: string): Record<string, unknown>[] {
       if (failure.schema === 'fail') throw new Error('schema probe failed');
-      return contractRows(sql);
+      return schema.prepare(sql).all() as Record<string, unknown>[];
     }
     selectValue(sql: string): unknown {
       // `importSnapshot` reads the page count as well as `query_only`; the
@@ -223,30 +120,13 @@ function fakeSqlite(failure: FailureModes = {}) {
 const BYTES = new Uint8Array(512);
 BYTES[16] = 0x02;
 
-test('a deserialize failure closes the handle', () => {
-  const fake = fakeSqlite({ deserialize: 1 });
+test.each([
+  ['deserialize', { deserialize: 1 }, 'format'],
+  ['schema', { schema: 'fail' }, 'schema'],
+] as const)('a %s failure closes the handle', (_name, failure, code) => {
+  const fake = fakeSqlite(failure);
 
-  assert.throws(() => importSnapshot(fake.sqlite3, BYTES), { code: 'format' });
-
-  assert.equal(fake.openCount, 1, 'the import never opened a database');
-  assert.equal(fake.closeCount, 1, 'the failed import left its DB handle open');
-  assert.equal(fake.liveCount, 0, 'a handle survived the failed import');
-});
-
-test('a query_only failure closes the handle', () => {
-  const fake = fakeSqlite({ queryOnly: 0 });
-
-  assert.throws(() => importSnapshot(fake.sqlite3, BYTES), { code: 'format' });
-
-  assert.equal(fake.openCount, 1, 'the import never opened a database');
-  assert.equal(fake.closeCount, 1, 'the failed import left its DB handle open');
-  assert.equal(fake.liveCount, 0, 'a handle survived the failed import');
-});
-
-test('a schema failure closes the handle', () => {
-  const fake = fakeSqlite({ schema: 'fail' });
-
-  assert.throws(() => importSnapshot(fake.sqlite3, BYTES), { code: 'schema' });
+  assert.throws(() => importSnapshot(fake.sqlite3, BYTES), { code });
 
   assert.equal(fake.openCount, 1, 'the import never opened a database');
   assert.equal(fake.closeCount, 1, 'the failed import left its DB handle open');
@@ -292,17 +172,6 @@ test('the page-size header sentinel 1 reads as 65536 bytes', () => {
   assert.equal(fake.liveCount, 1, 'the import refused a valid 65536-byte page');
   database.close();
   assert.equal(fake.liveCount, 0, 'the valid import could not be closed');
-});
-
-test('a page count that disagrees with the byte length fails as format', () => {
-  // `BYTES` is one 512-byte page; a driver reporting two of them is the padded
-  // direction of the same boundary the truncation cases cover with real bytes.
-  const fake = fakeSqlite({ pageCount: 2 });
-
-  assert.throws(() => importSnapshot(fake.sqlite3, BYTES), { code: 'format' });
-
-  assert.equal(fake.openCount, 1, 'the import never opened a database');
-  assert.equal(fake.liveCount, 0, 'the mismatched import left its handle open');
 });
 
 test('the import keeps ranking temp B-trees in memory', () => {

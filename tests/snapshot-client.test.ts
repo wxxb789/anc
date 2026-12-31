@@ -95,6 +95,23 @@ async function loadClient(): Promise<SnapshotClient> {
   return client;
 }
 
+/** Capture the measurement events the client dispatches. */
+function captureMeasurements(): CustomEvent<{ type: string; ms: number; operationMs: number; sqlMs?: number; phases?: LoadPhases }>[] {
+  const dispatched: ReturnType<typeof captureMeasurements> = [];
+  (globalThis as Record<string, unknown>).document = {
+    dispatchEvent: (event: Event): boolean => {
+      dispatched.push(event as ReturnType<typeof captureMeasurements>[number]);
+      return true;
+    },
+  };
+  return dispatched;
+}
+
+const previewOf = (slug: string, title: string): SnapshotResult => ({
+  type: 'preview',
+  preview: { slug, title, excerpt: '', aliases: [], language: 'en' },
+});
+
 afterEach(() => {
   vi.useRealTimers();
   delete (globalThis as Record<string, unknown>).Worker;
@@ -114,14 +131,8 @@ test('two concurrent requests construct one Worker and settle from their own rep
     { id: 2, type: 'preview', slug: 'beta' },
   ], 'both requests were not dispatched on the shared Worker');
 
-  const firstResult: SnapshotResult = {
-    type: 'preview',
-    preview: { slug: 'alpha', title: 'Alpha One', excerpt: 'first', aliases: [], language: 'en' },
-  };
-  const secondResult: SnapshotResult = {
-    type: 'preview',
-    preview: { slug: 'beta', title: 'Beta One', excerpt: 'second', aliases: [], language: 'en' },
-  };
+  const firstResult = previewOf('alpha', 'Alpha One');
+  const secondResult = previewOf('beta', 'Beta One');
   worker.emit({ id: 1, ok: true, result: firstResult, operationMs: 0.5 });
   worker.emit({ id: 2, ok: true, result: secondResult, operationMs: 0.5 });
 
@@ -131,13 +142,7 @@ test('two concurrent requests construct one Worker and settle from their own rep
 
 test('the armed measurement seam carries the result type, elapsed time, and the Worker operation span', async () => {
   const client = await loadClient();
-  const dispatched: CustomEvent<{ type: string; ms: number; operationMs: number }>[] = [];
-  (globalThis as Record<string, unknown>).document = {
-    dispatchEvent: (event: Event): boolean => {
-      dispatched.push(event as CustomEvent<{ type: string; ms: number; operationMs: number }>);
-      return true;
-    },
-  };
+  const dispatched = captureMeasurements();
 
   // Unarmed, the seam stays silent: an ordinary reader dispatches nothing, and
   // the request posted is exactly the message the caller passed.
@@ -179,40 +184,13 @@ test('the armed measurement seam carries the result type, elapsed time, and the 
     ['ms', 'operationMs', 'type'],
     'an unmeasured reply changed the measurement event shape',
   );
-});
 
-test('an armed measured reply reaches the event with its inner-SQL figure and phases, on a copy of the caller message', async () => {
-  const client = await loadClient();
-  const dispatched: CustomEvent<{
-    type: string;
-    ms: number;
-    operationMs: number;
-    sqlMs?: number;
-    phases?: LoadPhases;
-  }>[] = [];
-  (globalThis as Record<string, unknown>).document = {
-    dispatchEvent: (event: Event): boolean => {
-      dispatched.push(event as CustomEvent<{ type: string; ms: number; operationMs: number; sqlMs?: number; phases?: LoadPhases }>);
-      return true;
-    },
-  };
-
-  windowStub.__snapshotMeasurement = true;
-  // The caller's object is held on purpose: only a copy may carry the flag.
-  const message = { id: 4, type: 'localGraph', slug: 'alpha' } as const;
+  // The inner-SQL figure and phase decomposition of a measured reply arrive
+  // unchanged, and only a copy of the caller's message carries the flag.
+  const message = { id: 3, type: 'localGraph', slug: 'alpha' } as const;
   const pending = client.request(message);
-  const worker = FakeWorker.instances[0]!;
-  assert.deepEqual(
-    worker.posted,
-    [{ id: 4, type: 'localGraph', slug: 'alpha', measure: true }],
-    'the armed dispatch did not post a copy carrying the measurement flag',
-  );
-  assert.deepEqual(
-    message,
-    { id: 4, type: 'localGraph', slug: 'alpha' },
-    'the armed dispatch mutated the caller message',
-  );
-
+  assert.deepEqual(worker.posted.at(-1), { ...message, measure: true });
+  assert.deepEqual(message, { id: 3, type: 'localGraph', slug: 'alpha' }, 'the armed dispatch mutated the caller message');
   const phases: LoadPhases = {
     totalMs: 21,
     fetchMs: 9,
@@ -221,13 +199,12 @@ test('an armed measured reply reaches the event with its inner-SQL figure and ph
     importMs: 3,
     wasmMemoryBytes: 16 * 1024 * 1024,
   };
-  worker.emit({ id: 4, ok: true, result: { type: 'localGraph', graph: null }, operationMs: 1.5, sqlMs: 0.75, phases });
+  worker.emit({ id: 3, ok: true, result: { type: 'localGraph', graph: null }, operationMs: 1.5, sqlMs: 0.75, phases });
   assert.equal((await pending).type, 'localGraph', 'the measured reply did not settle its request');
-  assert.equal(dispatched.length, 1, 'the measured reply did not produce exactly one event');
-  const detail = dispatched[0]!.detail;
-  assert.equal(detail.type, 'localGraph', 'the event named a different operation than the measured reply');
-  assert.equal(detail.sqlMs, 0.75, 'the inner-SQL figure did not reach the event unchanged');
-  assert.deepEqual(detail.phases, phases, 'the phase decomposition did not reach the event unchanged');
+  assert.equal(dispatched.length, 2);
+  assert.equal(dispatched[1]!.detail.type, 'localGraph', 'the event named a different operation than the measured reply');
+  assert.equal(dispatched[1]!.detail.sqlMs, 0.75);
+  assert.deepEqual(dispatched[1]!.detail.phases, phases);
 });
 
 test('the pending bound rejects past its finite limit instead of queueing', async () => {
@@ -280,12 +257,7 @@ test('a deadline tears down the Worker, a late reply is discarded, and the next 
 
   // The reply the terminated Worker owed arrives after teardown. The pending
   // entry is gone with the Worker, so it must be dropped.
-  worker.emit({
-    id: 1,
-    ok: true,
-    result: { type: 'preview', preview: { slug: 'alpha', title: 'Late', excerpt: '', aliases: [], language: 'en' } },
-    operationMs: 0.5,
-  });
+  worker.emit({ id: 1, ok: true, result: previewOf('alpha', 'Late'), operationMs: 0.5 });
   await Promise.resolve();
   await Promise.resolve();
   assert.equal(settlements, 1, 'a stale reply settled the original promise a second time');
