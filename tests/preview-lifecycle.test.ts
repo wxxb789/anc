@@ -7,7 +7,8 @@
  */
 
 import assert from 'node:assert/strict';
-import { basename, join } from 'node:path';
+import { cpSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { beforeAll, test } from 'vitest';
 import type { Page } from 'playwright';
 
@@ -31,21 +32,21 @@ import { snapshotPath } from './support/snapshot.ts';
 
 const site = usePreviewSite();
 
-// Two builds in one workspace, so a binding left over from the first build
-// cannot survive into the second unnoticed.
+// The redeploy is built in a copy of the workspace the shared build ran in, so
+// whatever that build left beside its output is there for the second one to
+// pick up, and a binding carried over cannot go unnoticed.
 const scratch = useScratch('anc-redeploy-', 'all');
-let original = '';
 let redeployed = '';
 beforeAll(async () => {
   const workspace = scratch();
-  const build = async (title: string, out: string): Promise<string> => {
-    writeTree(join(workspace, 'notes'), runtimeCorpus(title));
-    const result = await runAncAsync(workspace, ['build', '--content', 'notes', '--out', out]);
-    assert.equal(result.status, 0, result.output);
-    return join(workspace, out);
-  };
-  original = await build('Alpha One', 'dist');
-  redeployed = await build('Alpha Two', 'dist2');
+  // `site`'s own hook registered first, so its build is finished. Checked: an
+  // empty path would copy the working directory instead of the cache entry.
+  assert.notEqual(site.dist, '', 'the shared preview build has not run yet');
+  cpSync(dirname(site.dist), workspace, { recursive: true });
+  writeTree(join(workspace, 'notes'), runtimeCorpus('Alpha Two'));
+  const result = await runAncAsync(workspace, ['build', '--content', 'notes', '--out', 'dist2']);
+  assert.equal(result.status, 0, result.output);
+  redeployed = join(workspace, 'dist2');
 }, 600_000);
 
 /** Hover the alpha link on an open gamma page with its request held inside the page. */
@@ -149,6 +150,7 @@ test.concurrent('pagehide while a preview is held settles it without ever showin
  * from the new one.
  */
 test.concurrent('a redeploy leaves each page bound to its own snapshot', async () => {
+  const original = site.dist;
   const [digestA, digestB] = [basename(snapshotPath(original)), basename(snapshotPath(redeployed))];
   assert.notEqual(digestB, digestA, 'both builds have one digest, so the replacement changes nothing');
 

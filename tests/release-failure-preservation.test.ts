@@ -16,8 +16,9 @@
  * and swap failures in `tests/promote-output.test.ts`.
  *
  * The instrument is a whole-tree digest, and the reproducibility test requires
- * two release builds to agree on it: comparing hashes of a nondeterministic
- * build would measure noise, not preservation (`docs/gate-reading.md`).
+ * two release builds (the run's shared one and a fresh one) to agree on it:
+ * comparing hashes of a nondeterministic build would measure noise, not
+ * preservation (`docs/gate-reading.md`).
  */
 
 import assert from 'node:assert/strict';
@@ -28,6 +29,8 @@ import { beforeAll, test } from 'vitest';
 
 import { SNAPSHOT_DIRECTORY, SNAPSHOT_FILE_PATTERN } from '../src/lib/snapshot.ts';
 import { resolveArtifactDirectory } from '../scripts/preview-site.ts';
+import { buildCached, copyDist, corpusTree } from './support/build-cache.ts';
+import { RELEASE_SITE } from './support/build-foreign.ts';
 import { runAnc, runAncAsync, type CliResult } from './support/cli.ts';
 import { treeDigest, type TreeDigest } from './support/fs-tree.ts';
 import { gitEnv, templateRepo } from './support/git.ts';
@@ -36,16 +39,7 @@ import { snapshotMembers, snapshotPath } from './support/snapshot.ts';
 
 const scratch = useScratch('anc-preserve-', 'all');
 
-const note = (title: string): string => `---\ntitle: ${title}\n---\n\n# ${title}\n\nOrdinary prose.\n`;
-
-const releaseRepository = templateRepo(
-  {
-    'publish.config.yaml': 'origin: https://notes.example.org/\n',
-    'alpha.md': note('Alpha note'),
-    'trigger.md': note('Trigger note'),
-  },
-  { reviewed: true },
-);
+const releaseRepository = templateRepo(corpusTree(RELEASE_SITE), { reviewed: true });
 
 /** Not in the publish set's way: the body changes, the set of slugs does not. */
 const RESIDUE_NOTE = '# Trigger\n\nExported from /home/zzqplanted/ today.\n';
@@ -56,16 +50,15 @@ const releaseBuild = (root: string, out: string): Promise<CliResult> =>
 let good = '';
 let twin = '';
 let firstOut = '';
-let goodBuild: CliResult;
 let again: CliResult;
 let failing = '';
 let previous: TreeDigest;
 let residueOverPrevious: CliResult;
 let firstFailure: CliResult;
 
-// Four independent release builds at once, each in its own copy of one
-// repository: two good ones for reproducibility, and the late failure over an
-// existing output and over none.
+// Independent release builds at once, each in its own copy of one repository: a
+// good one, and the late failure over an existing output and over none. The
+// other good output is the shared cached build of the same repository.
 beforeAll(async () => {
   good = releaseRepository(join(scratch(), 'good'));
   failing = releaseRepository(join(scratch(), 'failing'));
@@ -76,12 +69,15 @@ beforeAll(async () => {
   writeTree(join(failing, 'out'), { 'notes/alpha/index.html': 'previous alpha', 'data/marker': 'previous data' });
   previous = treeDigest(join(failing, 'out'));
 
-  [goodBuild, again, residueOverPrevious, firstFailure] = await Promise.all([
-    releaseBuild(good, 'out'),
+  let shared: string;
+  [shared, again, residueOverPrevious, firstFailure] = await Promise.all([
+    buildCached(RELEASE_SITE),
     releaseBuild(twin, 'out'),
     releaseBuild(failing, 'out'),
     releaseBuild(firstOut, 'out'),
   ]);
+  // Private: the pre-render failure below runs over it.
+  copyDist(shared, join(good, 'out'));
 }, 600_000);
 
 function assertPreserved(failed: CliResult, out: string, before: TreeDigest, what: string): void {
@@ -99,7 +95,6 @@ function assertResidueFailure(failed: CliResult): void {
 }
 
 test('a successful release build is byte-stable across two builds', () => {
-  assert.equal(goodBuild.status, 0, goodBuild.output);
   assert.equal(again.status, 0, again.output);
 
   const snapshot = snapshotPath(join(good, 'out'));

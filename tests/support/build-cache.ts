@@ -2,6 +2,10 @@
  * Build each distinct corpus with the real CLI once per test run, shared by
  * every isolated worker.
  *
+ * A `--release` request is built in a committed repository whose publish set
+ * `anc review` derived from the request's own bytes, so the key (corpus, config,
+ * arguments) covers the ledger too.
+ *
  * The returned `dist/` is **read-only**: other files serve and read the same
  * bytes. A test that mutates output takes {@link copyDist} first. The cache
  * lives only for the run, so a product change can never meet a stale build.
@@ -14,6 +18,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { threadId } from 'node:worker_threads';
 
 import { runAncAsync } from './cli.ts';
+import { commitReviewedPublishSet, gitEnv, initRepo } from './git.ts';
 import { removeScratch, runTempRoot, writeTree } from './scratch.ts';
 
 export interface BuildRequest {
@@ -23,7 +28,7 @@ export interface BuildRequest {
   media?: Readonly<Record<string, Uint8Array>>;
   /** `publish.config.yaml` text. */
   config?: string;
-  /** Extra `anc build` arguments. `--release` needs a git repository and is not covered. */
+  /** Extra `anc build` arguments. */
   args?: readonly string[];
 }
 
@@ -34,7 +39,8 @@ const COMPLETE = '.complete';
 const LOG = 'output.log';
 const WAIT_LIMIT_MS = 600_000;
 
-function corpusTree({ files, media, config }: BuildRequest): Record<string, string | Uint8Array> {
+/** Every file of the request's content directory. */
+export function corpusTree({ files, media, config }: BuildRequest): Record<string, string | Uint8Array> {
   return { ...files, ...media, ...(config === undefined ? {} : { 'publish.config.yaml': config }) };
 }
 
@@ -50,11 +56,17 @@ export function buildKey(request: BuildRequest): string {
 }
 
 const realBuild: Builder = async (workspace, request) => {
-  writeTree(join(workspace, 'notes'), corpusTree(request));
+  const notes = join(workspace, 'notes');
+  const args = request.args ?? [];
+  const release = args.includes('--release');
+  if (release) initRepo(notes);
+  writeTree(notes, corpusTree(request));
+  if (release) commitReviewedPublishSet(notes);
+  // A release is gated on the repository it runs in, so it builds from there.
   const build = await runAncAsync(
-    workspace,
-    ['build', '--content', 'notes', '--out', 'dist', ...(request.args ?? [])],
-    { timeoutMs: WAIT_LIMIT_MS },
+    release ? notes : workspace,
+    release ? ['build', '--out', '../dist', ...args] : ['build', '--content', 'notes', '--out', 'dist', ...args],
+    { timeoutMs: WAIT_LIMIT_MS, ...(release ? { env: gitEnv() } : {}) },
   );
   if (build.status !== 0) throw new Error(`anc build failed (${build.status}):\n${build.output}`);
   return build.output;
@@ -157,6 +169,11 @@ export const buildCached = createBuildCache(runTempRoot);
 /** The CLI output of the build that produced `dist`. */
 export function buildOutput(dist: string): string {
   return readFileSync(join(dist, '..', LOG), 'utf8');
+}
+
+/** The content directory `dist` was built from, committed and reviewed for a release. Read-only. */
+export function buildContent(dist: string): string {
+  return join(dist, '..', 'notes');
 }
 
 /** A private, mutable copy of a cached `dist/`. */

@@ -7,12 +7,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { threadId } from 'node:worker_threads';
 
 import { runAnc } from './cli.ts';
-import { runTempRoot, writeTree } from './scratch.ts';
+import { removeScratch, runTempRoot, writeTree } from './scratch.ts';
 
 export const FIXTURE_DATE = '2020-01-01T00:00:00Z';
 
@@ -75,9 +75,33 @@ export function git(cwd: string, ...args: string[]): string {
   return gitAt(cwd, args);
 }
 
+/**
+ * The `.git` of one empty repository per run. Fixtures copy it rather than spawn
+ * `git init`: on Windows the process costs several times the copy. Nothing in it
+ * depends on where it lives.
+ */
+function emptyGitDirectory(): string {
+  const shared = join(runTempRoot(), 'git-empty');
+  if (!existsSync(shared)) {
+    const staging = `${shared}.tmp-${process.pid}-${threadId}`;
+    git(runTempRoot(), 'init', '--quiet', staging);
+    // Sample hooks are most of the files a copy would otherwise move.
+    removeScratch(join(staging, '.git', 'hooks'));
+    try {
+      // Atomic, so another worker never copies a half-initialised repository.
+      renameSync(staging, shared);
+    } catch {
+      // Another worker won, or Windows still holds a handle. Either directory
+      // is a finished repository, and the run root's removal takes the spare.
+      return join(existsSync(shared) ? shared : staging, '.git');
+    }
+  }
+  return join(shared, '.git');
+}
+
 export function initRepo(directory: string, options: { origin?: string } = {}): void {
-  mkdirSync(directory, { recursive: true });
-  git(directory, 'init', '--quiet');
+  // Unlike `git init`, a copy over an existing repository would reset it.
+  cpSync(emptyGitDirectory(), join(directory, '.git'), { recursive: true, force: false, errorOnExist: true });
   if (options.origin !== undefined) git(directory, 'remote', 'add', 'origin', options.origin);
 }
 

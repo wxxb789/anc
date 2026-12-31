@@ -27,3 +27,16 @@ export const CONFIGURED_SITE: BuildRequest = {
     `title: ${JSON.stringify(CONFIGURED_TITLE)}\norigin: ${JSON.stringify(CONFIGURED_ORIGIN)}\n` +
     'exclude:\n  - "drafts/**"\n',
 };
+
+const releaseNote = (title: string): string => `---\ntitle: ${title}\n---\n\n# ${title}\n\nOrdinary prose.\n`;
+
+/** A reviewed release: two published notes and one the review must not list. */
+export const RELEASE_SITE: BuildRequest = {
+  files: {
+    'alpha.md': releaseNote('Alpha note'),
+    'trigger.md': releaseNote('Trigger note'),
+    'withheld-note.md': '---\npublish: false\n---\n\n# Withheld Note\n',
+  },
+  config: 'origin: https://notes.example.org/\n',
+  args: ['--release'],
+};

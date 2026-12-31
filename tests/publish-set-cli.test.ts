@@ -10,6 +10,8 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'vitest';
 
 import { GITLEAKS_VERSION } from '../scripts/scan-secrets.ts';
+import { buildCached, buildContent, copyDist, corpusTree } from './support/build-cache.ts';
+import { RELEASE_SITE } from './support/build-foreign.ts';
 import { runAncAsync, type CliResult } from './support/cli.ts';
 import { commitReviewedPublishSet, git, gitEnv, initRepo } from './support/git.ts';
 import { PAT_A } from './support/privacy-secrets.ts';
@@ -20,7 +22,7 @@ const CONFIG = { 'publish.config.yaml': 'origin: https://notes.example.org/\n' }
 // Concurrent tests share the file, so cleanup waits for all of them.
 const scratch = useScratch('publish-set-cli-', 'all');
 
-function repository(files: Record<string, string>): string {
+function repository(files: Readonly<Record<string, string | Uint8Array>>): string {
   const root = scratch();
   initRepo(root);
   writeTree(root, files);
@@ -54,13 +56,9 @@ function assertRefused(result: CliResult, message: RegExp, unnamed: readonly str
 
 describe.concurrent('release builds', () => {
   test('release mode requires a committed exact review and preserves the last good output', async () => {
-    const root = repository({
-      ...CONFIG,
-      'public-note.md': '# Public Note\n\nVisible body.\n',
-      'withheld-note.md': '---\npublish: false\n---\n\n# Withheld Note\n',
-    });
+    const root = repository(corpusTree(RELEASE_SITE));
     const release = (): Promise<CliResult> => run(root, ['build', '--release']);
-    const page = join(root, 'dist', 'notes', 'public-note', 'index.html');
+    const page = join(root, 'dist', 'notes', 'alpha', 'index.html');
 
     assertRefused(await release(), /no reviewed publish set/);
 
@@ -68,18 +66,22 @@ describe.concurrent('release builds', () => {
     assert.equal(review.status, 0, review.output);
     assert.equal(
       review.stdout,
-      'publish set review written: 1 notes\ninspect and commit .publish-set.json before a release build\n',
+      'publish set review written: 2 notes\ninspect and commit .publish-set.json before a release build\n',
     );
     assert.deepEqual(JSON.parse(readFileSync(join(root, '.publish-set.json'), 'utf8')), {
       version: 1,
-      slugs: ['public-note'],
+      slugs: ['alpha', 'trigger'],
     });
     assertRefused(await release(), /must be committed and unchanged/);
 
     git(root, 'add', '--', '.publish-set.json');
     git(root, 'commit', '--quiet', '-m', 'review publish set');
-    const released = await release();
-    assert.equal(released.status, 0, released.output);
+    // The accepted release is the run's shared build of these bytes, made by the
+    // same review and commit; the ledger comparison ties the two together.
+    const released = await buildCached(RELEASE_SITE);
+    const ledger = (directory: string): string => readFileSync(join(directory, '.publish-set.json'), 'utf8');
+    assert.equal(ledger(buildContent(released)), ledger(root));
+    copyDist(released, join(root, 'dist'));
     assert.ok(existsSync(page));
 
     writeFileSync(join(root, 'unreviewed-addition.md'), '# Unreviewed Addition\n', 'utf8');
@@ -89,7 +91,12 @@ describe.concurrent('release builds', () => {
 
   test('release refuses a missing pinned scanner without naming a path or a secret', async () => {
     const root = repository({ ...CONFIG, 'alpha.md': '# Alpha Note\n\nAlpha body.\n' });
-    commitReviewedPublishSet(root);
+    // Only the ledger is committed: reaching the scanner also shows that the
+    // review gate does not require the notes themselves to be tracked.
+    const review = await run(root, ['review']);
+    assert.equal(review.status, 0, review.output);
+    git(root, 'add', '--', '.publish-set.json');
+    git(root, 'commit', '--quiet', '-m', 'review publish set');
     const missing = await run(root, ['build', '--release'], withoutGitleaksOnPath());
     assertRefused(missing, /secret scan requires/, [root, 'alpha', 'ghp_']);
     assert.equal(missing.stderr, `secret scan requires Gitleaks ${GITLEAKS_VERSION}\n`);
