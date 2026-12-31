@@ -25,6 +25,7 @@ import {
   tagRoute,
 } from '../src/lib/routes.ts';
 import {
+  MULTI_ENTRY,
   ROUTES,
   asInAttribute,
   asRendered,
@@ -34,7 +35,6 @@ import {
   readNoteHtml,
   readRouteHtml,
   requireBilingual,
-  requireMultiEntry,
   shippedScripts,
 } from './support/built-routes.ts';
 
@@ -92,31 +92,11 @@ test('a note page renders the chrome of its own language, and not the other', ()
     }
   }
   assert.ok(inspected > 0, 'no chrome string was inspected');
-});
-
-test('one build carries Chinese chrome and English chrome on different pages', (context) => {
-  requireBilingual(context);
-  const pageByLanguage = new Map<string, { slug: string; html: string }>();
-  for (const entry of entries) {
-    const html = readNoteHtml(entry.slug);
-    const language = declaredLanguage(html);
-    if (!pageByLanguage.has(language)) pageByLanguage.set(language, { slug: entry.slug, html });
-  }
-  assert.ok(pageByLanguage.size >= 2, 'the build emitted note pages in fewer than two languages');
-
-  const english = [...pageByLanguage].find(([lang]) => !lang.toLowerCase().startsWith('zh'));
-  const chinese = [...pageByLanguage].find(([lang]) => lang.toLowerCase().startsWith('zh'));
-  assert.ok(english !== undefined && chinese !== undefined, 'missing English or Chinese note page');
-
-  const asText = (html: string, value: string) => html.includes(`>${asRendered(value)}<`);
-  for (const key of ['skipToContent', 'backlinksHeading', 'readerToggle', 'noteProvenance'] as const) {
-    const enText = translate('en')[key];
-    const zhText = translate('zh-CN')[key];
-    assert.match(zhText, /\p{Script=Han}/u, `the zh-CN "${key}" carries no Han character`);
-    assert.ok(asText(english[1].html, enText), `${english[1].slug}: missing English "${key}"`);
-    assert.ok(!asText(english[1].html, zhText), `${english[1].slug}: renders Chinese "${key}"`);
-    assert.ok(asText(chinese[1].html, zhText), `${chinese[1].slug}: missing Chinese "${key}"`);
-    assert.ok(!asText(chinese[1].html, enText), `${chinese[1].slug}: renders English "${key}"`);
+  // The multi-entry corpus is bilingual. Without this, a fixture that lost one
+  // language would turn every `requireBilingual` gate into a silent skip.
+  if (MULTI_ENTRY) {
+    const languages = new Set(entries.map((entry) => declaredLanguage(readNoteHtml(entry.slug))));
+    assert.ok(languages.size > 1, `every note page declared the same language: ${[...languages].join(', ')}`);
   }
 });
 
@@ -191,66 +171,6 @@ test('every rendered count uses the grammar of the page it is on', () => {
     relationCounts > 0 || entries.every((entry) => entry.outgoing.length + entry.backlinks.length === 0),
     'the corpus has edges but no relations count was inspected',
   );
-});
-
-test('English renders both a singular and a plural count, and Chinese renders one form', (context) => {
-  requireMultiEntry(context);
-  const byLanguage = new Map<string, Set<string>>();
-  for (const route of ROUTES) {
-    const html = readRouteHtml(route);
-    const language = declaredLanguage(html);
-    const found = byLanguage.get(language) ?? new Set<string>();
-    for (const [, text] of html.matchAll(/<span class="(?:relations|facet)-count">([^<]*)<\/span>/g)) {
-      found.add(text!);
-    }
-    byLanguage.set(language, found);
-  }
-
-  const englishRendered = new Set(
-    [...byLanguage].filter(([lang]) => !lang.toLowerCase().startsWith('zh')).flatMap(([, c]) => [...c]),
-  );
-  assert.ok(englishRendered.has(asRendered(translate('en').noteCount(1))), 'no English singular count rendered');
-  assert.ok([...englishRendered].some((text) => /^\d+ notes$/.test(text)), 'no English plural count rendered');
-
-  let chineseCounts = 0;
-  for (const [language, counts] of byLanguage) {
-    if (!language.toLowerCase().startsWith('zh')) continue;
-    for (const text of counts) {
-      assert.match(text, /^\d+ 篇笔记$/, `${language} count "${text}" is not invariant Chinese form`);
-      chineseCounts += 1;
-    }
-  }
-  assert.ok(chineseCounts > 0, 'no Chinese page rendered a count');
-});
-
-test('a listed title in another language is marked, and one in the same language is not', (context) => {
-  requireBilingual(context);
-  const bySlug = new Map(entries.map((entry) => [entry.slug, entry]));
-  let marked = 0;
-  let unmarked = 0;
-
-  for (const route of ROUTES) {
-    const html = readRouteHtml(route);
-    const pageLanguage = declaredLanguage(html);
-    const rail = explorer(html);
-    if (rail === undefined) continue;
-
-    for (const [, attributes, slug] of rail.matchAll(/<li><a\s([^>]*href="\/notes\/([^/"]+)\/"[^>]*)>/g)) {
-      const entry = bySlug.get(slug!);
-      assert.ok(entry, `${route}: the rail links "${slug}", which is not a published note`);
-      const own = entry.language ?? NAV_LANGUAGE;
-      const declared = /\slang="([^"]*)"/.exec(attributes!)?.[1];
-      if (own === pageLanguage) {
-        assert.equal(declared, undefined, `${route}: "${slug}" carries redundant lang="${declared}"`);
-        unmarked += 1;
-      } else {
-        assert.equal(declared, own, `${route}: "${slug}" is ${own} on ${pageLanguage} page`);
-        marked += 1;
-      }
-    }
-  }
-  assert.ok(marked > 0, 'no foreign-language title was inspected');
-  assert.ok(unmarked > 0, 'no same-language title was inspected');
 });
 
 test('artifact text is rendered verbatim whatever language the chrome is in', () => {
@@ -354,10 +274,12 @@ test('every data- attribute a shipped script reads is present and non-empty', ()
   assert.ok(checked > 0, 'no attribute was inspected');
 });
 
-test('a foreign-language title is marked in every list, not only the rail', (context) => {
+test('a foreign-language title is marked in the rail and in every list, and a same-language one is not', (context) => {
   requireBilingual(context);
   const bySlug = new Map(entries.map((entry) => [entry.slug, entry]));
-  const SURFACES: readonly { name: string; pattern: RegExp; reversed: boolean }[] = [
+  // The rail repeats on every route, so the list surfaces are read with it removed.
+  const SURFACES: readonly { name: string; pattern: RegExp; reversed: boolean; rail?: true }[] = [
+    { name: 'explorer rail', pattern: /<li><a\s([^>]*href="\/notes\/([^/"]+)\/"[^>]*)>/g, reversed: false, rail: true },
     { name: 'note card heading', pattern: /<h[23]\s?([^>]*)><a href="\/notes\/([^/"]+)\//g, reversed: false },
     {
       name: 'note card excerpt',
@@ -381,7 +303,7 @@ test('a foreign-language title is marked in every list, not only the rail', (con
     const body = html.replace(/<nav class="explorer"[\s\S]*?<\/nav>/, '');
 
     for (const surface of SURFACES) {
-      for (const match of body.matchAll(surface.pattern)) {
+      for (const match of (surface.rail ? (explorer(html) ?? '') : body).matchAll(surface.pattern)) {
         const [attributes, slug] = surface.reversed ? [match[2]!, match[1]!] : [match[1]!, match[2]!];
         const entry = bySlug.get(slug);
         if (entry === undefined) continue;

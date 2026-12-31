@@ -1,11 +1,16 @@
 /**
  * Interactive graph exploration in a real browser: local neighbourhood hub
  * workflow, global ranking & tag filters, empty/unknown-center states, render
- * instrumentation, and mixed-language redraws.
+ * instrumentation, mixed-language redraws, blocked-asset recovery, the stale
+ * reply guard, and the loading announcement.
+ *
+ * The Worker deadline, teardown, and rebuild are gated against a fake Worker in
+ * `tests/snapshot-client.test.ts`.
  */
 
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
+import type { Page } from 'playwright';
 
 import { translate } from '../src/lib/translations.ts';
 import {
@@ -50,9 +55,12 @@ import {
   figureFrame,
   filled,
   graphReplies,
+  holdNextWorkerRequest,
   liveTableRows,
   parsedEdges,
+  readHeldRequest,
   recordWorkerActivity,
+  releaseHeldRequest,
   useGraphSite,
   waitForAnswer,
   waitForCenter,
@@ -64,7 +72,22 @@ import {
 
 const harness = useGraphSite();
 
-test('hub: static 12 of 17, exact live edges, keyboard open/reset/re-centre, and one shared Worker with previews', async () => {
+/** Choose a tag no note carries, which the chooser does not offer on its own. */
+async function selectEmptyTag(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const select = document.querySelector<HTMLSelectElement>('[data-graph-tag]')!;
+    select.append(new Option('empty-tag', 'empty-tag'));
+    select.value = 'empty-tag';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await waitForStatus(page, translate('en').graphExplorerEmptyFilter);
+  const region = page.locator('[data-graph-region="site-graph"]');
+  assert.equal(await region.locator('.graph-nodes a.graph-node').count(), 0);
+  assert.equal(await region.locator('.graph-table tbody tr').count(), 0);
+  assert.equal(await page.locator('.graph-edges line').count(), 0);
+}
+
+test.concurrent('hub: static 12 of 17, exact live edges, keyboard open/reset/re-centre, and one shared Worker with previews', async () => {
   await harness.withPage(async (page) => {
     await countWorkerTerminations(page);
     await recordWorkerActivity(page);
@@ -236,7 +259,7 @@ test('hub: static 12 of 17, exact live edges, keyboard open/reset/re-centre, and
   });
 }, 120_000);
 
-test('the global graph ranks 60 of 65, filters team and garden exactly, depicts an empty filter, and resets', async () => {
+test.concurrent('the global graph ranks 60 of 65, filters team and garden exactly, depicts an empty filter, and resets', async () => {
   await harness.withPage(async (page) => {
     await page.goto(`${harness.site.origin}/graph/`, { waitUntil: 'load' });
     const staticFrame = await figureFrame(page);
@@ -289,17 +312,8 @@ test('the global graph ranks 60 of 65, filters team and garden exactly, depicts 
     );
     await assertLiveFrameTransition(page, staticFrame);
 
-    // Empty filter
-    await page.evaluate(() => {
-      const select = document.querySelector<HTMLSelectElement>('[data-graph-tag]')!;
-      select.append(new Option('empty-tag', 'empty-tag'));
-      select.value = 'empty-tag';
-      select.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-    await waitForStatus(page, translate('en').graphExplorerEmptyFilter);
-    assert.equal(await region.locator('.graph-nodes a.graph-node').count(), 0);
-    assert.equal(await region.locator('.graph-table tbody tr').count(), 0);
-    assert.equal(await page.locator('.graph-edges line').count(), 0);
+    // Empty filter after a live drawing
+    await selectEmptyTag(page);
 
     await page.locator('[data-graph-reset-control]').click();
     await waitForCenter(page, 'hub');
@@ -311,21 +325,13 @@ test('the global graph ranks 60 of 65, filters team and garden exactly, depicts 
   });
 }, 120_000);
 
-test('a first-load empty filter depicts emptiness, not the unfiltered baseline', async () => {
+test.concurrent('a first-load empty filter depicts emptiness, not the unfiltered baseline', async () => {
   await harness.withPage(async (page) => {
     await page.goto(`${harness.site.origin}/graph/`, { waitUntil: 'load' });
     const region = page.locator('[data-graph-region="site-graph"]');
     assert.ok((await region.locator('.graph-nodes a.graph-node').count()) > 0);
 
-    await page.evaluate(() => {
-      const select = document.querySelector<HTMLSelectElement>('[data-graph-tag]')!;
-      select.append(new Option('empty-tag', 'empty-tag'));
-      select.value = 'empty-tag';
-      select.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-    await waitForStatus(page, translate('en').graphExplorerEmptyFilter);
-    assert.equal(await region.locator('.graph-nodes a.graph-node').count(), 0);
-    assert.equal(await region.locator('.graph-table tbody tr').count(), 0);
+    await selectEmptyTag(page);
     assert.equal(await region.locator('[data-graph-figure-label]').isVisible(), false);
     assert.equal(await region.locator('.graph-bound span').isVisible(), false);
     const emptyName = await page.locator('svg.graph-svg').getAttribute('aria-label');
@@ -333,7 +339,7 @@ test('a first-load empty filter depicts emptiness, not the unfiltered baseline',
   });
 }, 120_000);
 
-test("an unknown center is a no-match, not a failure, and keeps the stale page's baseline", async () => {
+test.concurrent("an unknown center is a no-match, not a failure, and keeps the stale page's baseline", async () => {
   await harness.withPage(async (page) => {
     await recordWorkerActivity(page);
     await page.route('**/notes/hub/', async (route) => {
@@ -359,7 +365,7 @@ test("an unknown center is a no-match, not a failure, and keeps the stale page's
   });
 }, 120_000);
 
-test('the armed render instrument reports the live drawing with its scope', async () => {
+test.concurrent('the armed render instrument reports the live drawing with its scope', async () => {
   await harness.withPage(async (armed) => {
     await recordWorkerActivity(armed);
     await armed.addInitScript(() => {
@@ -402,7 +408,7 @@ test('the armed render instrument reports the live drawing with its scope', asyn
   });
 }, 120_000);
 
-test('a live redraw preserves the static lang attributes of both pages', async () => {
+test.concurrent('a live redraw preserves the static lang attributes of both pages', async () => {
   const cases = [
     {
       url: '/notes/peer-01/',
@@ -448,3 +454,101 @@ test('a live redraw preserves the static lang attributes of both pages', async (
     });
   }
 }, 180_000);
+
+test.concurrent('a blocked wasm download keeps the static page and recovers when it is served again', async () => {
+  await harness.withPage(async (page) => {
+    const errors = collectPageErrors(page);
+    await page.route('**/*.wasm', (route) => route.abort());
+    await page.goto(`${harness.site.origin}/notes/hub/`, { waitUntil: 'load' });
+
+    const region = page.locator('[data-graph-region="note-graph"]');
+    const staticNodes = await region.locator('.graph-nodes a.graph-node').count();
+    const staticRows = await region.locator('.graph-table tbody tr').count();
+    const staticOutgoing = await page.locator('aside[aria-labelledby="outgoing-title"] .relations-list a').count();
+
+    await page.locator('[data-graph-activate]').click();
+    await waitForStatus(page, translate('en').graphExplorerFailed);
+    assert.equal(await region.locator('.graph-nodes a.graph-node').count(), staticNodes);
+    assert.equal(await region.locator('.graph-table tbody tr').count(), staticRows);
+    assert.equal(await region.locator('.graph-nodes a[href="/notes/peer-01/"]').count(), 1);
+    assert.equal(await page.locator('aside[aria-labelledby="outgoing-title"] .relations-list a').count(), staticOutgoing);
+
+    await page.unroute('**/*.wasm');
+    await page.locator('[data-graph-activate]').click();
+    await waitForStatus(page, filled(translate('en').graphExplorerStatusLocal, { shown: 12, total: 17 }), 30_000);
+    assert.deepEqual(await drawnSlugs(page), [...HUB_LOCAL_DRAWN]);
+    assert.deepEqual(errors, []);
+  });
+}, 120_000);
+
+test.concurrent('a released stale filter reply cannot overwrite the newer filter', async () => {
+  await harness.withPage(async (page) => {
+    await recordWorkerActivity(page);
+    await page.goto(`${harness.site.origin}/graph/`, { waitUntil: 'load' });
+    await page.locator('[data-graph-activate]').click();
+    await waitForAnswer(page);
+    assert.equal((await drawnSlugs(page)).length, GLOBAL_DRAWN.length);
+
+    await holdNextWorkerRequest(page, 'globalGraph');
+    await page.selectOption('[data-graph-tag]', 'team');
+    const held = await readHeldRequest(page);
+    assert.equal(held.armed, false);
+    assert.equal(held.message?.type, 'globalGraph');
+    assert.equal(held.message?.tagKey, 'team');
+
+    await page.selectOption('[data-graph-tag]', 'garden');
+    await page.waitForFunction(
+      () =>
+        document.querySelectorAll('.graph-nodes a.graph-node').length === 3 &&
+        document.querySelector('.graph-nodes a.graph-node')?.getAttribute('href') === '/notes/island/',
+    );
+    const gardenDrawn = await drawnSlugs(page);
+
+    await releaseHeldRequest(page);
+    assert.equal((await readHeldRequest(page)).released, true);
+    await waitForReplyCount(page, 'globalGraph', 3);
+
+    const replies = (await graphReplies(page)).filter((r) => r.ok && r.result?.type === 'globalGraph');
+    assert.deepEqual(replies.at(-1)?.result?.graph?.nodes?.map((n) => n.slug), [...TEAM_DRAWN]);
+    assert.deepEqual(await drawnSlugs(page), gardenDrawn);
+    assert.equal(
+      (await page.locator('[data-graph-status]').textContent()) ?? '',
+      filled(translate('en').graphExplorerStatusFiltered, { tag: GARDEN_LABEL, shown: 3, total: 3 }),
+    );
+  });
+}, 120_000);
+
+test.concurrent('a note with no neighbourhood offers no explorer that would draw nothing', async () => {
+  await harness.withPage(async (page) => {
+    await page.goto(`${harness.site.origin}/notes/island/`, { waitUntil: 'load' });
+    assert.equal(await page.locator('.graph-region .empty-state').isVisible(), true);
+    assert.equal(await page.locator('.graph-region [data-graph-controls]').count(), 0);
+    assert.equal(await page.locator('.graph-region [data-graph-status]').count(), 0);
+  });
+}, 120_000);
+
+test.concurrent('a cold load announces the loading state in the polite status region', async () => {
+  await harness.withPage(async (page) => {
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+    await page.route('**/data/site.*', async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.goto(`${harness.site.origin}/notes/hub/`, { waitUntil: 'load' });
+    const status = page.locator('[data-graph-status]');
+    assert.equal(await status.getAttribute('role'), 'status');
+    assert.equal(await status.getAttribute('aria-live'), 'polite');
+    assert.equal((await status.textContent()) ?? '', '');
+
+    await page.locator('[data-graph-activate]').click();
+    const loading = translate('en').graphExplorerLoading;
+    assert.ok(loading !== '');
+    await waitForStatus(page, loading, 10_000);
+    release();
+    await waitForStatus(
+      page,
+      filled(translate('en').graphExplorerStatusLocal, { shown: HUB_STATIC.shown, total: HUB_STATIC.total }),
+      30_000,
+    );
+  });
+}, 120_000);

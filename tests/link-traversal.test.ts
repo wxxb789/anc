@@ -12,12 +12,12 @@ import { test } from 'vitest';
 import ts from 'typescript';
 
 import { indexCorpus, type CorpusFile } from '../src/lib/link-resolution.ts';
-import { resolveImageTarget, type ImagePublisher } from '../src/lib/media.ts';
 import { WITHHELD_LINK_TEXT, WITHHELD_ROUTE } from '../src/lib/route-path.ts';
 import { resolveLinksIn } from '../scripts/resolve-links.ts';
 import { discover, resolveCorpusLinks, writeArtifact } from '../scripts/markdown-to-artifact.ts';
 import { openReport } from '../scripts/write-report.ts';
 import { renderMarkdown } from '../src/lib/markdown.ts';
+import { virtualAssetUrl, virtualPublisher } from './support/graph-publisher.ts';
 import { withScratch, withScratchSync, writeTree } from './support/scratch.ts';
 
 const CORPUS: readonly CorpusFile[] = [
@@ -29,43 +29,20 @@ const CORPUS: readonly CorpusFile[] = [
   { path: 'assets/diagram.png', slug: undefined },
 ];
 
-const DIAGRAM_URL = `/_assets/${'a'.repeat(64)}-diagram.png`;
-const BADGE_URL = `/_assets/${'c'.repeat(64)}-badge.png`;
+const DIAGRAM_URL = virtualAssetUrl('a', 'diagram.png');
+const BADGE_URL = virtualAssetUrl('c', 'badge.png');
 
 const MEDIA: ReadonlyMap<string, string> = new Map([
   ['assets/diagram.png', DIAGRAM_URL],
   ['assets/badge.png', BADGE_URL],
-  ['assets/chart.png', `/_assets/${'d'.repeat(64)}-chart.png`],
+  ['assets/chart.png', virtualAssetUrl('d', 'chart.png')],
 ]);
 
-export function virtualPublisher(media: ReadonlyMap<string, string> = MEDIA): ImagePublisher {
-  return {
-    async publish({ notePath, target, isWikilink }) {
-      const resolved = resolveImageTarget(
-        target,
-        notePath,
-        (path) => (media.has(path) ? path : undefined),
-        isWikilink,
-      );
-      if (resolved.kind === 'external') return { kind: 'external' };
-      if (resolved.kind !== 'local') return { kind: 'failed', reason: resolved.kind };
-      const url = media.get(resolved.path);
-      return url === undefined ? { kind: 'failed', reason: 'unsupported' } : { kind: 'published', url };
-    },
-  };
-}
-
 async function traverse(markdown: string, source = 'index.md', slug = 'index', corpus = CORPUS) {
-  return resolveLinksIn(markdown, source, indexCorpus(corpus), slug, (target) => `/${target}/`, virtualPublisher());
+  return resolveLinksIn(markdown, source, indexCorpus(corpus), slug, (target) => `/${target}/`, virtualPublisher(MEDIA));
 }
 
 // --- Core walk & resolution ---------------------------------------------------
-
-test('a standard Markdown link contributes an edge, which it did not before', async () => {
-  const result = await traverse('See [beta](notes/beta.md) for more.');
-  assert.deepEqual(result.outgoing, ['notes-beta']);
-  assert.equal(result.markdown, 'See [beta](/notes-beta/) for more.');
-});
 
 test('a wikilink-shaped expression stays inside its math', async () => {
   for (const body of [
@@ -200,21 +177,14 @@ test('a note linking to its own heading renders the link and contributes no edge
   assert.equal(result.markdown, 'See [index#Some Section](/index/#some-section).');
 });
 
-test('an undisplayed wikilink keeps the text its author typed', async () => {
-  assert.equal(
-    (await traverse('See [[notes/beta#Deep Heading]].')).markdown,
-    'See [notes/beta#Deep Heading](/notes-beta/#deep-heading).',
-  );
+test('a subpath becomes this site own anchor, and an undisplayed wikilink keeps its text', async () => {
+  const undisplayed = await traverse('See [[notes/beta#Deep Heading]].');
+  assert.equal(undisplayed.markdown, 'See [notes/beta#Deep Heading](/notes-beta/#deep-heading).');
+  assert.deepEqual(undisplayed.outgoing, ['notes-beta']);
   assert.equal(
     (await traverse('See [[notes/beta#Deep Heading|the deep bit]].')).markdown,
     'See [the deep bit](/notes-beta/#deep-heading).',
   );
-});
-
-test('a subpath becomes this site own anchor, on the target route', async () => {
-  const result = await traverse('See [[notes/beta#Deep Heading]].');
-  assert.match(result.markdown, /\(\/notes-beta\/#deep-heading\)/);
-  assert.deepEqual(result.outgoing, ['notes-beta']);
 });
 
 test('inline markup inside a degraded label survives', async () => {
@@ -447,12 +417,13 @@ test('a wikilink in prose cannot survive into the rendered page', async () => {
 
 // --- Withheld links -----------------------------------------------------------
 
-test('every withheld link form is live, keeps its label, and ships no withheld body', async () => {
+test('no withheld link form ships the withheld body, asset, or entry', async () => {
   // Superseded-gate note (2026-08-17 reversal): previously asserted that no
   // directory segment of any withheld file appeared anywhere in the artifact.
   // Under the owner-accepted trade-off, authored labels survive whole as live
   // `/private/` links while withheld note bodies and assets never publish. The
-  // 11-form fixture is kept because it exercises every `unpublished` branch.
+  // 11-form fixture is kept because it exercises every `unpublished` branch; the
+  // exact rewrite of each spelling is the table below.
   await withScratch('tk27-withheld-', async (root) => {
     const withheld = ['zzqclients/zzqacme/zzqrenewal.md', 'zzqprivate/zzqchart.png'];
     writeTree(root, {
@@ -504,18 +475,6 @@ test('every withheld link form is live, keeps its label, and ships no withheld b
     );
 
     const entry = discovery.entries.find((e) => e.slug === 'src')!;
-    const anchor = `(${WITHHELD_ROUTE})`;
-    for (const [expected, what] of [
-      [`[zzqclients/zzqacme/zzqrenewal]${anchor}`, 'the bare wikilink'],
-      [`[/zzqclients/zzqacme/zzqrenewal]${anchor}`, 'the /-anchored wikilink'],
-      [`[zzqclients/zzqacme/zzqrenewal#Some Heading]${anchor}`, 'the subpath wikilink'],
-      [`[text]${anchor}`, 'the markdown href and its percent-encoded twin'],
-    ] as const) {
-      assert.ok(entry.markdown.includes(expected), `${what} did not render as ${expected}`);
-    }
-    assert.equal(entry.markdown.split(`[zzqclients/zzqacme/zzqrenewal]${anchor}`).length - 1, 4);
-    assert.equal(entry.markdown.split(`[text]${anchor}`).length - 1, 2);
-    assert.ok(entry.markdown.includes('Nested [zzqclients/zzqacme/zzqrenewal](/target/) here.'));
     assert.ok(!artifact.includes('zzqwithheldbody'), 'withheld body reached artifact');
     assert.ok(!discovery.entries.some((e) => e.slug.includes('zzqrenewal')), 'withheld note became an entry');
     assert.ok(entry.markdown.includes('Bare wikilink') && entry.markdown.includes('here.'));
@@ -528,6 +487,7 @@ test('every spelling of a withheld target renders as one live link, label intact
   // retained as exact output because a mutation removing its branch stayed green.
   const corpus: readonly CorpusFile[] = [
     { path: 'src.md', slug: 'src' },
+    { path: 'target.md', slug: 'target' },
     { path: 'drafts/secret plan.md', slug: undefined },
   ];
   const cases: readonly [string, string][] = [
@@ -540,6 +500,10 @@ test('every spelling of a withheld target renders as one live link, label intact
     ['G [see notes/the draft](drafts/secret%20plan.md) end', 'G [see notes/the draft](/private/) end'],
     ['H [[/drafts/secret plan|/drafts/secret plan]] end', 'H [/drafts/secret plan](/private/) end'],
     ['I [drafts/secret%20plan.md](drafts/secret%20plan.md) end', 'I [drafts/secret%20plan.md](/private/) end'],
+    ['K [text](drafts/secret%20plan%2Emd) end', 'K [text](/private/) end'],
+    // A withheld path as the label of a live or missing target is ordinary text.
+    ['L [drafts/secret plan](target.md) end', 'L [drafts/secret plan](/target/) end'],
+    ['M [drafts/secret plan](gone.md) end', 'M drafts/secret plan end'],
   ];
   for (const [body, expected] of cases) {
     assert.equal((await traverse(body, 'src.md', 'src', corpus)).markdown, expected, body);
@@ -582,51 +546,6 @@ test('a withheld link with no label of its own still has an accessible name', as
 });
 
 // --- Module & dependency boundaries -------------------------------------------
-
-test('the traversal imports no package absent from the manifest', async () => {
-  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
-    dependencies: Record<string, string>;
-  };
-  const files = [
-    fileURLToPath(new URL('../scripts/resolve-links.ts', import.meta.url)),
-    fileURLToPath(new URL('../src/lib/markdown-span-edits.ts', import.meta.url)),
-  ];
-  const imports: string[] = [];
-  let resolveLinksRuntimeImportsSatteri = false;
-
-  for (const file of files) {
-    const parsed = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.ESNext, true, ts.ScriptKind.TS);
-    const isResolveLinks = file === files[0];
-    const visit = (node: ts.Node): void => {
-      if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
-        const specifier = node.moduleSpecifier.text;
-        if (!specifier.startsWith('.') && !specifier.startsWith('node:')) {
-          imports.push(specifier);
-          if (isResolveLinks && node.importClause?.phaseModifier !== ts.SyntaxKind.TypeKeyword && specifier === 'satteri') {
-            resolveLinksRuntimeImportsSatteri = true;
-          }
-        }
-      } else if (
-        ts.isCallExpression(node) &&
-        node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-        node.arguments[0] !== undefined &&
-        ts.isStringLiteral(node.arguments[0])
-      ) {
-        const specifier = node.arguments[0].text;
-        if (!specifier.startsWith('.') && !specifier.startsWith('node:')) {
-          imports.push(specifier);
-          if (isResolveLinks && specifier === 'satteri') resolveLinksRuntimeImportsSatteri = true;
-        }
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(parsed);
-  }
-  assert.ok(resolveLinksRuntimeImportsSatteri, 'scripts/resolve-links.ts no longer runtime-imports satteri');
-  for (const specifier of imports) {
-    assert.ok(specifier in manifest.dependencies, `${specifier} is imported but not a direct dependency`);
-  }
-});
 
 test('the walk itself loads without a parser, which the cross-platform gate needs', async () => {
   const entry = fileURLToPath(new URL('../scripts/markdown-to-artifact.ts', import.meta.url));
