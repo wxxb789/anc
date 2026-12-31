@@ -6,7 +6,7 @@ import { test } from 'vitest';
 
 import { contentEntry, withBacklinks } from './entry.ts';
 import { carries, filesUnder, readPublishedText, treeDigest } from './fs-tree.ts';
-import { git, templateRepo } from './git.ts';
+import { git, initRepo, templateRepo } from './git.ts';
 import { useScratch, writeTree } from './scratch.ts';
 import { withSyntheticSnapshot } from './snapshot-db.ts';
 
@@ -30,6 +30,18 @@ test('a template repository is committed, clean, and independent per copy', () =
   const second = copy(join(scratch(), 'repo'));
   assert.equal(git(second, 'status', '--porcelain'), '');
   assert.equal(git(second, 'log', '--format=%an %aI'), 'Fixture 2020-01-01T00:00:00Z\n');
+});
+
+test('an initialised repository is empty, independent, and never reset', () => {
+  const [first, second] = [scratch(), scratch()];
+  initRepo(first);
+  writeTree(first, { 'a.md': '# A\n' });
+  git(first, 'add', 'a.md');
+  initRepo(second);
+  assert.equal(git(second, 'status', '--porcelain'), '');
+  assert.equal(git(second, 'symbolic-ref', 'HEAD'), 'refs/heads/main\n');
+  assert.throws(() => initRepo(first), /EEXIST/);
+  assert.equal(git(first, 'ls-files'), 'a.md\n');
 });
 
 test('a synthetic corpus is queryable through the adapter', async () => {
