@@ -7,7 +7,8 @@
  * the paths a real build emits: only content-addressed URLs are immutable, and
  * everything else, the digest-named snapshot included, names no `Cache-Control`
  * and so keeps the host's revalidating default. Served headers under a real
- * browser are gated by `tests/preview-limits.test.ts`.
+ * browser are gated by `tests/csp-meta.test.ts` and
+ * `tests/preview-integrity.test.ts`.
  */
 
 import assert from 'node:assert/strict';

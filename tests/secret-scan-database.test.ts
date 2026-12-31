@@ -108,7 +108,7 @@ test.each([
   },
   {
     name: 'a WAL-declaring',
-    // The header's read and write format bytes, as `snapshot-rows.test.ts` flips them.
+    // The header's read and write format bytes, as `database-residue.test.ts` flips them.
     spoil: (bytes: Buffer) => bytes.fill(2, 18, 20),
     detail: /rollback-journal/,
   },
