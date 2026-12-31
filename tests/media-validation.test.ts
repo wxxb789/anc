@@ -58,7 +58,6 @@ test('every unauthorized local image is a build failure with its own reason', as
       name: 'encoded-separator',
       body: '![x](../assets/sub%2Fpic.png)',
       files: { 'assets/sub/pic.png': PNG_SECOND },
-     
       reason: 'missing',
     },
     {
@@ -66,35 +65,30 @@ test('every unauthorized local image is a build failure with its own reason', as
       body: '![x](../assets/secret.png)',
       files: { 'assets/secret.png': PNG_SECOND },
       exclude: ['assets/secret.png'],
-     
       reason: 'excluded',
     },
     {
       name: 'svg-named-text',
       body: '![x](../assets/vector.svg)',
       files: { 'assets/vector.svg': NOT_AN_IMAGE },
-     
       reason: 'unsupported',
     },
     {
       name: 'unsupported',
       body: '![x](../assets/notes.txt)',
       files: { 'assets/notes.txt': NOT_AN_IMAGE },
-     
       reason: 'unsupported',
     },
     {
       name: 'corrupt',
       body: '![x](../assets/broken.png)',
       files: { 'assets/broken.png': PNG_UNICODE.subarray(0, 8) },
-     
       reason: 'corrupt',
     },
     {
       name: 'too-large',
       body: '![x](../assets/huge.png)',
       files: { 'assets/huge.png': oversized },
-     
       reason: 'too-large',
     },
     { name: 'escape', body: '![x](../../outside.png)', reason: 'outside' },
@@ -102,37 +96,31 @@ test('every unauthorized local image is a build failure with its own reason', as
       name: 'html',
       body: '<img src="assets/chart.png" alt="handwritten">',
       files: { 'assets/chart.png': PNG_SECOND },
-     
       reason: 'html-form',
     },
     {
       name: 'html-file',
       body: '<img src="file:///etc/passwd" alt="handwritten">',
-     
       reason: 'html-form',
     },
     {
       name: 'html-javascript',
       body: '<img src="java\tscript:alert(1)" alt="handwritten">',
-     
       reason: 'html-form',
     },
     {
       name: 'html-vbscript',
       body: '<img src="vbscript:msgbox(1)" alt="handwritten">',
-     
       reason: 'html-form',
     },
     {
       name: 'html-whitespace',
       body: '<img src="   " alt="handwritten">',
-     
       reason: 'html-form',
     },
     {
       name: 'html-no-src',
       body: '<img alt="handwritten">',
-     
       reason: 'html-form',
     },
   ];
