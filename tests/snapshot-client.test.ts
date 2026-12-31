@@ -200,8 +200,9 @@ test('the armed measurement seam carries the result type, elapsed time, and the 
     wasmMemoryBytes: 16 * 1024 * 1024,
   };
   worker.emit({ id: 3, ok: true, result: { type: 'localGraph', graph: null }, operationMs: 1.5, sqlMs: 0.75, phases });
-  await pending;
+  assert.equal((await pending).type, 'localGraph', 'the measured reply did not settle its request');
   assert.equal(dispatched.length, 2);
+  assert.equal(dispatched[1]!.detail.type, 'localGraph', 'the event named a different operation than the measured reply');
   assert.equal(dispatched[1]!.detail.sqlMs, 0.75);
   assert.deepEqual(dispatched[1]!.detail.phases, phases);
 });

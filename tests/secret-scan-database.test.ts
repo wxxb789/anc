@@ -190,7 +190,7 @@ test('an unreadable snapshot fails closed without touching the artifact', () => 
  *
  * The accepted artifact is rollback-journal format only, and the shared row
  * enumerator refuses a WAL header before any open. Flipping the format bytes is
- * the same measurement `tests/snapshot-rows.test.ts` uses, and the delivered
+ * the same measurement `tests/database-residue.test.ts` uses, and the delivered
  * bytes and directory membership must be identical afterwards: a refusal that
  * repaired or reopened the file would pass a code assertion while changing the
  * artifact under inspection.
