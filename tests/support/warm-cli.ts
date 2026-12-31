@@ -120,7 +120,10 @@ export function createWarmPool(maxIdle = Math.max(2, Math.min(8, availableParall
     const marker = `\0anc-warm:${randomUUID()}\0`;
     const text = { stdout: '', stderr: '' };
     const ended = { stdout: false, stderr: false };
-    let output = '';
+    // Arrival order as (stream, end offset) pairs. `output` is assembled from the
+    // trimmed streams at the end, so a marker split across two chunks cannot leave
+    // its first half in it.
+    const arrivals: ['stdout' | 'stderr', number][] = [];
     let status: number | null | undefined;
 
     return new Promise((resolve) => {
@@ -136,6 +139,12 @@ export function createWarmPool(maxIdle = Math.max(2, Math.min(8, availableParall
         child.off('message', onReply);
         child.off('close', onClose);
         child.off('error', onError);
+        const offsets = { stdout: 0, stderr: 0 };
+        let output = '';
+        for (const [name, end] of arrivals) {
+          output += text[name].slice(offsets[name], end);
+          offsets[name] = Math.max(offsets[name], Math.min(end, text[name].length));
+        }
         resolve({ status: status!, ...text, output, pid: child.pid });
       };
       const settle = (): void => {
@@ -148,11 +157,8 @@ export function createWarmPool(maxIdle = Math.max(2, Math.min(8, availableParall
         const before = text[name].length;
         text[name] += chunk;
         const at = text[name].indexOf(marker, Math.max(0, before - marker.length));
-        if (at < 0) {
-          output += chunk;
-          return;
-        }
-        output += chunk.slice(0, Math.max(0, at - before));
+        arrivals.push([name, at < 0 ? text[name].length : at]);
+        if (at < 0) return;
         text[name] = text[name].slice(0, at);
         ended[name] = true;
         settle();
@@ -170,7 +176,7 @@ export function createWarmPool(maxIdle = Math.max(2, Math.min(8, availableParall
       };
       const onError = (error: Error): void => {
         text.stderr += `\n${error.message}`;
-        output += `\n${error.message}`;
+        arrivals.push(['stderr', text.stderr.length]);
         kill();
       };
 
