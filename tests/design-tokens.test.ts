@@ -1,7 +1,8 @@
 /**
  * Contrast is the one design-token property that a person cannot check by
  * reading the file, so it is recomputed here from the palette declarations in
- * `src/styles/tokens.css`.
+ * `src/styles/tokens.css`. The documented ratios in that file's header cannot
+ * drift from its values without this test failing.
  */
 
 import { readFileSync, readdirSync } from 'node:fs';
@@ -157,6 +158,48 @@ test('focus ring and strong borders meet the 3:1 non-text minimum across all 14 
         `${paletteName}: ${fg} on ${bg} is ${ratio.toFixed(2)}:1, below the ${AA_NON_TEXT}:1 non-text minimum`,
       );
     }
+  }
+});
+
+test('the documented ratios match the palette they describe', () => {
+  // The header comment is the human-readable record; drift between it and the
+  // declarations is exactly the failure this ticket has to prevent.
+  const rows = TOKENS.matchAll(
+    /^ \* {3}([a-z-]+) +on +([a-z-]+) +([\d.]+) +([\d.]+)[ \t\r]*$/gm,
+  );
+  const documented = [...rows];
+  assert.ok(documented.length >= 10, 'the token file must document its measured ratios');
+
+  const garden = PRESET_PALETTES.garden;
+  assert.ok(garden !== undefined, 'default garden preset palette missing');
+  for (const [, fg, bg, lightValue, darkValue] of documented) {
+    for (const [theme, expected] of [
+      ['light', lightValue!],
+      ['dark', darkValue!],
+    ] as const) {
+      const colors = garden[theme];
+      assert.ok(colors[fg!], `documented row names unknown token --color-${fg}`);
+      assert.ok(colors[bg!], `documented row names unknown token --color-${bg}`);
+      const actual = contrast(colors[fg!]!, colors[bg!]!);
+      assert.equal(
+        actual.toFixed(2),
+        Number(expected).toFixed(2),
+        `${theme}: documented ${fg} on ${bg} = ${expected} but the palette measures ${actual.toFixed(2)}`,
+      );
+    }
+  }
+});
+
+test('the documented table covers every text-bearing pair the palette is tested on', () => {
+  // Otherwise the record documents less than the palette actually guarantees,
+  // and a reader trusts a table that is quietly incomplete.
+  const documented = new Set(
+    [...TOKENS.matchAll(/^ \* {3}([a-z-]+) +on +([a-z-]+) +[\d.]+ +[\d.]+[ \t\r]*$/gm)].map(
+      ([, fg, bg]) => `${fg} on ${bg}`,
+    ),
+  );
+  for (const [fg, bg] of [...TEXT_PAIRS, ...NON_TEXT_PAIRS]) {
+    assert.ok(documented.has(`${fg} on ${bg}`), `${fg} on ${bg} is tested but not documented`);
   }
 });
 

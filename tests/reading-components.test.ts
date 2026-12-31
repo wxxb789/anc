@@ -7,6 +7,7 @@
  * back from the renderer.
  */
 
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
@@ -370,4 +371,21 @@ test('raw HTML cannot spoof the table region, callout, summary or formula attrib
 
   const kind = await renderMarkdown('<figure class="formula-card" data-formula-kind="evil">x</figure>\n');
   assert.doesNotMatch(kind.html, /data-formula-kind/, 'an invalid formula kind survived');
+});
+
+// --- Client-script contracts no browser run exercises -------------------------
+
+test('code copy skips a block that already carries the control it inserts', () => {
+  // The module runs once per page in the browser gate, so the re-run guard is
+  // only observable here: it must look for the class it inserts.
+  const script = readFileSync(new URL('../src/scripts/code-copy.ts', import.meta.url), 'utf8');
+  const className = /button\.className = '([^']+)'/.exec(script)?.[1];
+  assert.equal(className, 'code-copy', 'the runtime no longer inserts the expected control class');
+  assert.ok(script.includes(`figure.querySelector('.${className}')`), 'the duplicate-insertion guard uses another selector');
+});
+
+test('the TOC tracker follows scroll position, not hash changes', () => {
+  const script = readFileSync(new URL('../src/scripts/toc-active.ts', import.meta.url), 'utf8');
+  assert.ok(script.includes("setAttribute('aria-current', 'location')"), 'the tracker no longer marks a location');
+  assert.ok(!script.includes("addEventListener('hashchange'"), 'the tracker listens for hash changes');
 });
