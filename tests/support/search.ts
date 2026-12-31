@@ -11,7 +11,8 @@ import type { ConsoleMessage, Page } from 'playwright';
 
 import { otherLanguages } from '../../src/scripts/search-dialog.ts';
 import { MESSAGE_DATASET, translate, type Translation } from '../../src/lib/translations.ts';
-import { DIST_DIR, useDistBrowser, type DistBrowserHarness } from './dist-browser.ts';
+import { serveDist, type ServedSite } from './browser-site.ts';
+import { DIST_DIR } from './dist-browser.ts';
 import { snapshotNotes } from './snapshot.ts';
 
 export const BUNDLE_PATH_SEGMENT = '/pagefind/';
@@ -26,10 +27,15 @@ export interface PagefindEntry {
 }
 
 export interface SearchInterference {
+  /** Exact path answered with a 503. */
   failPath?: string;
-  exact?: boolean;
-  slowPath?: string;
-  delayMs?: number;
+  /** Exact path whose response waits for `hold`. */
+  holdPath?: string;
+  hold?: Promise<void>;
+}
+
+export interface InterferedSite extends ServedSite {
+  interfere(next: SearchInterference): void;
 }
 
 const WORD_SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'word' });
@@ -217,50 +223,27 @@ export async function openSearch(page: Page): Promise<void> {
   );
 }
 
-export interface SearchBrowserHarness extends DistBrowserHarness {
-  setInterference(next: SearchInterference): void;
-  withInterference<T>(next: SearchInterference, body: () => Promise<T>): Promise<T>;
-}
-
 /**
- * Browser + loopback `dist/` harness with mutable per-test request interference
- * (503 outages and artificial latency) for search runtime & resilience tests.
+ * Serve `dist/` on a private loopback server with its own request interference
+ * (503 outages and held responses), so outage cases can run concurrently.
  */
-export function useSearchBrowser(): SearchBrowserHarness {
-  let interference: SearchInterference = {};
-  const base = useDistBrowser(async (pathname, _request, response, headers) => {
-    const { failPath, exact = false, slowPath, delayMs = 0 } = interference;
-    if (failPath !== undefined && (exact ? pathname === failPath : pathname.includes(failPath))) {
-      response.writeHead(503, headers);
-      response.end('unavailable');
-      return true;
-    }
-    if (slowPath !== undefined && pathname.includes(slowPath) && delayMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
-    }
-    return false;
-  });
-
-  return {
-    get origin() {
-      return base.origin;
-    },
-    get routes() {
-      return base.routes;
-    },
-    requireBrowser: base.requireBrowser,
-    visit: base.visit,
-    withContext: base.withContext,
-    setInterference(next: SearchInterference) {
-      interference = next;
-    },
-    async withInterference<T>(next: SearchInterference, body: () => Promise<T>): Promise<T> {
-      interference = next;
-      try {
-        return await body();
-      } finally {
-        interference = {};
+export async function serveInterfered(initial: SearchInterference = {}): Promise<InterferedSite> {
+  let interference = initial;
+  const served = await serveDist(DIST_DIR, {
+    onRequest: async (pathname, _request, response, headers) => {
+      const { failPath, holdPath, hold } = interference;
+      if (failPath !== undefined && pathname === failPath) {
+        response.writeHead(503, headers);
+        response.end('unavailable');
+        return true;
       }
+      if (holdPath !== undefined && pathname === holdPath) await hold;
+      return false;
     },
-  };
+  });
+  return Object.assign(served, {
+    interfere(next: SearchInterference) {
+      interference = next;
+    },
+  });
 }

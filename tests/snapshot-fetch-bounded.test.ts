@@ -16,8 +16,8 @@
  * "capped while streaming" from "refused after a full download".
  *
  * The browser half of goal 0003's resource row — the abort happens before any
- * WASM import, and a misleading `Content-Length` cannot bypass the cap in
- * Chromium — is `tests/preview-limits.test.ts`. The unbounded-request-queue
+ * WASM import — is `tests/preview-integrity.test.ts`; the misleading
+ * `Content-Length` cases are measured here only. The unbounded-request-queue
  * half of the same row is `tests/snapshot-client.test.ts`.
  *
  * Two cases execute behavior the HTTP client owns rather than this module, and

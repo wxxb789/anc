@@ -18,8 +18,6 @@ export const DIST_TESTS: readonly string[] = [
   'tests/math-and-diagrams.test.ts',
   'tests/metadata.test.ts',
   'tests/output-inventory.test.ts',
-  'tests/preview-server.test.ts',
-  'tests/preview-snapshot.test.ts',
   'tests/rendered-page-interactive.test.ts',
   'tests/rendered-page.test.ts',
   'tests/search-resilience.test.ts',

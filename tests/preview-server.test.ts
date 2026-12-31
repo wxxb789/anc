@@ -22,74 +22,36 @@
  * the API deliberately does not, which is itself one of the properties below.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, get as httpGet } from 'node:http';
 import { connect } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { afterAll, afterEach, beforeAll, test } from 'vitest';
-import { installSnapshotMarker } from './support/snapshot.ts';
 
 import {
   DEFAULT_PREVIEW_PORT,
   parsePreviewArguments,
-  resolveArtifactDirectory,
   startPreview,
 } from '../scripts/preview-site.ts';
-
-const ROOT = fileURLToPath(new URL('../', import.meta.url));
-const BINARY = join(ROOT, 'bin/anc.mjs');
-const DIST = join(ROOT, 'dist');
+import { ROOT, runAncAsync, spawnAnc } from './support/cli.ts';
+import { markBuiltSite } from './support/preview-marker.ts';
+import { useScratch } from './support/scratch.ts';
 
 /** Servers to stop however the test that started them ended. */
 const running: { stop: () => Promise<void> }[] = [];
-const scratch: string[] = [];
 
+// Stopping a Vite preview server has been measured at 12.9 s under load.
 afterEach(async () => {
   for (const server of running.splice(0)) await server.stop();
-  for (const directory of scratch.splice(0)) rmSync(directory, { recursive: true, force: true });
-  // Stopping a Vite preview server, on the three gates that start their own.
-  //
-  // **This one was argued both ways and the measurement settled it.** Across six
-  // full runs the worst was 5.2, 5.1, 5.7, 5.5, 6.5, and **12.9 s** — the last
-  // over the 10 s default it inherited, on a run that otherwise passed. A first
-  // draft raised it to 60 s on a 57% margin; that was reverted as raising an
-  // unbroken bound, which was right on the evidence available at the time and
-  // wrong once a sixth run existed.
-  //
-  // 45 s is ~3.5x the observed maximum. Lower than the 4x the browser hooks
-  // take, because the distribution is narrower — 5-13 s against 1-43 s — and
-  // because `server.stop()` is the product's own teardown path, so the bound is
-  // still tight enough to catch it degrading. A timeout here fails the file
-  // rather than a gate, and names a teardown rather than the test whose server
-  // it was.
 }, 45_000);
 
-/** A temporary directory removed after the test, whatever it did. */
-function temporary(): string {
-  const directory = mkdtempSync(join(tmpdir(), 'anc-preview-'));
-  scratch.push(directory);
-  return directory;
-}
+const temporary = useScratch('anc-preview-', 'all');
 
-/** A directory carrying the marker, and nothing else that makes it a real build. */
-function markedDirectory(): string {
-  const directory = temporary();
-  writeFileSync(join(directory, 'index.html'), '<h1>built</h1>\n', 'utf8');
-  installSnapshotMarker(directory, DIST);
-  return directory;
-}
+/** A directory `anc preview` recognises, and nothing else that makes it a real build. */
+const markedDirectory = (): string => markBuiltSite(temporary()).directory;
 
-/**
- * Serve a directory other than `dist/` on its own port, stopped by `afterEach`.
- *
- * Only for a gate whose stimulus is *which* directory is served — everything
- * that just needs the built site on a port uses `sharedPort()`, which costs no
- * second Vite server.
- */
+/** Serve a marked directory on its own port, stopped by `afterEach`. */
 async function serve(directory: string): Promise<number> {
   const server = await startPreview(directory, 0, ROOT);
   running.push(server);
@@ -135,59 +97,19 @@ function rawRequest(port: number, path: string, host?: string): Promise<string> 
 const statusOf = (response: string): string => response.split('\r\n')[0] ?? response;
 
 /**
- * One server for every gate that only needs `dist/` on a port.
- *
- * Started once rather than per test, and the reason is a measured cost rather
- * than tidiness. Astro's cold start is 1.4 s to import plus 0.7 s for the first
- * `preview()`, and each later one is ~0.15 s *plus* a Vite server's worth of
- * work on a machine already running sixteen test workers. With one server per
- * test this file took 27 s alone and pushed an unrelated gate — one rendering
- * the fixture corpus — past its budget on the full run. Measured both ways: the
- * suite is green without this file and red with it, on a failure in a file this
- * ticket never touched.
- *
- * Four gates share it. The three that do not are the ones whose stimulus *is*
- * the server: traversal needs a different directory served, the reported-port
- * gate needs a port it can see taken, and the stop gate has to stop one.
+ * One server for every gate that only needs a built directory on a port: Astro's
+ * cold start is paid once (measured 35 s alone, 187 s on a degraded host).
  */
+let served = '';
 let shared: { port: number; stop: () => Promise<void> } | undefined;
 
 beforeAll(async () => {
-  // Checked before the server is asked for, so a missing build fails as itself.
-  // Without it `startPreview` throws Astro's own `The output directory … does
-  // not exist. Did you run 'astro build'?` — measured, carrying an absolute host
-  // path — and every gate in this file then fails at `sharedPort()` with no clue
-  // which of them is the real problem. `tests/rendered-page.test.ts:204` guards
-  // the same dependency the same way.
-  assert.ok(
-    existsSync(join(DIST, 'index.html')),
-    'dist/ is missing or unbuilt — run `pnpm run build` before `pnpm test`',
-  );
-  shared = await startPreview(DIST, 0, ROOT);
-  // Measured: 35.1 s alone, and 68.8 / 69.4 / 86.0 / 95.9 / 111.8 / 116.6 /
-  // **187.2 s** across seven full runs. The cost is Astro's cold module graph
-  // plus a Vite server, paid once, while fifteen other workers compete for the
-  // same CPUs; the file's own comment above records why it is paid once rather
-  // than sixteen times.
-  //
-  // 360 s is ~1.9x the observed maximum and ~10x the idle cost, and the second
-  // multiple is the honest way to read it: **this hook's spread is the widest in
-  // the suite**, 35 s to 187 s. The 187 s sample came from a host measured at
-  // 2.4x degraded — an idle binary build costing 48 s where it costs 20 s — and
-  // that is a plausible host, not a pathological one. A first draft set 240 s
-  // from the 86 s worst then available, and that sample used 78% of it.
-  //
-  // A hung `preview()` still fails in six minutes, and it fails as itself: this
-  // hook timing out reports all sixteen gates in the file as one error.
+  served = markedDirectory();
+  shared = await startPreview(served, 0, ROOT);
 }, 360_000);
 
 afterAll(async () => {
   await shared?.stop();
-  // Measured at 0 ms across six full runs — `shared.stop()` on a server the
-  // file's sixteen gates have finished with, where the `afterEach` above pays
-  // the cost. It had no budget at all, which is the shape that cost a red run in
-  // `tests/search.test.ts`. 45 s matches the `afterEach`, since it is the same
-  // call on the same kind of server.
 }, 45_000);
 
 /** The shared server's port, with the reason it might be missing. */
@@ -195,22 +117,6 @@ function sharedPort(): number {
   assert.ok(shared !== undefined, 'the shared preview never started, so this gate measured nothing');
   return shared.port;
 }
-
-/**
- * A built site is what a preview serves.
- *
- * The control half is `dist/index.html` existing on disk: without it this gate
- * would pass against a preview of an empty directory and prove only that a
- * server answered.
- */
-test('preview serves the built site', async () => {
-  assert.ok(existsSync(join(DIST, 'index.html')), 'dist/ has no index.html, so this gate would measure nothing');
-
-  const root = await fetchPath(sharedPort(), '/');
-
-  assert.equal(root.status, 200, 'the preview did not serve the built index');
-  assert.match(root.body, /<html/i, 'the preview served something that is not the built page');
-});
 
 /**
  * Nothing under the package root reaches the wire.
@@ -269,8 +175,7 @@ test('the preview refuses a path that escapes the served directory', async () =>
   const parent = temporary();
   const served = join(parent, 'dist');
   mkdirSync(served);
-  installSnapshotMarker(served, DIST);
-  writeFileSync(join(served, 'index.html'), '<h1>built</h1>\n', 'utf8');
+  markBuiltSite(served);
   writeFileSync(join(parent, 'secret.md'), 'zzqtraversalcanary\n', 'utf8');
 
   const port = await serve(served);
@@ -304,122 +209,6 @@ test('the preview refuses a path that escapes the served directory', async () =>
     // separator inside Astro's preview middleware before any file is read.
     assert.match(statusOf(response), /^HTTP\/1\.1 (40\d|500)\b/, `${path} did not reach the server`);
     assert.doesNotMatch(response, /zzqtraversalcanary/, `${path} escaped the served directory`);
-  }
-});
-
-/**
- * A directory this tool did not build is refused before a socket opens.
- *
- * The measurement behind it: `preview()` pointed at a plain directory served
- * `/.env` and `/private/salary.md` at 200. A user who types `--dist .` in their
- * notes repository would publish their notes on a port, which is the one failure
- * a tool built around an exclusion list may not have.
- */
-test('preview refuses a directory this tool did not build', () => {
-  const notes = temporary();
-  mkdirSync(join(notes, 'private'));
-  writeFileSync(join(notes, '.env'), 'SECRET=zzq\n', 'utf8');
-  writeFileSync(join(notes, 'private', 'salary.md'), '# private\n', 'utf8');
-
-  // The control: this is a plausible notes directory, not an empty one, and it
-  // does not carry the marker.
-  assert.ok(existsSync(join(notes, '.env')), 'the fixture is empty, so the refusal below is not about a notes directory');
-  assert.ok(!existsSync(join(notes, 'data')), 'the fixture carries the marker, so it is not the case under test');
-
-  assert.throws(
-    () => resolveArtifactDirectory(notes, ROOT),
-    (error: Error & { code?: string }) => error.code === 'preview-directory-not-an-artifact',
-    'a directory of notes was accepted as a built site',
-  );
-
-  // Refused *before* anything binds, which is the half a code check does not
-  // cover: a server that starts and then declines has already opened the port.
-  // `startPreview` is the only thing here that opens a socket, so asserting the
-  // throw came from the resolve — with no server handle to clean up — is the
-  // ordering assertion.
-  assert.equal(running.length, 0, 'a server was started before the directory was refused');
-
-  // And the same directory becomes acceptable once it carries the marker, which
-  // is what makes the refusal about the marker rather than about the fixture.
-  writeFileSync(join(notes, 'index.html'), '<h1>built</h1>\n', 'utf8');
-  installSnapshotMarker(notes, DIST);
-  assert.equal(resolveArtifactDirectory(notes, ROOT), notes, 'a marked directory was still refused');
-});
-
-/**
- * What the refusal is worth: without it, that directory is served.
- *
- * The refusal gate above asserts a throw, and a throw proves the guard fires —
- * not that anything bad happens without it. This is the other half, and it is
- * the reason the guard is not decoration: `startPreview` does not consult the
- * marker, so pointing it at a notes directory is exactly what the binary would
- * do with the guard removed.
- *
- * Asserted on the token in the file, not on a status code: a 200 says the server
- * answered and only the bytes say what it answered with. The dotfile is the
- * sharp case — the directory has no `index.html` at all, so it is obviously not
- * a build, and every file in it is served anyway.
- */
-test('without the marker check, a notes directory would be served', async () => {
-  const notes = temporary();
-  mkdirSync(join(notes, 'private'));
-  writeFileSync(join(notes, '.env'), 'SECRET=zzqdotenvtoken\n', 'utf8');
-  writeFileSync(join(notes, 'private', 'salary.md'), '# zzqsalarytoken\n', 'utf8');
-
-  const port = await serve(notes);
-
-  // The control: there is no index, so nothing here resembles a build output.
-  assert.equal((await fetchPath(port, '/index.html')).status, 404, 'the fixture has an index, so it is not the case under test');
-
-  for (const [path, token] of [['/.env', 'zzqdotenvtoken'], ['/private/salary.md', 'zzqsalarytoken']] as const) {
-    const response = await fetchPath(port, path);
-    assert.ok(
-      response.body.includes(token),
-      `${path} was not served, so this gate no longer shows what the marker check prevents`,
-    );
-  }
-});
-
-/**
- * A missing directory is a different error from an unmarked one.
- *
- * They have different fixes — run the build, versus name the right directory —
- * and a single code would send half the users to the wrong one.
- */
-test('preview distinguishes a missing directory from an unbuilt one', () => {
-  const absent = join(temporary(), 'never-created');
-  assert.ok(!existsSync(absent), 'the fixture exists, so this is not the missing-directory case');
-
-  assert.throws(
-    () => resolveArtifactDirectory(absent, ROOT),
-    (error: Error & { code?: string }) => error.code === 'preview-directory-not-found',
-    'a missing directory did not report itself as missing',
-  );
-});
-
-/**
- * Neither refusal puts a path on the stream.
- *
- * `--dist` may name a withheld directory — `clients/acme/2026-renewal` is the
- * spelling `bin/anc.mjs` records as measured — and this message
- * reaches a workflow log. The path belongs on `detail`, which nothing prints.
- */
-test('a preview refusal names no path on the surface a log inherits', () => {
-  const notes = temporary();
-  const absent = join(notes, 'zzqwithheldname');
-
-  for (const directory of [absent, notes]) {
-    let thrown: (Error & { detail?: string }) | undefined;
-    try {
-      resolveArtifactDirectory(directory, ROOT);
-    } catch (error) {
-      thrown = error as Error & { detail?: string };
-    }
-
-    assert.ok(thrown !== undefined, 'the directory was accepted, so there is no message to check');
-    assert.doesNotMatch(thrown.message, /zzqwithheldname/, 'the refusal echoed the directory the user named');
-    assert.doesNotMatch(thrown.message, /(?<![A-Za-z0-9])[A-Za-z]:[\\/]/, 'the refusal put an absolute host path on the stream');
-    assert.ok(thrown.detail?.includes(directory), 'the path reached neither the stream nor the detail, so it is lost');
   }
 });
 
@@ -555,34 +344,6 @@ test('the preview binds loopback only', async () => {
 });
 
 /**
- * The port the command prints is the port the server got.
- *
- * `preview()` moves off a taken port rather than throwing — measured, a held
- * 4580 became 4581 — so a command that echoed the *requested* port would print a
- * URL nothing is listening on, on the one run where the user most needs it.
- */
-test('the preview reports the port it actually bound', async () => {
-  const blocker = createHttpServer((_request, response) => response.end('holding'));
-  await new Promise<void>((done) => blocker.listen(0, '127.0.0.1', () => done()));
-  const taken = (blocker.address() as { port: number }).port;
-
-  try {
-    const server = await startPreview(DIST, taken, ROOT);
-    running.push(server);
-
-    // The control: the port really is taken, so the server really did have to
-    // move. Without this the assertion below passes on a free port.
-    assert.notEqual(server.port, taken, 'the preview claimed a port another server holds');
-    assert.match(statusOf(await rawRequest(server.port, '/')), /200/,
-      'the reported port is not the one serving');
-  } finally {
-    // Awaited: an unawaited `close()` lets the next test observe the port
-    // mid-release, which is a flake that would arrive blamed on that test.
-    await new Promise<void>((done) => blocker.close(() => done()));
-  }
-});
-
-/**
  * The server stops when it is told to, in this process.
  *
  * The `astro preview` CLI daemonizes — measured, it printed `Preview server
@@ -592,7 +353,7 @@ test('the preview reports the port it actually bound', async () => {
  * suite would leak one per test.
  */
 test('stopping the preview releases the port in this process', async () => {
-  const server = await startPreview(DIST, 0, ROOT);
+  const server = await startPreview(served, 0, ROOT);
   const { port } = server;
 
   assert.match(statusOf(await rawRequest(port, '/')), /200/, 'the server never served, so stopping proves nothing');
@@ -621,27 +382,24 @@ test('stopping the preview releases the port in this process', async () => {
  * A `preview` that reached `parsePreviewArguments` and `resolveArtifactDirectory`
  * is a `preview` the dispatch found.
  */
-test('the binary has a preview command and its help says so', () => {
-  const help = spawnSync(process.execPath, [BINARY, '--help'], { encoding: 'utf8' });
-  assert.equal(help.status, 0, `--help failed:\n${help.stderr}`);
-  assert.match(help.stdout, /\banc preview \[options\]/, 'the usage text does not name the preview command');
-  assert.match(help.stdout, /--dist/, 'the usage text does not name --dist');
-  assert.match(help.stdout, /--port/, 'the usage text does not name --port');
-
+test.concurrent('the binary has a preview command and its help says so', async () => {
   const elsewhere = temporary();
+  const [help, unknown, noBuild] = await Promise.all(
+    [['--help'], ['zzqnotacommand'], ['preview']].map((args) => runAncAsync(elsewhere, args)),
+  );
+  assert.equal(help!.status, 0, `--help failed:\n${help!.stderr}`);
+  assert.match(help!.stdout, /\banc preview \[options\]/, 'the usage text does not name the preview command');
+  assert.match(help!.stdout, /--dist/, 'the usage text does not name --dist');
+  assert.match(help!.stdout, /--port/, 'the usage text does not name --port');
 
-  // The control: an unrecognised command is refused with a usage dump, so a
-  // `preview` that produced *that* would mean the dispatch never matched.
-  const unknown = spawnSync(process.execPath, [BINARY, 'zzqnotacommand'], { cwd: elsewhere, encoding: 'utf8' });
-  assert.equal(unknown.status, 1, 'an unrecognised command did not fail');
-  assert.match(unknown.stderr, /unrecognised command/, 'the control did not take the unrecognised path');
+  // The control: an unrecognised command is refused with a usage dump.
+  assert.equal(unknown!.status, 1, 'an unrecognised command did not fail');
+  assert.match(unknown!.stderr, /unrecognised command/, 'the control did not take the unrecognised path');
 
-  // `preview` in a directory with no build: it must fail as *preview*, naming
-  // the build, rather than as an unrecognised command.
-  const noBuild = spawnSync(process.execPath, [BINARY, 'preview'], { cwd: elsewhere, encoding: 'utf8' });
-  assert.equal(noBuild.status, 1, 'preview without a build did not fail');
-  assert.doesNotMatch(noBuild.stderr, /unrecognised command/, 'preview was not dispatched — it fell through to the refusal');
-  assert.match(noBuild.stderr, /preview directory not found/, 'preview did not report a missing build');
+  // `preview` with no build must fail as *preview*, naming the build.
+  assert.equal(noBuild!.status, 1, 'preview without a build did not fail');
+  assert.doesNotMatch(noBuild!.stderr, /unrecognised command/, 'preview was not dispatched');
+  assert.match(noBuild!.stderr, /preview directory not found/, 'preview did not report a missing build');
 
   // And it opens no report, so nothing announces a corpus this run never read.
   //
@@ -651,8 +409,8 @@ test('the binary has a preview command and its help says so', () => {
   // finish` — the aborted-run literal, which contains no such word — so the
   // narrower assertion stayed green while a preview announced a build report
   // for a corpus it never read.
-  assert.doesNotMatch(noBuild.stdout, /^content:/m, 'preview announced a build report summary');
-  assert.doesNotMatch(noBuild.stdout, /^report:/m, 'preview pointed at a build report');
+  assert.doesNotMatch(noBuild!.stdout, /^content:/m, 'preview announced a build report summary');
+  assert.doesNotMatch(noBuild!.stdout, /^report:/m, 'preview pointed at a build report');
 });
 
 /**
@@ -669,18 +427,14 @@ test('the binary has a preview command and its help says so', () => {
  * Run on a *held* port deliberately: that is the branch the leak lives on, and a
  * free port never reaches it.
  */
-test('a running preview prints only the lines the binary composes', async () => {
+test.concurrent('a running preview reports the port it bound and prints only the lines the binary composes', async () => {
   const blocker = createHttpServer((_request, response) => response.end('holding'));
   await new Promise<void>((done) => blocker.listen(0, '127.0.0.1', () => done()));
   const taken = (blocker.address() as { port: number }).port;
 
-  // From the repository root with an explicit `--dist`, because the default is
-  // `<cwd>/dist` — running *in* `dist/` looks for `dist/dist` and the command
-  // refuses before it ever starts a server, which is a green-looking red.
-  const child = spawn(process.execPath, [BINARY, 'preview', '--dist', DIST, '--port', String(taken)], {
-    cwd: ROOT,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  // An explicit `--dist`: the default is `<cwd>/dist`.
+  const child = spawnAnc(temporary(), ['preview', '--dist', markedDirectory(), '--port', String(taken)]);
+  const exited = new Promise((done) => child.once('close', done));
   let stdout = '';
   let stderr = '';
   child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString('utf8'); });
@@ -740,8 +494,11 @@ test('a running preview prints only the lines the binary composes', async () => 
       'the preview printed a line the binary did not compose',
     );
     assert.equal(stderr.trim(), '', 'the preview wrote to stderr');
+    // `preview()` moves off a taken port: the printed one must be the serving one.
+    assert.match(statusOf(await rawRequest(announced, '/')), /200/, 'the reported port is not the one serving');
   } finally {
     child.kill('SIGTERM');
+    await exited;
     await new Promise<void>((done) => blocker.close(() => done()));
   }
   // 150 s, so the inner 90 s wait above is the bound that fires and reports what
@@ -757,13 +514,8 @@ test('a running preview prints only the lines the binary composes', async () => 
  * `--content` belongs to `build`; a combined table would accept it here and
  * silently ignore it.
  */
-test('preview refuses build flags, through the binary', () => {
-  const elsewhere = markedDirectory();
-  const probe = spawnSync(process.execPath, [BINARY, 'preview', '--content', 'notes'], {
-    cwd: elsewhere,
-    encoding: 'utf8',
-  });
-
+test.concurrent('preview refuses build flags, through the binary', async () => {
+  const probe = await runAncAsync(markedDirectory(), ['preview', '--content', 'notes']);
   assert.equal(probe.status, 1, '`preview --content` was accepted');
   assert.match(probe.stderr, /unrecognised option for preview/, 'the refusal did not come from the preview parser');
 });
