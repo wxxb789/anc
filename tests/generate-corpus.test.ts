@@ -26,14 +26,15 @@
  */
 
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, relative, sep } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
 import { generateCorpus } from '../scripts/generate-corpus.ts';
 import type { CorpusOptions, GeneratedCorpus } from '../scripts/generate-corpus.ts';
+import { filesUnder } from './support/fs-tree.ts';
+import { withScratch } from './support/scratch.ts';
 
 /**
  * sha256 of `{ notes: 24, seed: 7 }` under the defaults.
@@ -58,38 +59,16 @@ interface WrittenCorpus {
   files: Map<string, Buffer>;
 }
 
-/** Every file under a directory, recursively. */
-async function filesUnder(directory: string): Promise<string[]> {
-  const found: string[] = [];
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
-    const path = join(directory, entry.name);
-    if (entry.isDirectory()) found.push(...(await filesUnder(path)));
-    else found.push(path);
-  }
-  return found;
-}
-
 /**
- * Generate into a scratch directory and return the result plus every byte.
- *
- * The scratch directory is removed before returning; the buffer map is the
- * corpus. Paths are keyed corpus-relative and POSIX-separated so the digest is
- * the same on every host.
+ * Generate into a scratch directory and return the result plus every byte,
+ * keyed corpus-relative and POSIX-separated so the digest is host-independent.
  */
-async function write(options: CorpusOptions): Promise<WrittenCorpus> {
-  const root = await mkdtemp(join(tmpdir(), 'generate-corpus-'));
-  try {
-    const directory = join(root, 'corpus');
-    await mkdir(directory, { recursive: true });
+function write(options: CorpusOptions): Promise<WrittenCorpus> {
+  return withScratch('generate-corpus-', async (directory) => {
     const result = await generateCorpus(directory, options);
-    const files = new Map<string, Buffer>();
-    for (const file of await filesUnder(directory)) {
-      files.set(relative(directory, file).split(sep).join('/'), await readFile(file));
-    }
+    const files = new Map(filesUnder(directory).map((path) => [path, readFileSync(join(directory, path))]));
     return { result, files };
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
+  });
 }
 
 /** Corpus files in byte-wise path order, which is the digest's order. */
@@ -128,34 +107,29 @@ function notesOf(files: ReadonlyMap<string, Buffer>): [string, string][] {
     .map(([path, bytes]) => [path, bytes.toString('utf8')]);
 }
 
-test('the default corpus reproduces the recorded golden digest byte for byte', async () => {
-  const first = await write({ notes: 24, seed: 7 });
-  const second = await write({ notes: 24, seed: 7 });
+/** The note partition and file count every option set must keep. */
+function assertPartition(result: GeneratedCorpus, notes: number): void {
+  assert.equal(result.published + result.withheld, notes, 'the notes are not partitioned into published and withheld');
+  assert.equal(result.files, notes + result.assets, 'a file was written that was not counted');
+}
+
+test.concurrent('the default corpus reproduces the recorded golden digest byte for byte', async () => {
+  const { result, files } = await write({ notes: 24, seed: 7 });
 
   assert.equal(
-    digestOf(first.files),
+    digestOf(files),
     GOLDEN_DIGEST,
     'the default corpus changed; the seeded RNG order or the bytes it writes moved',
   );
-  assert.deepEqual(
-    entriesOf(first.files),
-    entriesOf(second.files),
-    'two runs of the same options produced different files',
-  );
-  assert.deepEqual(
-    first.result,
-    GOLDEN_RESULT,
-    'the default result counts moved even though the bytes are pinned',
-  );
+  assert.deepEqual(result, GOLDEN_RESULT, 'the default result counts moved even though the bytes are pinned');
 
-  // Non-vacuity: a helper that hashed an empty map would match no digest below,
-  // but a gate whose corpus is one file could still pass a wrong recipe, so
-  // the recorded corpus size is asserted rather than assumed.
-  assert.equal(first.files.size, GOLDEN_RESULT.files, 'the golden corpus no longer has its recorded size');
-  assert.equal(first.result.published + first.result.withheld, 24, 'the golden corpus lost its note partition');
+  // Non-vacuity: a gate whose corpus is one file could still pass a wrong
+  // recipe, so the recorded corpus size is asserted rather than assumed.
+  assert.equal(files.size, GOLDEN_RESULT.files, 'the golden corpus no longer has its recorded size');
+  assertPartition(result, 24);
 });
 
-test('the sparse topology caps every note at two links and flattens the skewed graph', async () => {
+test.concurrent('the sparse topology caps every note at two links and flattens the skewed graph', async () => {
   const sparse = await write({ notes: 120, seed: 7, topology: 'sparse' });
   const skewed = await write({ notes: 120, seed: 7 });
 
@@ -187,10 +161,10 @@ test('the sparse topology caps every note at two links and flattens the skewed g
     `sparse has ${total(sparseCounts)} links and skewed ${total(skewedCounts)}; sparse is not the flatter graph`,
   );
 
-  assert.equal(sparse.result.published + sparse.result.withheld, 120, 'sparse lost a note');
+  assertPartition(sparse.result, 120);
 });
 
-test('metadata gives every note tags, an alias, and a mixed-script heading every 25th', async () => {
+test.concurrent('metadata gives every note tags, an alias, and a mixed-script heading every 25th', async () => {
   const first = await write({ notes: 200, seed: 7, metadata: true });
   const second = await write({ notes: 200, seed: 7, metadata: true });
 
@@ -225,7 +199,7 @@ test('metadata gives every note tags, an alias, and a mixed-script heading every
   // least one, or "withheld notes still carry publish: false" is about no note.
   assert.ok(withheld > 0, 'no withheld note was generated, so the exclusion check is vacuous');
   assert.equal(withheld, first.result.withheld, 'files with publish: false disagree with the returned count');
-  assert.equal(first.result.published + first.result.withheld, 200, 'metadata changed the note partition');
+  assertPartition(first.result, 200);
   assert.equal(
     mixedTitles,
     200 / 25,
@@ -240,17 +214,8 @@ test('metadata gives every note tags, an alias, and a mixed-script heading every
   );
 });
 
-test('topology and metadata leave the published/withheld partition untouched', async () => {
-  const cases: readonly [string, CorpusOptions][] = [
-    ['default', { notes: 60, seed: 11 }],
-    ['sparse', { notes: 60, seed: 11, topology: 'sparse' }],
-    ['metadata', { notes: 60, seed: 11, metadata: true }],
-    ['sparse + metadata', { notes: 60, seed: 11, topology: 'sparse', metadata: true }],
-  ];
-
-  for (const [name, options] of cases) {
-    const { result } = await write(options);
-    assert.equal(result.published + result.withheld, 60, `${name} does not partition its notes`);
-    assert.equal(result.files, 60 + result.assets, `${name} wrote a file it did not count`);
-  }
+test.concurrent('sparse and metadata together keep the partition', async () => {
+  const { result, files } = await write({ notes: 60, seed: 11, topology: 'sparse', metadata: true });
+  assert.equal(notesOf(files).length, 60, 'the combined corpus is not the size it was generated at');
+  assertPartition(result, 60);
 });

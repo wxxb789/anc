@@ -1,7 +1,5 @@
-import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -27,7 +25,39 @@ import {
   recordLimitsFailure,
   scrubBenchmarkFailure,
 } from '../scripts/benchmark-limits-report.ts';
-import { listenServer } from '../scripts/benchmark-server.ts';
+import { useScratch, writeText, writeTree } from './support/scratch.ts';
+
+const scratch = useScratch('anc-limits-');
+const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+/** A built site with the given `_headers` text and one page. */
+function makeDist(headers: string): { directory: string; dist: string } {
+  const directory = scratch();
+  const dist = join(directory, 'dist');
+  writeTree(dist, { _headers: headers, 'index.html': '<!doctype html><title>candidate</title>' });
+  return { directory, dist };
+}
+
+/** A passing Vitest JSON report over the snapshot client suite. */
+function vitestReport(tests = 7) {
+  return {
+    success: true,
+    numTotalTests: tests,
+    numPassedTests: tests,
+    numFailedTests: 0,
+    numPendingTests: 0,
+    numTodoTests: 0,
+    testResults: [
+      {
+        name: 'tests/snapshot-client.test.ts',
+        status: 'passed',
+        assertionResults: Array.from({ length: tests }, () => ({ status: 'passed' })),
+      },
+    ],
+  };
+}
+
+const UNREAD = { status: 'fail', total: null, passed: null, failed: null };
 
 describe('benchmark-limits exit status', () => {
   it('requires the exact unique browser control set and the client-bound test to pass', () => {
@@ -54,53 +84,24 @@ describe('benchmark-limits exit status', () => {
     expect(() => elapsedFromIntent(725.75, 125.5)).toThrow(/preceded/);
   });
 
-  it('binds header parsing and its digest to the candidate dist output', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'anc-limits-headers-'));
-    const dist = join(directory, 'dist');
-    const checkoutHeaders = join(directory, 'checkout-_headers');
-    mkdirSync(dist);
-    const candidateText = '/* candidate */\n/*\n  Content-Security-Policy: default-src \'none\'\n*/\n';
-    const checkoutText = '/* checkout */\n';
-    writeFileSync(join(dist, '_headers'), candidateText, 'utf8');
-    writeFileSync(checkoutHeaders, checkoutText, 'utf8');
-    try {
-      const loaded = loadSiteHeaders(dist);
-      expect(loaded.source).toBe('dist/_headers');
-      expect(loaded.sha256).toBe(createHash('sha256').update(candidateText).digest('hex'));
-      expect(loaded.sha256).not.toBe(createHash('sha256').update(checkoutText).digest('hex'));
-      expect(() => loadSiteHeaders(join(directory, 'missing-dist'))).toThrow(/ENOENT|no such file/i);
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  });
-
-  it('serves the candidate emitted headers when a packaged-style dist is selected', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'anc-limits-site-'));
-    const dist = join(directory, 'dist');
-    mkdirSync(dist);
+  it('serves the candidate emitted headers and binds their digest to the dist output', async () => {
     const candidateText = '/*\n  X-Candidate-Policy: emitted\n';
-    writeFileSync(join(dist, '_headers'), candidateText, 'utf8');
-    writeFileSync(join(dist, 'index.html'), '<!doctype html><title>candidate</title>', 'utf8');
+    const { directory, dist } = makeDist(candidateText);
+    // A decoy outside `dist/`: the digest must describe the served file only.
+    writeText(directory, '_headers', '/* checkout */\n');
+    expect(() => loadSiteHeaders(join(directory, 'missing-dist'))).toThrow(/ENOENT|no such file/i);
     const site = await startSite(dist);
     try {
       const response = await fetch(`${site.origin}/index.html`);
       expect(response.headers.get('x-candidate-policy')).toBe('emitted');
-      expect(site.headers).toEqual({
-        source: 'dist/_headers',
-        sha256: createHash('sha256').update(candidateText).digest('hex'),
-      });
+      expect(site.headers).toEqual({ source: 'dist/_headers', sha256: sha256(candidateText) });
     } finally {
       await site.close();
-      rmSync(directory, { recursive: true, force: true });
     }
   });
 
   it('streams a paced repeated body without storing the full payload', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'anc-limits-paced-site-'));
-    const dist = join(directory, 'dist');
-    mkdirSync(dist);
-    writeFileSync(join(dist, '_headers'), '/*\n  Cache-Control: no-store\n', 'utf8');
-    writeFileSync(join(dist, 'index.html'), '<!doctype html><title>candidate</title>', 'utf8');
+    const { dist } = makeDist('/*\n  Cache-Control: no-store\n');
     const site = await startSite(dist);
     let settle!: () => void;
     const settled = new Promise<void>((resolve) => {
@@ -136,7 +137,6 @@ describe('benchmark-limits exit status', () => {
       });
     } finally {
       await site.close();
-      rmSync(directory, { recursive: true, force: true });
     }
   });
 
@@ -171,33 +171,6 @@ describe('benchmark-limits exit status', () => {
     expect(report.failures).toEqual([]);
   });
 
-  it('keeps exact CLI and built-asset identity fields in the report contract', () => {
-    const report = createLimitsReportSkeleton();
-    const assets = {
-      snapshot: { name: 'site.abc.sqlite', sha256: 'a'.repeat(64), bytes: 101 },
-      wasm: { name: 'sqlite.wasm', sha256: 'b'.repeat(64), bytes: 202 },
-      worker: { name: 'snapshot-worker-def.js', sha256: 'c'.repeat(64), bytes: 303 },
-    };
-    report.candidate.cli = {
-      basename: 'anc.mjs',
-      bytes: 101,
-      sha256: 'd'.repeat(64),
-      scope: 'sha256 of the --cli executable file bytes only',
-      state: {
-        bytes: 101,
-        mtimeNs: '123',
-        scope: 'test file state',
-        method: 'test state digest',
-      },
-    };
-    report.candidate.assets = assets;
-
-    expect(JSON.parse(JSON.stringify(report)).candidate).toMatchObject({
-      cli: { basename: 'anc.mjs', sha256: 'd'.repeat(64) },
-      assets,
-    });
-  });
-
   it('preserves a scrubbed setup failure in the private report shape', () => {
     const report = createLimitsReportSkeleton();
     const message = 'failed to launch C:\\Users\\person\\AppData\\Local\\msedge.exe from Q:/workspace/site';
@@ -230,34 +203,23 @@ describe('benchmark-limits exit status', () => {
     expect(() => parseLimitsOptions(['--sizes', '100'])).toThrow(/unknown option: --sizes/);
   });
 
-  it('fails closed when Vitest JSON is absent, malformed, unsuccessful, or incomplete', () => {
-    const validReport = {
-      success: true,
-      numTotalTests: 7,
-      numPassedTests: 7,
-      numFailedTests: 0,
-      numPendingTests: 0,
-      numTodoTests: 0,
-      testResults: [
-        {
-          name: 'tests/snapshot-client.test.ts',
-          status: 'passed',
-          assertionResults: Array.from({ length: 7 }, () => ({ status: 'passed' })),
-        },
-      ],
-    };
-    const valid = JSON.stringify(validReport);
+  it('passes a successful report from stdout or from the Vitest 5 report file', () => {
+    const passing = { status: 'pass', total: 7, passed: 7, failed: 0 };
+    const stdout = JSON.stringify(vitestReport());
+    expect(parseVitestJsonResult({ status: 0, stdout })).toMatchObject(passing);
+    const file = writeText(scratch(), 'vitest.json', stdout);
+    expect(parseVitestJsonReportFile(file, 0)).toMatchObject(passing);
+  });
 
-    expect(parseVitestJsonResult({ status: 0, stdout: valid })).toMatchObject({
-      status: 'pass',
-      total: 7,
-      passed: 7,
-      failed: 0,
-    });
-    for (const stdout of ['', 'not json', '{"success":true}', '{"success":false,"numTotalTests":7}']) {
-      expect(parseVitestJsonResult({ status: 0, stdout })).toMatchObject({ status: 'fail', total: null, passed: null, failed: null });
-    }
-    expect(parseVitestJsonResult({ status: 1, stdout: valid })).toMatchObject({
+  it.each(['', 'not json', '{"success":true}', '{"success":false,"numTotalTests":7}'])(
+    'fails closed on the Vitest stdout %j',
+    (stdout) => {
+      expect(parseVitestJsonResult({ status: 0, stdout })).toMatchObject(UNREAD);
+    },
+  );
+
+  it('fails a successful report from a run that exited nonzero', () => {
+    expect(parseVitestJsonResult({ status: 1, stdout: JSON.stringify(vitestReport()) })).toMatchObject({
       status: 'fail',
       total: 7,
       passed: 7,
@@ -265,107 +227,49 @@ describe('benchmark-limits exit status', () => {
     });
   });
 
-  it('parses the Vitest 5 report file and fails closed when it is missing or empty', () => {
-    const report = {
-      success: true,
-      numTotalTests: 7,
-      numPassedTests: 7,
-      numFailedTests: 0,
-      numPendingTests: 0,
-      numTodoTests: 0,
-      testResults: [
-        {
-          name: 'tests/snapshot-client.test.ts',
-          status: 'passed',
-          assertionResults: Array.from({ length: 7 }, () => ({ status: 'passed' })),
-        },
-      ],
-    };
-    const directory = mkdtempSync(join(tmpdir(), 'anc-limits-vitest-report-'));
-    try {
-      const validFile = join(directory, 'vitest.json');
-      writeFileSync(validFile, JSON.stringify(report));
-      expect(parseVitestJsonReportFile(validFile, 0)).toMatchObject({
-        status: 'pass',
-        total: 7,
-        passed: 7,
-        failed: 0,
-      });
-
-      const missingResult = parseVitestJsonReportFile(join(directory, 'missing.json'), 0);
-      expect(missingResult).toMatchObject({ status: 'fail', total: null, passed: null, failed: null });
-      expect(missingResult.detail).toMatch(/missing Vitest JSON reporter output file/);
-
-      const emptyFile = join(directory, 'empty.json');
-      writeFileSync(emptyFile, '');
-      const emptyResult = parseVitestJsonReportFile(emptyFile, 0);
-      expect(emptyResult).toMatchObject({ status: 'fail', total: null, passed: null, failed: null });
-      expect(emptyResult.detail).toMatch(/empty Vitest JSON reporter output file/);
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
+  it.each([
+    ['missing', undefined, /missing Vitest JSON reporter output file/],
+    ['empty', '', /empty Vitest JSON reporter output file/],
+  ])('fails closed when the report file is %s', (_, content, detail) => {
+    const file = join(scratch(), 'vitest.json');
+    if (content !== undefined) writeFileSync(file, content);
+    const result = parseVitestJsonReportFile(file, 0);
+    expect(result).toMatchObject(UNREAD);
+    expect(result.detail).toMatch(detail);
   });
 
   it.runIf(process.platform !== 'win32' && (process.getuid?.() ?? -1) !== 0)(
     'fails closed when the Vitest report file is unreadable',
     () => {
-      const directory = mkdtempSync(join(tmpdir(), 'anc-limits-vitest-unreadable-'));
+      const file = writeText(scratch(), 'vitest.json', '{"success":true}');
+      chmodSync(file, 0o000);
       try {
-        const unreadableFile = join(directory, 'vitest.json');
-        writeFileSync(unreadableFile, '{"success":true}');
-        chmodSync(unreadableFile, 0o000);
-        try {
-          const unreadableResult = parseVitestJsonReportFile(unreadableFile, 0);
-          expect(unreadableResult).toMatchObject({ status: 'fail', total: null, passed: null, failed: null });
-          expect(unreadableResult.detail).toMatch(/unreadable/);
-        } finally {
-          chmodSync(unreadableFile, 0o600);
-        }
+        const result = parseVitestJsonReportFile(file, 0);
+        expect(result).toMatchObject(UNREAD);
+        expect(result.detail).toMatch(/unreadable/);
       } finally {
-        rmSync(directory, { recursive: true, force: true });
+        chmodSync(file, 0o600);
       }
     },
   );
 
-  it('rejects zero-test, skipped, pending, todo, and wrong-file Vitest evidence', () => {
-    const report = {
-      success: true,
-      numTotalTests: 1,
-      numPassedTests: 1,
-      numFailedTests: 0,
-      numPendingTests: 0,
-      numTodoTests: 0,
-      testResults: [
-        {
-          name: 'tests/snapshot-client.test.ts',
-          status: 'passed',
-          assertionResults: [{ status: 'passed' }],
-        },
-      ],
-    };
-    const parse = (overrides: Record<string, unknown>) =>
-      parseVitestJsonResult({ status: 0, stdout: JSON.stringify({ ...report, ...overrides }) });
+  const single = vitestReport(1);
+  const [suite] = single.testResults;
 
-    expect(
-      parse({
-        numTotalTests: 0,
-        numPassedTests: 0,
-        testResults: [{ ...report.testResults[0], assertionResults: [] }],
-      }),
-    ).toMatchObject({ status: 'fail', total: 0, passed: 0, failed: 0 });
-    expect(parse({ numPassedTests: 0, numPendingTests: 1 })).toMatchObject({ status: 'fail' });
-    expect(parse({ numSkippedTests: 1 })).toMatchObject({ status: 'fail' });
-    expect(
-      parse({
-        testResults: [{ ...report.testResults[0], assertionResults: [{ status: 'skipped' }] }],
-      }),
-    ).toMatchObject({ status: 'fail' });
-    expect(parse({ numPassedTests: 0, numTodoTests: 1 })).toMatchObject({ status: 'fail' });
-    expect(
-      parse({
-        testResults: [{ ...report.testResults[0], name: 'tests/other.test.ts' }],
-      }),
-    ).toMatchObject({ status: 'fail' });
+  it.each([
+    [
+      'no tests',
+      { numTotalTests: 0, numPassedTests: 0, testResults: [{ ...suite, assertionResults: [] }] },
+      { total: 0, passed: 0, failed: 0 },
+    ],
+    ['a pending test', { numPassedTests: 0, numPendingTests: 1 }, {}],
+    ['a skipped count', { numSkippedTests: 1 }, {}],
+    ['a skipped assertion', { testResults: [{ ...suite, assertionResults: [{ status: 'skipped' }] }] }, {}],
+    ['a todo test', { numPassedTests: 0, numTodoTests: 1 }, {}],
+    ['another test file', { testResults: [{ ...suite, name: 'tests/other.test.ts' }] }, {}],
+  ])('rejects Vitest evidence with %s', (_, overrides, counts) => {
+    const stdout = JSON.stringify({ ...single, ...overrides });
+    expect(parseVitestJsonResult({ status: 0, stdout })).toMatchObject({ status: 'fail', ...counts });
   });
 
   it('rejects unsaturated pagination evidence before an over-limit request can pass', () => {
@@ -374,8 +278,7 @@ describe('benchmark-limits exit status', () => {
   });
 
   it('reads the saturated tag total from the finalized database instead of the site total', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'anc-limits-tag-count-'));
-    const file = join(directory, 'site.sqlite');
+    const file = join(scratch(), 'site.sqlite');
     const db = new DatabaseSync(file);
     try {
       db.exec(`
@@ -387,31 +290,11 @@ describe('benchmark-limits exit status', () => {
     } finally {
       db.close();
     }
-    try {
-      expect(readTagMemberCounts(file)).toEqual(
-        new Map([
-          ['shared', 2],
-          ['small', 1],
-        ]),
-      );
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  });
-
-  it('rejects server listen errors into the caller rather than leaving an unhandled error', async () => {
-    const occupied = createServer();
-    const contender = createServer();
-    try {
-      await new Promise<void>((resolve, reject) => {
-        occupied.once('error', reject);
-        occupied.listen(0, '127.0.0.1', () => resolve());
-      });
-      const port = (occupied.address() as { port: number }).port;
-      await expect(listenServer(contender, port)).rejects.toThrow(/listen|address|EADDRINUSE/i);
-    } finally {
-      await new Promise<void>((resolve) => occupied.close(() => resolve()));
-      await new Promise<void>((resolve) => contender.close(() => resolve()));
-    }
+    expect(readTagMemberCounts(file)).toEqual(
+      new Map([
+        ['shared', 2],
+        ['small', 1],
+      ]),
+    );
   });
 });

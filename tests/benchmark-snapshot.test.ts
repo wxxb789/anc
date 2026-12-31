@@ -1,21 +1,11 @@
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { request } from 'node:http';
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-  utimesSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, statSync, symlinkSync, utimesSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { gunzipSync } from 'node:zlib';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   assertExactEventCount,
@@ -23,11 +13,8 @@ import {
   assertExactlyOneControl,
   fieldLengthDistribution,
 } from '../scripts/benchmark-stats.ts';
-import {
-  assertCandidateIdentityStable,
-  candidateIdentity,
-  type CandidateIdentity,
-} from '../scripts/benchmark-candidate.ts';
+import { assertCandidateIdentityStable, candidateIdentity } from '../scripts/benchmark-candidate.ts';
+import { candidatePackageContext, runtimeDependencyClosure } from '../scripts/benchmark-package.ts';
 import {
   compareGraphSelection,
   compareRenderedPreview,
@@ -52,22 +39,12 @@ import {
 } from '../scripts/benchmark-workload-report.ts';
 import { parseSnapshotOptions } from '../scripts/benchmark-snapshot.ts';
 import { repositoryIdentity, type RepositoryIdentity } from '../scripts/benchmark-identity.ts';
-import { spawnNpm } from '../scripts/npm-command.ts';
 import { GLOBAL_NODE_LIMIT } from '../src/lib/graph-selection.ts';
+import { packTarball, writePackage } from './support/meta-benchmark.ts';
+import { useScratch, writeTree } from './support/scratch.ts';
 
-const scratchDirectories: string[] = [];
-
-afterEach(async () => {
-  for (const directory of scratchDirectories.splice(0)) {
-    rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  }
-});
-
-function scratch(prefix: string): string {
-  const directory = mkdtempSync(join(tmpdir(), prefix));
-  scratchDirectories.push(directory);
-  return directory;
-}
+const scratch = useScratch('anc-benchmark-snapshot-');
+afterEach(() => vi.unstubAllEnvs());
 
 function secondsFromNanoseconds(value: bigint): string {
   const text = value.toString().padStart(10, '0');
@@ -85,12 +62,36 @@ function fakeRepositoryIdentity(): RepositoryIdentity {
   };
 }
 
-function packCandidate(packageDirectory: string, destination: string): string {
-  const result = spawnNpm(['pack', '--ignore-scripts', '--pack-destination', destination], packageDirectory);
-  if (result.status !== 0 || result.error !== undefined) {
-    throw new Error(`npm pack failed: ${result.stderr || result.stdout || String(result.error)}`);
-  }
-  return join(destination, 'anc-0.1.0.tgz');
+/** A built site with the given `_headers` text. */
+function makeDist(headers: string, files: Readonly<Record<string, string>>): string {
+  const dist = scratch();
+  writeTree(dist, { _headers: headers, ...files });
+  return dist;
+}
+
+/** An installation root holding `node_modules/anc` with its CLI. */
+function installCandidate(manifest: Record<string, unknown> = {}): {
+  root: string;
+  packageDirectory: string;
+  cli: string;
+} {
+  const root = scratch();
+  const packageDirectory = writePackage(
+    join(root, 'node_modules', 'anc'),
+    { name: 'anc', version: '0.1.0', ...manifest },
+    { 'bin/anc.mjs': '#!/usr/bin/env node\n' },
+  );
+  return { root, packageDirectory, cli: join(packageDirectory, 'bin', 'anc.mjs') };
+}
+
+/** An installed dependency with one module, so a content change is visible in the digest. */
+function installDependency(
+  directory: string,
+  name: string,
+  extra: Record<string, unknown> = {},
+  version = '1.0.0',
+): string {
+  return writePackage(directory, { name, version, ...extra }, { 'index.js': `export const id = '${name}@${version}';\n` });
 }
 
 describe('snapshot benchmark correctness guards', () => {
@@ -106,58 +107,22 @@ describe('snapshot benchmark correctness guards', () => {
     expect(() => assertExactEventCount('local graph render', 2, 2)).not.toThrow();
   });
 
-  it('fails closed on incomplete measured telemetry and sample summaries', () => {
-    expect(
-      measuredReplyFailure('preview', { dispatchMs: 1, operationMs: 2, sqlMs: undefined, phases: null }),
-    ).toMatch(/non-finite sqlMs/);
-    expect(
-      measuredEventFailure('cold preview', { type: 'preview', ms: 1, operationMs: 2, sqlMs: 3, phases: null }, true),
-    ).toMatch(/no complete phases/);
-    const malformedPhases = {
-      totalMs: '10',
-      fetchMs: 4,
-      digestMs: 1,
-      wasmInitMs: 3,
-      importMs: 2,
-      wasmMemoryBytes: 8 * 1024 * 1024,
-    } as never;
-    expect(
-      measuredReplyFailure(
-        'cold preview',
-        { dispatchMs: 1, operationMs: 2, sqlMs: 3, phases: malformedPhases },
-        true,
-      ),
-    ).toMatch(/no complete phases/);
-    expect(
-      measuredEventFailure(
-        'cold preview',
-        { type: 'preview', ms: 1, operationMs: 2, sqlMs: 3, phases: malformedPhases },
-        true,
-      ),
-    ).toMatch(/no complete phases/);
-    const phasesWithText = {
-      totalMs: 10,
-      fetchMs: 4,
-      digestMs: 1,
-      wasmInitMs: 3,
-      importMs: 2,
-      wasmMemoryBytes: 8 * 1024 * 1024,
-      path: 'C:\\private\\snapshot.sqlite',
-    } as never;
-    expect(
-      measuredReplyFailure(
-        'cold preview',
-        { dispatchMs: 1, operationMs: 2, sqlMs: 3, phases: phasesWithText },
-        true,
-      ),
-    ).toMatch(/no complete phases/);
-    expect(
-      measuredEventFailure(
-        'cold preview',
-        { type: 'preview', ms: 1, operationMs: 2, sqlMs: 3, phases: phasesWithText },
-        true,
-      ),
-    ).toMatch(/no complete phases/);
+  const phases = { totalMs: 10, fetchMs: 4, digestMs: 1, wasmInitMs: 3, importMs: 2, wasmMemoryBytes: 8 * 1024 * 1024 };
+  const timing = { operationMs: 2, sqlMs: 3 };
+
+  it.each([
+    ['a missing SQL time', { operationMs: 2, sqlMs: undefined, phases: null }, false, /non-finite sqlMs/],
+    ['absent cold phases', { ...timing, phases: null }, true, /no complete phases/],
+    ['a text phase value', { ...timing, phases: { ...phases, totalMs: '10' } }, true, /no complete phases/],
+    ['an extra text field', { ...timing, phases: { ...phases, path: 'C:\\private\\snapshot.sqlite' } }, true, /no complete phases/],
+  ])('fails closed on measured telemetry with %s', (_, telemetry, requirePhases, expected) => {
+    const reply = { dispatchMs: 1, ...telemetry } as never;
+    const event = { type: 'preview', ms: 1, ...telemetry } as never;
+    expect(measuredReplyFailure('preview', reply, requirePhases)).toMatch(expected);
+    expect(measuredEventFailure('preview', event, requirePhases)).toMatch(expected);
+  });
+
+  it('fails a short sample summary', () => {
     expect(() => assertExactSampleCount('preview SQL', 2, 3)).toThrow(/expected 3 successful samples, observed 2/);
   });
 
@@ -212,49 +177,35 @@ describe('snapshot benchmark correctness guards', () => {
     ]);
   });
 
-  it('fails closed when page, Worker, or CDP telemetry cannot be read', async () => {
-    await expect(
-      collectResources(
-        {
-          evaluate: async () => {
-            throw new Error('page probe failed');
-          },
-          workers: () => [],
-        } as never,
-        'page-probe',
-        [],
-      ),
-    ).rejects.toThrow(/page-probe page resource timing failed: page probe failed/);
+  const rejecting = (message: string) => async () => Promise.reject(new Error(message));
 
-    await expect(
-      collectResources(
-        {
-          evaluate: async () => [],
-          workers: () => [
-            {
-              evaluate: async () => {
-                throw new Error('worker probe failed');
-              },
-            },
-          ],
-        } as never,
-        'worker-probe',
-        [],
-      ),
-    ).rejects.toThrow(/worker-probe worker 1 resource timing failed: worker probe failed/);
+  it.each([
+    [
+      'page',
+      { evaluate: rejecting('page probe failed'), workers: () => [] },
+      /probe page resource timing failed: page probe failed/,
+    ],
+    [
+      'Worker',
+      { evaluate: async () => [], workers: () => [{ evaluate: rejecting('worker probe failed') }] },
+      /probe worker 1 resource timing failed: worker probe failed/,
+    ],
+  ])('fails closed when %s resource telemetry cannot be read', async (_, page, expected) => {
+    await expect(collectResources(page as never, 'probe', [])).rejects.toThrow(expected);
+  });
 
-    await expect(
-      startHeapPolling({ send: async () => Promise.reject(new Error('metrics failed')) } as never).stop(),
-    ).rejects.toThrow(/Performance.getMetrics failed: metrics failed/);
-    await expect(startHeapPolling({ send: async () => ({ metrics: [] }) } as never).stop()).rejects.toThrow(
-      /returned 0 usable JSHeapUsedSize samples; need at least 2/,
-    );
-    await expect(
-      startHeapPolling({ send: async () => ({ metrics: [{ name: 'JSHeapUsedSize', value: 1234 }] }) } as never).stop(),
-    ).rejects.toThrow(/returned 1 usable JSHeapUsedSize samples; need at least 2/);
-    const polling = startHeapPolling({
-      send: async () => ({ metrics: [{ name: 'JSHeapUsedSize', value: 1234 }] }),
-    } as never);
+  const heapSample = async () => ({ metrics: [{ name: 'JSHeapUsedSize', value: 1234 }] });
+
+  it.each([
+    ['a failing CDP call', rejecting('metrics failed'), /Performance.getMetrics failed: metrics failed/],
+    ['no samples', async () => ({ metrics: [] }), /returned 0 usable JSHeapUsedSize samples; need at least 2/],
+    ['one sample', heapSample, /returned 1 usable JSHeapUsedSize samples; need at least 2/],
+  ])('fails closed on heap polling with %s', async (_, send, expected) => {
+    await expect(startHeapPolling({ send } as never).stop()).rejects.toThrow(expected);
+  });
+
+  it('reports the steady heap once polling has collected enough samples', async () => {
+    const polling = startHeapPolling({ send: heapSample } as never);
     await new Promise((resolve) => setTimeout(resolve, 110));
     await expect(polling.stop()).resolves.toMatchObject({ steadyJsHeapBytes: 1234, arrayBufferObserved: false });
   });
@@ -437,23 +388,18 @@ describe('snapshot benchmark correctness guards', () => {
   });
 
   it('includes the unique main-thread snapshot client in the dependency set', () => {
-    const dist = scratch('anc-benchmark-dependencies-');
-    mkdirSync(join(dist, 'data'), { recursive: true });
-    mkdirSync(join(dist, 'wasm'), { recursive: true });
-    mkdirSync(join(dist, '_astro'), { recursive: true });
-    mkdirSync(join(dist, 'notes', 'alpha'), { recursive: true });
-    writeFileSync(join(dist, 'data', `site.${'a'.repeat(64)}.sqlite`), 'db', 'utf8');
-    writeFileSync(join(dist, 'wasm', 'sqlite-wasm.js'), 'export default {};', 'utf8');
-    writeFileSync(join(dist, 'wasm', `sqlite3.${'b'.repeat(64)}.wasm`), 'wasm', 'utf8');
-    writeFileSync(join(dist, '_astro', 'snapshot-worker-test.js'), 'self.onmessage = () => {};', 'utf8');
-    writeFileSync(join(dist, '_astro', 'preload-test.js'), 'export const preload = true;', 'utf8');
-    writeFileSync(
-      join(dist, '_astro', 'layout-test.js'),
-      'import "./preload-test.js"; new Worker(new URL("./snapshot-worker-test.js", import.meta.url), { type: "module" });',
-      'utf8',
-    );
+    const worker = 'new Worker(new URL("./snapshot-worker-test.js", import.meta.url), { type: "module" });';
+    const dist = scratch();
+    writeTree(dist, {
+      [`data/site.${'a'.repeat(64)}.sqlite`]: 'db',
+      'wasm/sqlite-wasm.js': 'export default {};',
+      [`wasm/sqlite3.${'b'.repeat(64)}.wasm`]: 'wasm',
+      '_astro/snapshot-worker-test.js': 'self.onmessage = () => {};',
+      '_astro/preload-test.js': 'export const preload = true;',
+      '_astro/layout-test.js': `import "./preload-test.js"; ${worker}`,
+      'notes/alpha/index.html': '<script type="module" src="/_astro/layout-test.js"></script>',
+    });
     const entryHtml = join(dist, 'notes', 'alpha', 'index.html');
-    writeFileSync(entryHtml, '<script type="module" src="/_astro/layout-test.js"></script>', 'utf8');
 
     expect(dependencyFiles(dist, entryHtml).map(({ kind, path }) => ({ kind, path }))).toContainEqual({
       kind: 'snapshot-client',
@@ -532,59 +478,32 @@ describe('snapshot benchmark correctness guards', () => {
   });
 
   it('binds packaged identity to runtime dependency bytes, versions, and a nearby tarball', () => {
-    const root = scratch('anc-benchmark-candidate-');
-    const packageDirectory = join(root, 'node_modules', 'anc');
-    const dependencyDirectory = join(root, 'node_modules', 'runtime-dependency');
-    mkdirSync(join(packageDirectory, 'bin'), { recursive: true });
-    mkdirSync(dependencyDirectory, { recursive: true });
-    writeFileSync(
-      join(packageDirectory, 'package.json'),
-      JSON.stringify({
-        name: 'anc',
-        version: '0.1.0',
-        dependencies: { 'runtime-dependency': '1.0.0' },
-        optionalDependencies: { 'optional-dependency': '1.0.0' },
-        devDependencies: { 'dev-dependency': '1.0.0' },
-      }) + '\n',
-      'utf8',
-    );
-    const cli = join(packageDirectory, 'bin', 'anc.mjs');
-    writeFileSync(cli, '#!/usr/bin/env node\n', 'utf8');
-    mkdirSync(join(packageDirectory, 'src', 'pages', 'collections'), { recursive: true });
-    writeFileSync(join(packageDirectory, 'src', 'pages', 'collections', '[slug].astro'), '<h1>literal path</h1>\n', 'utf8');
-    writeFileSync(
-      join(dependencyDirectory, 'package.json'),
-      '{"name":"runtime-dependency","version":"1.0.0","dependencies":{"transitive-dependency":"1.0.0"},"peerDependencies":{"peer-dependency":"1.0.0"}}\n',
-      'utf8',
-    );
-    writeFileSync(join(dependencyDirectory, 'index.js'), 'export const runtime = true;\n', 'utf8');
-    const transitiveDirectory = join(root, 'node_modules', 'transitive-dependency');
-    mkdirSync(transitiveDirectory, { recursive: true });
-    writeFileSync(join(transitiveDirectory, 'package.json'), '{"name":"transitive-dependency","version":"1.0.0"}\n', 'utf8');
-    writeFileSync(join(transitiveDirectory, 'index.js'), 'export const transitive = true;\n', 'utf8');
-    const optionalDependencyDirectory = join(root, 'node_modules', 'optional-dependency');
-    mkdirSync(optionalDependencyDirectory, { recursive: true });
-    writeFileSync(join(optionalDependencyDirectory, 'package.json'), '{"name":"optional-dependency","version":"1.0.0"}\n', 'utf8');
-    writeFileSync(join(optionalDependencyDirectory, 'index.js'), 'export const optional = true;\n', 'utf8');
-    const peerDependencyDirectory = join(root, 'node_modules', 'peer-dependency');
-    mkdirSync(peerDependencyDirectory, { recursive: true });
-    writeFileSync(join(peerDependencyDirectory, 'package.json'), '{"name":"peer-dependency","version":"1.0.0"}\n', 'utf8');
-    writeFileSync(join(peerDependencyDirectory, 'index.js'), 'export const peer = true;\n', 'utf8');
-    const devDependencyDirectory = join(root, 'node_modules', 'dev-dependency');
-    mkdirSync(devDependencyDirectory, { recursive: true });
-    writeFileSync(join(devDependencyDirectory, 'package.json'), '{"name":"dev-dependency","version":"1.0.0"}\n', 'utf8');
-    writeFileSync(join(devDependencyDirectory, 'index.js'), 'export const dev = true;\n', 'utf8');
-    writeFileSync(join(root, 'package-lock.json'), '{"lockfileVersion":3}\n', 'utf8');
-    const tarball = packCandidate(packageDirectory, root);
+    const { root, packageDirectory, cli } = installCandidate({
+      dependencies: { 'runtime-dependency': '1.0.0' },
+      optionalDependencies: { 'optional-dependency': '1.0.0' },
+      devDependencies: { 'dev-dependency': '1.0.0' },
+    });
+    writeTree(packageDirectory, { 'src/pages/collections/[slug].astro': '<h1>literal path</h1>\n' });
+    const install = (name: string, extra?: Record<string, unknown>) =>
+      installDependency(join(root, 'node_modules', name), name, extra);
+    const runtime = install('runtime-dependency', {
+      dependencies: { 'transitive-dependency': '1.0.0' },
+      peerDependencies: { 'peer-dependency': '1.0.0' },
+    });
+    const transitive = install('transitive-dependency');
+    install('optional-dependency');
+    const peer = install('peer-dependency');
+    const dev = install('dev-dependency');
+    writeTree(root, { 'package-lock.json': '{"lockfileVersion":3}\n' });
+    const tarball = packTarball(packageDirectory, root, 'anc-0.1.0.tgz');
 
-    const dependencyFile = join(dependencyDirectory, 'index.js');
+    const dependencyFile = join(runtime, 'index.js');
     utimesSync(dependencyFile, '1700000000.000000000', '1700000000.000000000');
-    const candidate: CandidateIdentity = candidateIdentity(cli, fakeRepositoryIdentity());
-    const forwardSlashCandidate = candidateIdentity(cli.replaceAll('\\', '/'), fakeRepositoryIdentity());
-    expect(forwardSlashCandidate.installedPackage).toEqual({ name: 'anc', version: '0.1.0' });
+    // The real checkout's identity, because the drift checks below re-read it.
+    const candidate = candidateIdentity(cli, repositoryIdentity(process.cwd()));
+    expect(candidatePackageContext(cli.replaceAll('\\', '/')).installedPackage).toEqual({ name: 'anc', version: '0.1.0' });
     expect(candidate.runtime.node).toBe(process.version);
     expect(candidate.runtime.packageManager).not.toBeNull();
-    expect(candidate.runtimeDependencyTree?.files).toBeGreaterThan(3);
     expect(candidate.lockfile?.basename).toBe('package-lock.json');
     expect(candidate.tarball).toMatchObject({
       basename: 'anc-0.1.0.tgz',
@@ -595,180 +514,118 @@ describe('snapshot benchmark correctness guards', () => {
     expect(candidate.runtimeDependencyTree?.stateSha256).toMatch(/^[0-9a-f]{64}$/);
     expect(candidate.runtimeDependencyTree?.stateMethod).toMatch(/mtimeNs/);
 
-    mkdirSync(join(root, 'node_modules', '.vite', 'deps'), { recursive: true });
-    writeFileSync(join(root, 'node_modules', '.vite', 'deps', 'generated.js'), 'derived cache\n', 'utf8');
-    const withGeneratedCache = candidateIdentity(cli, fakeRepositoryIdentity());
-    expect(withGeneratedCache.runtimeDependencyTree).toEqual(candidate.runtimeDependencyTree);
+    writeTree(root, { 'node_modules/.vite/deps/generated.js': 'derived cache\n' });
+    writeTree(packageDirectory, {
+      '.astro/content.d.ts': 'generated types\n',
+      '.vite/deps/generated.js': 'package cache\n',
+      'node_modules/.vite/deps/nested.js': 'nested cache\n',
+    });
+    const withCaches = candidateIdentity(cli, fakeRepositoryIdentity());
+    expect(withCaches.runtimeDependencyTree).toEqual(candidate.runtimeDependencyTree);
+    expect(withCaches.installedPackageTree).toEqual(candidate.installedPackageTree);
 
-    mkdirSync(join(packageDirectory, '.astro'), { recursive: true });
-    mkdirSync(join(packageDirectory, '.vite', 'deps'), { recursive: true });
-    mkdirSync(join(packageDirectory, 'node_modules', '.vite', 'deps'), { recursive: true });
-    writeFileSync(join(packageDirectory, '.astro', 'content.d.ts'), 'generated types\n', 'utf8');
-    writeFileSync(join(packageDirectory, '.vite', 'deps', 'generated.js'), 'package cache\n', 'utf8');
-    writeFileSync(join(packageDirectory, 'node_modules', '.vite', 'deps', 'nested.js'), 'nested cache\n', 'utf8');
-    const withPackageCaches = candidateIdentity(cli, fakeRepositoryIdentity());
-    expect(withPackageCaches.installedPackageTree).toEqual(candidate.installedPackageTree);
-
-    const identityCandidate = candidateIdentity(cli, repositoryIdentity(process.cwd()));
     const originalDependency = readFileSync(dependencyFile);
     const originalState = statSync(dependencyFile, { bigint: true });
+    const restoreMtime = () =>
+      utimesSync(dependencyFile, secondsFromNanoseconds(originalState.atimeNs), secondsFromNanoseconds(originalState.mtimeNs));
     const mutatedDependency = Buffer.from(originalDependency);
     mutatedDependency[0] = mutatedDependency[0] === 0x65 ? 0x45 : 0x65;
+    const stable = (boundary: string, check: 'state' | 'full') => () =>
+      assertCandidateIdentityStable(candidate, cli, boundary, check);
     try {
       writeFileSync(dependencyFile, mutatedDependency);
-      expect(() => assertCandidateIdentityStable(identityCandidate, cli, 'dependency state check', 'state')).toThrow(
-        /benchmark identity drift detected at dependency state check/,
-      );
-      utimesSync(dependencyFile, secondsFromNanoseconds(originalState.atimeNs), secondsFromNanoseconds(originalState.mtimeNs));
-      expect(() => assertCandidateIdentityStable(identityCandidate, cli, 'same-size state check', 'state')).not.toThrow();
-      expect(() => assertCandidateIdentityStable(identityCandidate, cli, 'same-size full check', 'full')).toThrow(
-        /benchmark identity drift detected at same-size full check/,
-      );
+      expect(stable('dependency state check', 'state')).toThrow(/benchmark identity drift detected at dependency state check/);
+      restoreMtime();
+      expect(stable('same-size state check', 'state')).not.toThrow();
+      expect(stable('same-size full check', 'full')).toThrow(/benchmark identity drift detected at same-size full check/);
     } finally {
       writeFileSync(dependencyFile, originalDependency);
-      utimesSync(dependencyFile, secondsFromNanoseconds(originalState.atimeNs), secondsFromNanoseconds(originalState.mtimeNs));
+      restoreMtime();
     }
 
-    writeFileSync(join(devDependencyDirectory, 'index.js'), 'export const dev = false;\n', 'utf8');
-    const withChangedDevDependency = candidateIdentity(cli, fakeRepositoryIdentity());
-    expect(withChangedDevDependency.runtimeDependencyTree).toEqual(candidate.runtimeDependencyTree);
-
-    writeFileSync(join(peerDependencyDirectory, 'index.js'), 'export const peer = false;\n', 'utf8');
-    const changedPeer = candidateIdentity(cli, fakeRepositoryIdentity());
-    expect(changedPeer.runtimeDependencyTree?.sha256).not.toBe(candidate.runtimeDependencyTree?.sha256);
-
-    writeFileSync(join(dependencyDirectory, 'index.js'), 'export const runtime = false;\n', 'utf8');
-    const changed = candidateIdentity(cli, fakeRepositoryIdentity());
-    expect(changed.runtimeDependencyTree?.sha256).not.toBe(candidate.runtimeDependencyTree?.sha256);
-
-    writeFileSync(join(transitiveDirectory, 'index.js'), 'export const transitive = false;\n', 'utf8');
-    const changedTransitive = candidateIdentity(cli, fakeRepositoryIdentity());
-    expect(changedTransitive.runtimeDependencyTree?.sha256).not.toBe(changed.runtimeDependencyTree?.sha256);
+    // Which packages the closure reaches is the closure's own property; its
+    // wiring into the identity is the equality asserted here.
+    const closure = () => runtimeDependencyClosure(packageDirectory, root);
+    let previous = closure();
+    expect(candidate.runtimeDependencyTree).toEqual(previous);
+    expect(previous.files).toBe(8);
+    writeTree(dev, { 'index.js': 'export const changed = true;\n' });
+    expect(closure()).toEqual(previous);
+    for (const [kind, directory] of [['peer', peer], ['direct', runtime], ['transitive', transitive]] as const) {
+      writeTree(directory, { 'index.js': 'export const changed = true;\n' });
+      const next = closure();
+      expect(next.sha256, `a ${kind} dependency change was not seen`).not.toBe(previous.sha256);
+      previous = next;
+    }
   });
 
   it('keeps duplicate installed versions in the runtime closure', () => {
-    const root = scratch('anc-benchmark-duplicate-');
-    const packageDirectory = join(root, 'node_modules', 'anc');
-    const firstDirectory = join(root, 'node_modules', 'duplicate-dependency');
-    const parentDirectory = join(root, 'node_modules', 'nested-parent');
-    const secondDirectory = join(parentDirectory, 'node_modules', 'duplicate-dependency');
-    mkdirSync(join(packageDirectory, 'bin'), { recursive: true });
-    mkdirSync(firstDirectory, { recursive: true });
-    mkdirSync(secondDirectory, { recursive: true });
-    mkdirSync(parentDirectory, { recursive: true });
-    writeFileSync(
-      join(packageDirectory, 'package.json'),
-      '{"name":"anc","version":"0.1.0","dependencies":{"duplicate-dependency":"1.0.0","nested-parent":"1.0.0"}}\n',
-      'utf8',
-    );
-    writeFileSync(join(packageDirectory, 'bin', 'anc.mjs'), '#!/usr/bin/env node\n', 'utf8');
-    writeFileSync(join(firstDirectory, 'package.json'), '{"name":"duplicate-dependency","version":"1.0.0"}\n', 'utf8');
-    writeFileSync(join(firstDirectory, 'index.js'), 'export const version = 1;\n', 'utf8');
-    writeFileSync(
-      join(parentDirectory, 'package.json'),
-      '{"name":"nested-parent","version":"1.0.0","dependencies":{"duplicate-dependency":"2.0.0"}}\n',
-      'utf8',
-    );
-    writeFileSync(join(parentDirectory, 'index.js'), 'export const parent = true;\n', 'utf8');
-    writeFileSync(join(secondDirectory, 'package.json'), '{"name":"duplicate-dependency","version":"2.0.0"}\n', 'utf8');
-    writeFileSync(join(secondDirectory, 'index.js'), 'export const version = 2;\n', 'utf8');
-    packCandidate(packageDirectory, root);
+    const { root, packageDirectory } = installCandidate({
+      dependencies: { 'duplicate-dependency': '1.0.0', 'nested-parent': '1.0.0' },
+    });
+    const parent = join(root, 'node_modules', 'nested-parent');
+    const second = join(parent, 'node_modules', 'duplicate-dependency');
+    installDependency(join(root, 'node_modules', 'duplicate-dependency'), 'duplicate-dependency');
+    installDependency(parent, 'nested-parent', { dependencies: { 'duplicate-dependency': '2.0.0' } });
+    installDependency(second, 'duplicate-dependency', {}, '2.0.0');
 
-    const candidate = candidateIdentity(join(packageDirectory, 'bin', 'anc.mjs'), fakeRepositoryIdentity());
-    expect(candidate.runtimeDependencyTree?.files).toBe(6);
-
-    writeFileSync(join(secondDirectory, 'index.js'), 'export const version = 2.1;\n', 'utf8');
-    const changed = candidateIdentity(join(packageDirectory, 'bin', 'anc.mjs'), fakeRepositoryIdentity());
-    expect(changed.runtimeDependencyTree?.sha256).not.toBe(candidate.runtimeDependencyTree?.sha256);
+    const before = runtimeDependencyClosure(packageDirectory, root);
+    expect(before.files).toBe(6);
+    writeTree(second, { 'index.js': 'export const changed = true;\n' });
+    expect(runtimeDependencyClosure(packageDirectory, root).sha256).not.toBe(before.sha256);
   });
 
   it('follows pnpm-style package symlinks while hashing the real package root once', () => {
-    const root = scratch('anc-benchmark-pnpm-');
-    const packageDirectory = join(root, 'node_modules', 'anc');
-    const virtualDirectory = join(root, 'node_modules', '.pnpm', 'runtime-dependency@1.0.0', 'node_modules', 'runtime-dependency');
-    const transitiveVirtualDirectory = join(root, 'node_modules', '.pnpm', 'transitive-dependency@1.0.0', 'node_modules', 'transitive-dependency');
-    mkdirSync(join(packageDirectory, 'bin'), { recursive: true });
-    mkdirSync(virtualDirectory, { recursive: true });
-    mkdirSync(transitiveVirtualDirectory, { recursive: true });
-    mkdirSync(join(virtualDirectory, 'node_modules'), { recursive: true });
-    mkdirSync(join(root, 'node_modules'), { recursive: true });
-    symlinkSync(virtualDirectory, join(root, 'node_modules', 'runtime-dependency'), 'junction');
-    symlinkSync(transitiveVirtualDirectory, join(virtualDirectory, 'node_modules', 'transitive-dependency'), 'junction');
-    writeFileSync(
-      join(packageDirectory, 'package.json'),
-      '{"name":"anc","version":"0.1.0","dependencies":{"runtime-dependency":"1.0.0"}}\n',
-      'utf8',
-    );
-    writeFileSync(join(packageDirectory, 'bin', 'anc.mjs'), '#!/usr/bin/env node\n', 'utf8');
-    writeFileSync(
-      join(virtualDirectory, 'package.json'),
-      '{"name":"runtime-dependency","version":"1.0.0","dependencies":{"transitive-dependency":"1.0.0"}}\n',
-      'utf8',
-    );
-    writeFileSync(join(virtualDirectory, 'index.js'), 'export const runtime = true;\n', 'utf8');
-    writeFileSync(join(transitiveVirtualDirectory, 'package.json'), '{"name":"transitive-dependency","version":"1.0.0"}\n', 'utf8');
-    writeFileSync(join(transitiveVirtualDirectory, 'index.js'), 'export const transitive = true;\n', 'utf8');
-    packCandidate(packageDirectory, root);
+    const { root, packageDirectory } = installCandidate({ dependencies: { 'runtime-dependency': '1.0.0' } });
+    const virtual = (name: string) => join(root, 'node_modules', '.pnpm', `${name}@1.0.0`, 'node_modules', name);
+    const runtime = installDependency(virtual('runtime-dependency'), 'runtime-dependency', {
+      dependencies: { 'transitive-dependency': '1.0.0' },
+    });
+    const transitive = installDependency(virtual('transitive-dependency'), 'transitive-dependency');
+    mkdirSync(join(runtime, 'node_modules'), { recursive: true });
+    symlinkSync(runtime, join(root, 'node_modules', 'runtime-dependency'), 'junction');
+    symlinkSync(transitive, join(runtime, 'node_modules', 'transitive-dependency'), 'junction');
 
-    const candidate = candidateIdentity(join(packageDirectory, 'bin', 'anc.mjs'), fakeRepositoryIdentity());
-    expect(candidate.runtimeDependencyTree?.files).toBe(4);
-    mkdirSync(join(virtualDirectory, '.cache'), { recursive: true });
-    writeFileSync(join(virtualDirectory, '.cache', 'generated.js'), 'cache\n', 'utf8');
-    expect(candidateIdentity(join(packageDirectory, 'bin', 'anc.mjs'), fakeRepositoryIdentity()).runtimeDependencyTree).toEqual(
-      candidate.runtimeDependencyTree,
-    );
+    const before = runtimeDependencyClosure(packageDirectory, root);
+    expect(before.files).toBe(4);
+    writeTree(runtime, { '.cache/generated.js': 'cache\n' });
+    expect(runtimeDependencyClosure(packageDirectory, root)).toEqual(before);
   });
 
   it('fails closed when a required runtime dependency is missing', () => {
-    const root = scratch('anc-benchmark-required-dependency-');
-    const packageDirectory = join(root, 'node_modules', 'anc');
-    mkdirSync(join(packageDirectory, 'bin'), { recursive: true });
-    writeFileSync(
-      join(packageDirectory, 'package.json'),
-      '{"name":"anc","version":"0.1.0","dependencies":{"missing-runtime":"1.0.0"},"optionalDependencies":{"missing-optional":"1.0.0"},"peerDependencies":{"missing-peer":"1.0.0"}}\n',
-      'utf8',
-    );
-    const cli = join(packageDirectory, 'bin', 'anc.mjs');
-    writeFileSync(cli, '#!/usr/bin/env node\n', 'utf8');
-    packCandidate(packageDirectory, root);
+    const { cli } = installCandidate({
+      dependencies: { 'missing-runtime': '1.0.0' },
+      optionalDependencies: { 'missing-optional': '1.0.0' },
+      peerDependencies: { 'missing-peer': '1.0.0' },
+    });
 
+    // The closure is walked before the tarball lookup, so no archive is needed.
     expect(() => candidateIdentity(cli, fakeRepositoryIdentity())).toThrow(
       /required runtime dependency is missing: missing-runtime/,
     );
   });
 
   it('rejects unrelated or missing packaged tarballs instead of binding false provenance', () => {
-    const root = scratch('anc-benchmark-tarball-identity-');
-    const packageDirectory = join(root, 'node_modules', 'anc');
-    mkdirSync(join(packageDirectory, 'bin'), { recursive: true });
-    writeFileSync(join(packageDirectory, 'package.json'), '{"name":"anc","version":"0.1.0"}\n', 'utf8');
-    const cli = join(packageDirectory, 'bin', 'anc.mjs');
-    writeFileSync(cli, '#!/usr/bin/env node\n', 'utf8');
-    const tarball = packCandidate(packageDirectory, root);
-    const previous = process.env['ANC_BENCHMARK_TARBALL'];
-    try {
-      writeFileSync(tarball, 'unrelated archive bytes\n', 'utf8');
-      process.env['ANC_BENCHMARK_TARBALL'] = tarball;
-      expect(() => candidateIdentity(cli, fakeRepositoryIdentity())).toThrow(/could not inspect candidate tarball/);
-      rmSync(tarball);
-      expect(() => candidateIdentity(cli, fakeRepositoryIdentity())).toThrow(/requires tarball anc-0\.1\.0\.tgz/);
-    } finally {
-      if (previous === undefined) delete process.env['ANC_BENCHMARK_TARBALL'];
-      else process.env['ANC_BENCHMARK_TARBALL'] = previous;
-    }
+    const { root, cli } = installCandidate();
+    const tarball = join(root, 'anc-0.1.0.tgz');
+    vi.stubEnv('ANC_BENCHMARK_TARBALL', tarball);
+
+    writeFileSync(tarball, 'unrelated archive bytes\n', 'utf8');
+    expect(() => candidateIdentity(cli, fakeRepositoryIdentity())).toThrow(/could not inspect candidate tarball/);
+    rmSync(tarball);
+    expect(() => candidateIdentity(cli, fakeRepositoryIdentity())).toThrow(/requires tarball anc-0\.1\.0\.tgz/);
   });
 });
 
 describe('snapshot benchmark static server', () => {
+  const REVALIDATE = '/*\n  Cache-Control: public, max-age=0\n';
+
   it('serves identity, gzip, and revalidation responses with matching records', async () => {
-    const dist = scratch('anc-benchmark-server-semantics-');
     const body = 'static server transfer semantics\n'.repeat(64);
-    writeFileSync(
-      join(dist, '_headers'),
+    const dist = makeDist(
       '/*\n  Cache-Control: public, max-age=0\n/asset.txt\n  Cache-Control: public, max-age=31536000, immutable\n',
-      'utf8',
+      { 'asset.txt': body },
     );
-    writeFileSync(join(dist, 'asset.txt'), body, 'utf8');
 
     const server = await startStaticServer(dist);
     try {
@@ -843,9 +700,7 @@ describe('snapshot benchmark static server', () => {
   });
 
   it('preserves request start/end offsets and routes listen errors to rejection', async () => {
-    const dist = scratch('anc-benchmark-server-');
-    writeFileSync(join(dist, '_headers'), '/*\n  Cache-Control: public, max-age=0\n', 'utf8');
-    writeFileSync(join(dist, 'index.html'), '<!doctype html><title>ok</title>\n', 'utf8');
+    const dist = makeDist(REVALIDATE, { 'index.html': '<!doctype html><title>ok</title>\n' });
 
     const server = await startStaticServer(dist, { port: 0, responseDelayMs: 20 });
     try {
@@ -865,9 +720,7 @@ describe('snapshot benchmark static server', () => {
   });
 
   it('records an aborted close separately when finish never fires', async () => {
-    const dist = scratch('anc-benchmark-server-abort-');
-    writeFileSync(join(dist, '_headers'), '/*\n  Cache-Control: public, max-age=0\n', 'utf8');
-    writeFileSync(join(dist, 'index.html'), '<!doctype html><title>slow</title>\n', 'utf8');
+    const dist = makeDist(REVALIDATE, { 'index.html': '<!doctype html><title>slow</title>\n' });
 
     const server = await startStaticServer(dist, { port: 0, responseDelayMs: 100 });
     try {

@@ -5,7 +5,7 @@
 
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -36,53 +36,53 @@ import {
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
-function scratch(prefix: string): string {
-  return mkdtempSync(join(tmpdir(), prefix));
+/** Run `body` in a fresh temporary directory and remove it, retrying while Windows holds a handle. */
+async function withScratch(prefix: string, body: (directory: string) => unknown): Promise<void> {
+  const directory = mkdtempSync(join(tmpdir(), prefix));
+  try {
+    await body(directory);
+  } finally {
+    rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
 }
 
-test('a Windows check resolves PATHEXT shims instead of a bare name or a guessed .exe', () => {
-  const directory = scratch('anc-harness-path-');
-  try {
-    const write = (name: string): void => writeFileSync(join(directory, name), '', 'utf8');
-    write('probe');
-    write('probe.cmd');
-    write('tool.exe');
-    write('tool.cmd');
+async function git(cwd: string, ...args: string[]): Promise<void> {
+  const outcome = await runCommand({ command: ['git', ...args], cwd, timeoutMs: 60_000 });
+  assert.equal(outcome.status, 0, `git ${args.join(' ')} failed:\n${outcome.output}`);
+}
+
+function write(root: string, files: Readonly<Record<string, string>>): void {
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, name)), { recursive: true });
+    writeFileSync(join(root, name), text, 'utf8');
+  }
+}
+
+test('a Windows check resolves PATHEXT shims instead of a bare name or a guessed .exe', () =>
+  withScratch('anc-harness-path-', (directory) => {
+    write(directory, { probe: '', 'probe.cmd': '', 'tool.exe': '', 'tool.cmd': '', 'MixedCase.CMD': '' });
     chmodSync(join(directory, 'probe'), 0o755);
     mkdirSync(join(directory, 'folder.cmd'));
-    write('MixedCase.CMD');
 
-    assert.deepEqual(
-      resolveExecutable('probe', { platform: 'win32', env: { Path: directory, PATHEXT: '.EXE;.CMD' } }),
-      { path: join(directory, 'probe.cmd'), kind: 'shim' },
-    );
-    assert.deepEqual(
-      resolveExecutable('tool', { platform: 'win32', env: { Path: directory, PATHEXT: '.EXE;.CMD' } }),
-      { path: join(directory, 'tool.exe'), kind: 'native' },
-    );
-    assert.deepEqual(
-      resolveExecutable('probe', { platform: 'win32', env: { path: directory, pathext: '.CMD' } }),
-      { path: join(directory, 'probe.cmd'), kind: 'shim' },
-    );
-    assert.deepEqual(
-      resolveExecutable('probe', { platform: 'win32', env: { Path: `"${directory}"`, PATHEXT: '.CMD' } }),
-      { path: join(directory, 'probe.cmd'), kind: 'shim' },
-    );
-    assert.equal(resolveExecutable('missing', { platform: 'win32', env: { Path: directory, PATHEXT: '.CMD' } }), undefined);
-    assert.equal(resolveExecutable('folder', { platform: 'win32', env: { Path: directory, PATHEXT: '.CMD' } }), undefined);
-    assert.deepEqual(
-      resolveExecutable('mixedcase', { platform: 'win32', env: { Path: directory, PATHEXT: '.CMD' } }),
-      { path: join(directory, 'MixedCase.CMD'), kind: 'shim' },
-    );
+    const win32 = (name: string, env: NodeJS.ProcessEnv = { Path: directory, PATHEXT: '.CMD' }) =>
+      resolveExecutable(name, { platform: 'win32', env });
+    const shim = (file: string) => ({ path: join(directory, file), kind: 'shim' });
+
+    assert.deepEqual(win32('probe', { Path: directory, PATHEXT: '.EXE;.CMD' }), shim('probe.cmd'));
+    assert.deepEqual(win32('tool', { Path: directory, PATHEXT: '.EXE;.CMD' }), {
+      path: join(directory, 'tool.exe'),
+      kind: 'native',
+    });
+    assert.deepEqual(win32('probe', { path: directory, pathext: '.CMD' }), shim('probe.cmd'));
+    assert.deepEqual(win32('probe', { Path: `"${directory}"`, PATHEXT: '.CMD' }), shim('probe.cmd'));
+    assert.deepEqual(win32('mixedcase'), shim('MixedCase.CMD'));
+    for (const absent of ['missing', 'folder']) assert.equal(win32(absent), undefined, absent);
     const posix = resolveExecutable('probe', { platform: 'linux', env: { PATH: directory } });
     assert.equal(posix?.kind, 'native');
     assert.equal(posix?.path.split(/[\\/]/).at(-1), 'probe');
     assert.deepEqual(splitSearchPath('/usr/local/bin:/usr/bin', 'linux'), ['/usr/local/bin', '/usr/bin']);
     assert.deepEqual(splitSearchPath('"C:\\Program Files\\tool";C:\\bin', 'win32'), ['C:\\Program Files\\tool', 'C:\\bin']);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
+  }));
 
 test('a .cmd shim refuses cmd.exe metacharacters and quotes spaces and ,;= delimiters', () => {
   assert.doesNotThrow(() => assertCmdSafeArguments(['run', 'lint', '--max-warnings', '0', 'a,b;c=d']));
@@ -93,12 +93,16 @@ test('a .cmd shim refuses cmd.exe metacharacters and quotes spaces and ,;= delim
       UnsafeShimArgumentsError,
     );
   }
-  assert.equal(quoteForCmd('plain'), 'plain');
-  assert.equal(quoteForCmd(''), '""');
-  assert.equal(quoteForCmd('with space'), '"with space"');
-  assert.equal(quoteForCmd('a,b'), '"a,b"');
-  assert.equal(quoteForCmd('a;b'), '"a;b"');
-  assert.equal(quoteForCmd('a=b'), '"a=b"');
+  for (const [argument, quoted] of [
+    ['plain', 'plain'],
+    ['', '""'],
+    ['with space', '"with space"'],
+    ['a,b', '"a,b"'],
+    ['a;b', '"a;b"'],
+    ['a=b', '"a=b"'],
+  ] as const) {
+    assert.equal(quoteForCmd(argument), quoted, JSON.stringify(argument));
+  }
 
   const emptyArgInvocation = buildInvocation(
     { path: 'C:\\tools\\tool.cmd', kind: 'shim' },
@@ -109,9 +113,8 @@ test('a .cmd shim refuses cmd.exe metacharacters and quotes spaces and ,;= delim
   assert.equal(emptyArgInvocation.args[3], '"C:\\tools\\tool.cmd "" plain"');
 });
 
-test('a .cmd shim runs with spaces and ,;= delimiters in its path and argument', { timeout: 60_000 }, () => {
-  const parent = scratch('anc-harness-cmd-');
-  try {
+test('a .cmd shim runs with spaces and ,;= delimiters in its path and argument', { timeout: 60_000 }, () =>
+  withScratch('anc-harness-cmd-', (parent) => {
     const directory = join(parent, 'probe with space');
     mkdirSync(directory, { recursive: true });
     const shim = join(directory, 'echo-probe.cmd');
@@ -136,10 +139,7 @@ test('a .cmd shim runs with spaces and ,;= delimiters in its path and argument',
     assert.equal(outcome.status, 0, `the shim failed:\n${outcome.output}`);
     assert.match(outcome.output, /hello world/);
     assert.match(outcome.output, /k=v,x;y/);
-  } finally {
-    rmSync(parent, { recursive: true, force: true });
-  }
-});
+  }));
 
 test('the packaged smoke resolves Node rather than the harness interpreter', { timeout: 60_000 }, () => {
   const node = productNode();
@@ -206,38 +206,25 @@ test('runCommand reports truncation and preserves full output when maxOutputByte
   assert.match(full.output, /\nTAIL\n$/);
 });
 
-test('the eol check catches a CRLF index entry, tolerates LF, and fails closed on truncation', { timeout: 60_000 }, async () => {
-  const repository = scratch('anc-harness-eol-');
-  try {
-    const git = async (args: string[]): Promise<void> => {
-      const outcome = await runCommand({ command: ['git', ...args], cwd: repository, timeoutMs: 60_000 });
-      assert.equal(outcome.status, 0, `git ${args.join(' ')} failed:\n${outcome.output}`);
-    };
-    await git(['init', '-q']);
-    writeFileSync(join(repository, '.gitattributes'), '* -text\n', 'utf8');
-    writeFileSync(join(repository, 'crlf.txt'), 'first\r\nsecond\r\n', 'utf8');
-    await git(['add', '-A']);
+test('the eol check catches a CRLF index entry, tolerates LF, and fails closed on truncation', { timeout: 60_000 }, () =>
+  withScratch('anc-harness-eol-', async (repository) => {
+    await git(repository, 'init', '-q');
+    write(repository, { '.gitattributes': '* -text\n', 'crlf.txt': 'first\r\nsecond\r\n' });
+    await git(repository, 'add', '-A');
 
     const failing = await findLineEndingViolations(repository);
     assert.ok(failing.trackedFiles >= 2);
     assert.ok(failing.violations.some((violation) => violation.includes('crlf.txt')));
 
-    await assert.rejects(
-      () => findLineEndingViolations(repository, { maxOutputBytes: 10 }),
-      /truncated/i,
-    );
+    await assert.rejects(() => findLineEndingViolations(repository, { maxOutputBytes: 10 }), /truncated/i);
 
-    writeFileSync(join(repository, 'crlf.txt'), 'first\nsecond\n', 'utf8');
-    await git(['add', '-A']);
+    write(repository, { 'crlf.txt': 'first\nsecond\n' });
+    await git(repository, 'add', '-A');
     assert.deepEqual((await findLineEndingViolations(repository)).violations, []);
-  } finally {
-    rmSync(repository, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  }
-});
+  }));
 
-test('lockfile-hygiene rejects corporate mirrors, sha1- hashes, non-npmjs tarballs, and missing lockfiles', () => {
-  const dir = scratch('anc-harness-lock-');
-  try {
+test('lockfile-hygiene rejects corporate mirrors, sha1- hashes, non-npmjs tarballs, and missing lockfiles', () =>
+  withScratch('anc-harness-lock-', (dir) => {
     assert.throws(() => scanLockfileHygiene(dir), /no committed lockfile/);
     writeFileSync(
       join(dir, 'pnpm-lock.yaml'),
@@ -280,33 +267,31 @@ test('lockfile-hygiene rejects corporate mirrors, sha1- hashes, non-npmjs tarbal
     );
     const bad = scanLockfileHygiene(dir);
     assert.equal(bad.filesScanned, 1);
-    assert.ok(bad.violations.some((v) => v.includes('visualstudio.com')));
-    assert.ok(bad.violations.some((v) => v.includes('pkgs.dev.azure.com')));
-    assert.ok(bad.violations.some((v) => v.includes('(dev.azure.com)')));
-    assert.ok(bad.violations.some((v) => v.includes('packagefeedproxy')));
-    assert.ok(bad.violations.some((v) => v.includes('ms-feed')));
-    assert.ok(bad.violations.some((v) => v.includes('sha1-')));
-    assert.ok(bad.violations.some((v) => v.includes('evil.example/foo.tgz')));
-    assert.ok(bad.violations.some((v) => v.includes('evil.example/bar.tgz')));
-    assert.ok(bad.violations.some((v) => v.includes('evil.example.org/pkg.tgz')));
-    assert.ok(bad.violations.some((v) => v.includes('mirror.example.net/multiline.tgz')));
-    assert.ok(!bad.violations.some((v) => v.includes('ok-block-1.0.0.tgz')));
-    assert.ok(!bad.violations.some((v) => v.includes('ok-flow-1.0.0.tgz')));
-    assert.ok(!bad.violations.some((v) => v.includes('/multiline-ok/-/ok-1.0.0.tgz')));
+    for (const refused of [
+      'visualstudio.com',
+      'pkgs.dev.azure.com',
+      '(dev.azure.com)',
+      'packagefeedproxy',
+      'ms-feed',
+      'sha1-',
+      'evil.example/foo.tgz',
+      'evil.example/bar.tgz',
+      'evil.example.org/pkg.tgz',
+      'mirror.example.net/multiline.tgz',
+    ]) {
+      assert.ok(bad.violations.some((v) => v.includes(refused)), `${refused} was not reported`);
+    }
+    for (const allowed of ['ok-block-1.0.0.tgz', 'ok-flow-1.0.0.tgz', '/multiline-ok/-/ok-1.0.0.tgz']) {
+      assert.ok(!bad.violations.some((v) => v.includes(allowed)), `${allowed} was reported`);
+    }
 
     // Invalid YAML must fail closed rather than silently skipping tarball inspection.
     writeFileSync(join(dir, 'pnpm-lock.yaml'), 'packages:\n  bad: [unterminated\n', 'utf8');
     assert.throws(() => scanLockfileHygiene(dir), /failed to parse pnpm-lock\.yaml/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
+  }));
 
-test('gitleaks check stages git ls-files, skips gitignored secrets, fails on 0 files/escaping symlinks, and redacts findings', { timeout: 60_000 }, async () => {
-  const dir = scratch('anc-harness-gitleaks-');
-  const outside = scratch('anc-harness-outside-');
-  const stage = scratch('anc-harness-stage-');
-  try {
+test('gitleaks check stages git ls-files, skips gitignored secrets, fails on 0 files/escaping symlinks, and redacts findings', { timeout: 60_000 }, () =>
+  withScratch('anc-harness-gitleaks-', (dir) => withScratch('anc-harness-outside-', (outside) => withScratch('anc-harness-stage-', async (stage) => {
     const missingCfg = await runRepoGitleaks(dir, { env: { PATH: '' } });
     assert.equal(missingCfg.status, 'FAIL');
     assert.match(missingCfg.detail, /\.gitleaks\.toml/);
@@ -319,11 +304,7 @@ test('gitleaks check stages git ls-files, skips gitignored secrets, fails on 0 f
     assert.equal(ciMissingBin.status, 'FAIL');
     assert.match(ciMissingBin.detail, /CI=true/);
 
-    const git = async (args: string[]): Promise<void> => {
-      const res = await runCommand({ command: ['git', ...args], cwd: dir, timeoutMs: 30_000 });
-      assert.equal(res.status, 0, res.output);
-    };
-    await git(['init', '-q']);
+    await git(dir, 'init', '-q');
     writeFileSync(join(dir, '.gitignore'), 'ignored-secret.txt\n', 'utf8');
     const secret = 'ghp_4fJ9xQ2mN7vL5sT8yR1cW6kP3dH0bA9eZ7uC';
     writeFileSync(join(dir, 'ignored-secret.txt'), `token=${secret}\n`, 'utf8');
@@ -345,13 +326,10 @@ test('gitleaks check stages git ls-files, skips gitignored secrets, fails on 0 f
       symlinkCreated = true;
     } catch { /* Windows without Developer Mode */ }
     if (symlinkCreated) {
-      const escStage = scratch('anc-harness-stage-esc-');
-      try {
+      await withScratch('anc-harness-stage-esc-', async (escStage) => {
         const escaped = await stageRepoFilesForGitleaks(dir, escStage);
         assert.ok(escaped.escapedSymlinks.includes('escape-link.txt'));
-      } finally {
-        rmSync(escStage, { recursive: true, force: true });
-      }
+      });
       rmSync(join(dir, 'escape-link.txt'), { force: true });
     }
 
@@ -360,18 +338,13 @@ test('gitleaks check stages git ls-files, skips gitignored secrets, fails on 0 f
       assert.equal(cleanOutcome.status, 'PASS', cleanOutcome.output ?? cleanOutcome.detail);
 
       // Empty repo (0 tracked/unignored files) must fail closed.
-      const emptyRepo = scratch('anc-harness-gitleaks-empty-');
-      try {
-        const initEmpty = await runCommand({ command: ['git', 'init', '-q'], cwd: emptyRepo, timeoutMs: 30_000 });
-        assert.equal(initEmpty.status, 0);
-        writeFileSync(join(emptyRepo, '.gitleaks.toml'), '[extend]\nuseDefault = true\n', 'utf8');
-        writeFileSync(join(emptyRepo, '.gitignore'), '*\n', 'utf8');
+      await withScratch('anc-harness-gitleaks-empty-', async (emptyRepo) => {
+        await git(emptyRepo, 'init', '-q');
+        write(emptyRepo, { '.gitleaks.toml': '[extend]\nuseDefault = true\n', '.gitignore': '*\n' });
         const emptyOutcome = await runRepoGitleaks(emptyRepo);
         assert.equal(emptyOutcome.status, 'FAIL');
         assert.match(emptyOutcome.detail, /0 files/);
-      } finally {
-        rmSync(emptyRepo, { recursive: true, force: true });
-      }
+      });
 
       // Tracked leak must fail with redacted diagnostics naming rule & file, never the secret.
       writeFileSync(join(dir, 'leaked.txt'), `token=${secret}\n`, 'utf8');
@@ -381,34 +354,30 @@ test('gitleaks check stages git ls-files, skips gitignored secrets, fails on 0 f
       assert.ok((leakOutcome.output ?? '').includes('leaked.txt'), `expected filename in output, got: ${leakOutcome.output}`);
       assert.ok(!(leakOutcome.output ?? '').includes(secret), 'secret leaked into diagnostics');
     }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-    rmSync(outside, { recursive: true, force: true });
-    rmSync(stage, { recursive: true, force: true });
-  }
-});
+  }))));
 
 test('install-gitleaks.ts resolves targets, checks SHA-256, probes safely, and uses System32 tar.exe on Windows', () => {
-  assert.equal(resolveTarget('linux', 'x64').archive, 'gitleaks_8.30.1_linux_x64.tar.gz');
-  assert.equal(resolveTarget('linux', 'arm64').archive, 'gitleaks_8.30.1_linux_arm64.tar.gz');
-  assert.equal(resolveTarget('win32', 'x64').archive, 'gitleaks_8.30.1_windows_x64.zip');
-  assert.equal(resolveTarget('win32', 'arm64').archive, 'gitleaks_8.30.1_windows_arm64.zip');
+  for (const [platform, arch, suffix] of [
+    ['linux', 'x64', 'linux_x64.tar.gz'],
+    ['linux', 'arm64', 'linux_arm64.tar.gz'],
+    ['win32', 'x64', 'windows_x64.zip'],
+    ['win32', 'arm64', 'windows_arm64.zip'],
+  ] as const) {
+    assert.equal(resolveTarget(platform, arch).archive, `gitleaks_8.30.1_${suffix}`);
+  }
   assert.throws(() => resolveTarget('freebsd', 'x64'), /does not support/);
 
   assert.equal(tarExecutable('linux', {}), 'tar');
   assert.equal(tarExecutable('win32', { SystemRoot: 'C:\\Windows' }), join('C:\\Windows', 'System32', 'tar.exe'));
   assert.equal(probeVersion(join(ROOT, 'definitely-missing-gitleaks-bin')), undefined);
 
-  const dir = scratch('anc-harness-gl-inst-');
-  try {
+  return withScratch('anc-harness-gl-inst-', (dir) => {
     const file = join(dir, 'payload.bin');
     writeFileSync(file, 'abc', 'utf8');
     const expected = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
     assert.doesNotThrow(() => verifyChecksum(file, expected));
     assert.throws(() => verifyChecksum(file, '0'.repeat(64)), /checksum mismatch/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  });
 });
 
 test('source-loc fails on >1,000 LOC hand-written files and skips generated/excluded files', { timeout: 60_000 }, async () => {
@@ -421,35 +390,29 @@ test('source-loc fails on >1,000 LOC hand-written files and skips generated/excl
   assert.equal(isExcludedSourcePath('src/types.generated.ts'), true);
   assert.equal(isExcludedSourcePath('pnpm-lock.yaml'), true);
 
-  const repository = scratch('anc-harness-loc-');
-  try {
-    const git = async (args: string[]): Promise<void> => {
-      const outcome = await runCommand({ command: ['git', ...args], cwd: repository, timeoutMs: 60_000 });
-      assert.equal(outcome.status, 0, `git ${args.join(' ')} failed:\n${outcome.output}`);
-    };
-    await git(['init', '-q']);
-    mkdirSync(join(repository, 'src'), { recursive: true });
-    mkdirSync(join(repository, 'dist'), { recursive: true });
-    mkdirSync(join(repository, 'example'), { recursive: true });
+  await withScratch('anc-harness-loc-', async (repository) => {
+    await git(repository, 'init', '-q');
 
     const overLimit = `${'const x = 1;\n'.repeat(MAX_SOURCE_LOC + 1)}`;
     const atLimit = `${'const x = 1;\n'.repeat(MAX_SOURCE_LOC)}`;
     const generatedWithHeader = `// @generated by tool\n${overLimit}`;
 
-    writeFileSync(join(repository, 'src', 'ok.ts'), atLimit, 'utf8');
-    writeFileSync(join(repository, 'src', 'gen.generated.ts'), overLimit, 'utf8');
-    writeFileSync(join(repository, 'src', 'header-gen.ts'), generatedWithHeader, 'utf8');
-    writeFileSync(join(repository, 'dist', 'bundle.js'), overLimit, 'utf8');
-    writeFileSync(join(repository, 'example', 'demo.ts'), overLimit, 'utf8');
-    writeFileSync(join(repository, 'pnpm-lock.yaml'), overLimit, 'utf8');
-    await git(['add', '-A']);
+    write(repository, {
+      'src/ok.ts': atLimit,
+      'src/gen.generated.ts': overLimit,
+      'src/header-gen.ts': generatedWithHeader,
+      'dist/bundle.js': overLimit,
+      'example/demo.ts': overLimit,
+      'pnpm-lock.yaml': overLimit,
+    });
+    await git(repository, 'add', '-A');
 
     const passing = await findSourceLocViolations(repository);
     assert.equal(passing.filesScanned, 1);
     assert.deepEqual(passing.violations, []);
 
-    writeFileSync(join(repository, 'src', 'oversized.ts'), overLimit, 'utf8');
-    await git(['add', '-A']);
+    write(repository, { 'src/oversized.ts': overLimit });
+    await git(repository, 'add', '-A');
 
     const failing = await findSourceLocViolations(repository);
     assert.equal(failing.filesScanned, 2);
@@ -461,7 +424,5 @@ test('source-loc fails on >1,000 LOC hand-written files and skips generated/excl
       () => findSourceLocViolations(repository, { maxOutputBytes: 10 }),
       /truncated/i,
     );
-  } finally {
-    rmSync(repository, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  }
+  });
 });
