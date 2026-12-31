@@ -685,7 +685,7 @@ test('unexpected wasm, source maps, and private build files fail by count with t
     // Journal siblings of the bound snapshot are unexpected members in their
     // own right: a `-wal`/`-shm` pair means a WAL database, and the accepted
     // artifact is exactly one rollback-journal file. The scanners refuse a WAL
-    // header inside the database itself (`tests/snapshot-rows.test.ts` and
+    // header inside the database itself (`tests/database-residue.test.ts` and
     // `tests/secret-scan-database.test.ts`); this is the sibling-file half —
     // output that carried the sidecars must fail inventory even when the main
     // file still looks like a snapshot.
