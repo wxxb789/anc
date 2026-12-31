@@ -118,14 +118,14 @@ test('a residue-scan failure leaves the prior output byte-identical', () => {
   assertResidueFailure(residueOverPrevious);
 });
 
-test('a pre-render content failure leaves the prior output byte-identical', () => {
+test('a pre-render content failure leaves the prior output byte-identical', async () => {
   const out = join(good, 'out');
   const before = treeDigest(out);
   // Malformed YAML in the block that may carry `publish: false`: the producer
   // refuses while discovery reads the corpus, so nothing later runs.
   writeText(good, 'trigger.md', '---\ntitle: [unclosed\n---\n\n# Trigger\n\nBody.\n');
 
-  const failed = runAnc(good, ['build', '--release', '--out', 'out'], { env: gitEnv() });
+  const failed = await runAncAsync(good, ['build', '--release', '--out', 'out'], { env: gitEnv() });
   assertPreserved(failed, out, before, 'a malformed-frontmatter build');
   assert.match(failed.stderr, /malformed YAML frontmatter/, 'the build did not fail at the frontmatter parse');
   assert.match(failed.stdout, /discovery did not finish/, 'the run reached past discovery');

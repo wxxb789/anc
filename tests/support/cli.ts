@@ -1,6 +1,12 @@
 /**
- * Spawn the shipped `bin/anc.mjs` the way a user does, and capture the refusals
+ * Run the shipped `bin/anc.mjs` the way a user does, and capture the refusals
  * the in-process producers throw.
+ *
+ * {@link runAncAsync} is served by a warm host (`warm-cli-host.ts`) that keeps
+ * Astro imported between runs; `tests/warm-cli.test.ts` holds it to a cold
+ * spawn's bytes. It spawns the binary itself when the spawn is the subject:
+ * `cold`, a `preload`, or `preview`, which never returns. {@link runAnc} and
+ * {@link spawnAnc} always spawn, so build through {@link runAncAsync}.
  */
 
 import assert from 'node:assert/strict';
@@ -9,6 +15,7 @@ import { once } from 'node:events';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import type { BuildFailure } from '../../scripts/write-report.ts';
+import { requestWarm, WARM_SOCKET_VARIABLE } from './warm-cli.ts';
 
 export const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 export const BINARY = fileURLToPath(new URL('bin/anc.mjs', new URL('../../', import.meta.url)));
@@ -20,6 +27,8 @@ export interface CliOptions {
   timeoutMs?: number;
   /** A module file path loaded with `node --import` before the binary. */
   preload?: string;
+  /** Spawn the binary: the gate is about a fresh process, not only its output. */
+  cold?: boolean;
 }
 
 export interface CliResult {
@@ -61,6 +70,17 @@ export function spawnAnc(cwd: string, args: readonly string[], options: CliOptio
 
 /** {@link runAnc} without blocking the event loop, so in-process fakes keep serving. */
 export async function runAncAsync(cwd: string, args: readonly string[], options: CliOptions = {}): Promise<CliResult> {
+  const warm = process.env[WARM_SOCKET_VARIABLE];
+  if (warm !== undefined && !options.cold && options.preload === undefined && args[0] !== 'preview') {
+    const [, env] = invocation(args, options);
+    const { status, stdout, stderr, output } = await requestWarm(warm, {
+      cwd,
+      argv: args,
+      env,
+      timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    });
+    return { status, stdout, stderr, output };
+  }
   const child = spawnAnc(cwd, args, options);
   const timer = setTimeout(() => child.kill('SIGKILL'), options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const streams = { stdout: '', stderr: '', output: '' };

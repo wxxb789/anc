@@ -41,6 +41,12 @@ fails, `test` is `FAIL` (`blocked by scan-secrets`).
 | `source-loc` | tracked hand-written source files stay `<= 1,000` LOC (excluding generated, vendored, fixture, and build outputs) |
 | `gitleaks` | `gitleaks dir` with committed `.gitleaks.toml` (`SKIP` locally if absent; `FAIL` under `CI=true`) |
 
+Inside `test`, most `anc` invocations are served by warm processes that keep
+Astro imported (`tests/support/warm-cli.ts`, started by Vitest's `globalSetup`);
+`tests/warm-cli.test.ts` requires their status, streams, and output bytes to
+match a cold spawn's. `ANC_TEST_COLD=1` spawns the binary for every invocation,
+which is the first thing to try when a gate fails only in the warm path.
+
 ## Fixture build
 
 `pnpm run build:fixture` builds the fixture corpus with

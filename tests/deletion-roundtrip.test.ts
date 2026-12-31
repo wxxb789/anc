@@ -32,7 +32,7 @@ import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
 import { isGzip } from '../scripts/snapshot-rows.ts';
-import { runAnc } from './support/cli.ts';
+import { runAncAsync } from './support/cli.ts';
 import { filesUnder, readPublishedText } from './support/fs-tree.ts';
 import { gitEnv, initRepo } from './support/git.ts';
 import { useScratch } from './support/scratch.ts';
@@ -40,8 +40,8 @@ import { snapshotEdges, snapshotMembers, snapshotSlugs, snapshotTags, snapshotTe
 
 const scratch = useScratch('publish-deletion-');
 
-function build(root: string): void {
-  const result = runAnc(root, ['build'], { env: gitEnv() });
+async function build(root: string): Promise<void> {
+  const result = await runAncAsync(root, ['build'], { env: gitEnv() });
   assert.equal(result.status, 0, `foreign build failed:\n${result.output}`);
 }
 
@@ -70,7 +70,7 @@ function assertProjection(text: string, slug: string, present: boolean, surface:
   );
 }
 
-test('deleting a note removes its route, feed, sitemap, snapshot, search record, edges, and unused metadata, and the rebuild leaves no old snapshot or withheld body', () => {
+test('deleting a note removes its route, feed, sitemap, snapshot, search record, edges, and unused metadata, and the rebuild leaves no old snapshot or withheld body', async () => {
   const root = scratch();
   const dist = join(root, 'dist');
   const deleted = join(root, 'deleted-nebula.md');
@@ -136,7 +136,7 @@ test('deleting a note removes its route, feed, sitemap, snapshot, search record,
     'no note links the withheld file, so no withheld link was ever at risk',
   );
 
-  build(root);
+  await build(root);
   assert.equal(existsSync(join(dist, 'notes', 'deleted-nebula', 'index.html')), true, 'first build never emitted the deleted route');
   assert.equal(existsSync(join(dist, 'notes', 'retained-asterism', 'index.html')), true, 'first build never emitted the retained control route');
   // The snapshot this build published, by exact digest-named basename. The
@@ -206,7 +206,7 @@ test('deleting a note removes its route, feed, sitemap, snapshot, search record,
   // Mutation watched fail: replacing this removal with a no-op leaves the
   // route present and fails below with "deleted route survived the rebuild".
   rmSync(deleted);
-  build(root);
+  await build(root);
   // The build leaves nothing in the user's repository beside `--out`.
   assert.deepEqual(readdirSync(root).sort(), ['.git', 'dist', 'hub.md', 'retained-asterism.md', 'withheld-note.md']);
   assert.equal(existsSync(join(dist, 'notes', 'deleted-nebula', 'index.html')), false, 'deleted route survived the rebuild');
