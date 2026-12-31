@@ -18,36 +18,22 @@
  *   versions `pnpm-lock.yaml` resolved.
  *
  * **The gates read the artifact, not the intention.** The pin is a property of
- * what ships, so the packaging gate stages a real package and reads the manifest
- * that lands in it, and the Action gate parses `action.yml` as YAML rather than
+ * what ships, so `tests/build-tarball.test.ts` stages a real package and reads the
+ * manifest that lands in it, and the Action gate here parses `action.yml` as YAML rather than
  * grepping it — the same instrument, and for the same reason, as
  * `tests/adoption.test.ts`: a gate over a hand-parsed subset of a format
  * measures the subset.
  */
 
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 
-import { compilePackage } from '../scripts/compile-package.ts';
-
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const ACTION = readFileSync(join(ROOT, 'action.yml'), 'utf8');
-
-/** Every file under a directory, recursively. */
-function filesUnder(root: string): string[] {
-  const found: string[] = [];
-  for (const name of readdirSync(root)) {
-    const path = join(root, name);
-    if (statSync(path).isDirectory()) found.push(...filesUnder(path));
-    else found.push(path);
-  }
-  return found;
-}
 
 const MANIFEST = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as {
   packageManager: string;
@@ -55,25 +41,6 @@ const MANIFEST = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as
   optionalDependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
 };
-
-/**
- * A version specifier that resolves to more than one version.
- *
- * Anything that is not an exact `1.2.3` — a caret, a tilde, an `x`, a
- * comparator, a range, a dist-tag, `*`. Written as "not exact" rather than as a
- * list of range operators on purpose: `docs/gate-reading.md`'s corollary about
- * enumerations is that a list is true the day it is written and silently false
- * afterwards, and npm's specifier grammar has more spellings than anyone
- * remembers.
- *
- * The tails follow semver: a prerelease (`-rc.1`), then optional build metadata
- * (`+build.5`), in that order and both admitted — each still names exactly one
- * version. An earlier form allowed only one tail, so it rejected the valid
- * `1.2.3-rc.1+build.5` while accepting `1.2.3+x`: inconsistent rather than
- * conservative, and a gate that refuses correct input is one somebody deletes.
- */
-const isExact = (specifier: string): boolean =>
-  /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(specifier);
 
 /** Every `run:` body in the action, parsed rather than matched. */
 function runBodies(): string[] {
@@ -281,138 +248,3 @@ test('the pnpm the action installs is the version packageManager pins', () => {
       'two places to reach and one of them will be missed',
   );
 });
-
-// ---------------------------------------------------------------------------
-// The publish path: a tarball, which may carry no lockfile at all
-// ---------------------------------------------------------------------------
-
-test('the packaged manifest pins every dependency to one exact version', () => {
-  // The property, measured on the artifact rather than on the source: the
-  // manifest that reaches a consumer must name one version per dependency, so
-  // `npx <name>@<version>` twice resolves the same tree twice.
-  //
-  // Staged rather than packed, for the reason `tests/packaging.test.ts` gives:
-  // `compilePackage` produces exactly the directory `npm pack` runs in, so what
-  // is read here is what ships — no network and no registry needed. Verified
-  // through the shipped path as well: the real tarball was packed, installed
-  // into a scratch project with `npm install`, and all 11 dependencies resolved
-  // to the exact declared version, drift 0.
-  const staged = mkdtempSync(join(tmpdir(), 'tk33-pin-'));
-  try {
-    compilePackage(staged);
-    const manifest = JSON.parse(readFileSync(join(staged, 'package.json'), 'utf8')) as Record<
-      string,
-      Record<string, string> | undefined
-    >;
-
-    // **Every kind npm installs, not only `dependencies`.** A reviewer added an
-    // `optionalDependencies` caret range and watched it ship verbatim while this
-    // gate stayed green: npm installs optional dependencies by default, so a
-    // range there is exactly the unpinned tree this ticket exists to remove,
-    // with the gate reporting the hole as closed. `peerDependencies` is
-    // deliberately not included — a peer range describes what a host must
-    // provide, and pinning it would refuse hosts this package works with.
-    const dependencies: Record<string, string> = {
-      ...manifest['dependencies'],
-      ...manifest['optionalDependencies'],
-    };
-    assert.ok(
-      Object.keys(dependencies).length > 0,
-      'the staged manifest declares no dependencies, so this scan looked at nothing',
-    );
-
-    const floating = Object.entries(dependencies)
-      .filter(([, specifier]) => !isExact(specifier))
-      .map(([name, specifier]) => `${name}: ${specifier}`);
-
-    assert.deepEqual(
-      floating,
-      [],
-      'these dependencies ship to a consumer as ranges, so two installs of the same published ' +
-        `version can resolve two different trees:\n  ${floating.join('\n  ')}`,
-    );
-
-    // The pin must be the version this repository actually resolved, not merely
-    // *some* exact version. A rewrite that pinned the wrong thing would satisfy
-    // the shape check above perfectly.
-    const lock = parseYaml(readFileSync(join(ROOT, 'pnpm-lock.yaml'), 'utf8')) as {
-      importers?: Record<
-        string,
-        {
-          dependencies?: Record<string, { version?: string }>;
-          optionalDependencies?: Record<string, { version?: string }>;
-        }
-      >;
-    };
-    const importer = lock.importers?.['.'];
-    const locked = { ...importer?.dependencies, ...importer?.optionalDependencies };
-    const wrong = Object.entries(dependencies)
-      .filter(([name, pinned]) => (locked[name]?.version ?? '').split('(')[0] !== pinned)
-      .map(([name, pinned]) => `${name}: staged ${pinned}, lockfile ${locked[name]?.version}`);
-    assert.deepEqual(
-      wrong,
-      [],
-      `the staged manifest pins versions this repository never resolved:\n  ${wrong.join('\n  ')}`,
-    );
-
-    // Non-vacuity, and it is the assertion that keeps the rest honest: the
-    // *source* manifest must still carry ranges. Every check above passes
-    // trivially if `package.json` were pinned by hand — which is the shape this
-    // ticket was told not to produce, since a hand-written list is stale the
-    // first time somebody runs `pnpm update`. The rewrite has to be doing work.
-    const ranges = Object.values({
-      ...MANIFEST.dependencies,
-      ...MANIFEST.optionalDependencies,
-    }).filter((specifier) => !isExact(specifier));
-    assert.ok(
-      ranges.length > 0,
-      'package.json declares no ranges at all, so the staging rewrite pins nothing and this gate ' +
-        'would pass with the rewrite deleted',
-    );
-  } finally {
-    rmSync(staged, { recursive: true, force: true });
-  }
-}, 120_000);
-
-test('the tarball carries no lockfile, because npm would ignore it', () => {
-  // Recorded as a gate rather than as a comment, because it is the reason the
-  // manifest rewrite exists and it is a fact about *npm* that a future version
-  // could change. npm 12's `package-lock-json.md` states `npm-shrinkwrap.json`
-  // "is no longer read or written", and that one shipped inside a dependency's
-  // tarball "is ignored"; `npm-packlist` force-excludes every lockfile spelling.
-  //
-  // Measured on npm 12.0.2: a probe package carrying `npm-shrinkwrap.json`
-  // packed without it, with and without a `files` entry naming it. So a lockfile
-  // staged here would be silently dropped — and if it were *not* dropped it
-  // would be ignored at install, which is worse: a pin that looks present and
-  // does nothing.
-  //
-  // **The staged tree is the subject, not the manifest's text.** An earlier
-  // version asked whether `package.json` *mentioned* a lockfile spelling, and a
-  // reviewer left it green by copying a real `pnpm-lock.yaml` into the staged
-  // directory — the file present, the gate satisfied. `docs/gate-reading.md`
-  // case 4: the instrument had its own private route to the answer and never
-  // looked at the thing.
-  const staged = mkdtempSync(join(tmpdir(), 'tk33-lock-'));
-  try {
-    compilePackage(staged);
-    const packed = filesUnder(staged).map((file) => relative(staged, file).replaceAll('\\', '/'));
-    assert.ok(packed.length > 0, 'the packer staged nothing, so this scan looked at no files');
-    assert.ok(
-      packed.includes('package.json'),
-      'the staged tree has no package.json, so it is not the artifact this gate means to inspect',
-    );
-
-    const lockfiles = packed.filter((file) =>
-      /(?:^|\/)(?:npm-shrinkwrap\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$/.test(file),
-    );
-    assert.deepEqual(
-      lockfiles,
-      [],
-      'the tarball carries a lockfile, and npm ignores one shipped inside a package — so a pin ' +
-        `resting on it would look present and do nothing:\n  ${lockfiles.join('\n  ')}`,
-    );
-  } finally {
-    rmSync(staged, { recursive: true, force: true });
-  }
-}, 120_000);

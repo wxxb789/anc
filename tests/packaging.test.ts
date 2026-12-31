@@ -25,15 +25,15 @@
  * actually being asked: what does the build load?
  */
 
-import { readFileSync, readdirSync, existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import ts from 'typescript';
-import { compilePackage } from '../scripts/compile-package.ts';
+
+import { astroRegions, sourceFilesUnder } from './support/build-source.ts';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
@@ -128,77 +128,6 @@ function specifiersIn(source: string, filename: string): string[] {
   return found;
 }
 
-/**
- * The code regions of an `.astro` file: its frontmatter, **and each `<script>`
- * body**, returned separately.
- *
- * Both regions are load-bearing and the second was missing. An Astro `<script>`
- * is bundled and shipped — eagerly, which is why a conditional tag does not keep
- * a chunk out of the output — so an import inside one is as much a build-time
- * dependency as an import in the frontmatter, and it is where a devDependency
- * import would be least visible. `src/layouts/Layout.astro:288-290` imports
- * three modules that way.
- *
- * **Separately, not concatenated.** Joining them was tried and silently lost
- * imports: a `<script>` earlier in the file contains a prose comment with an
- * unpaired backtick, and once the regions share a parse that backtick opens a
- * template literal which swallows every later region. Measured — the joined form
- * found one of the four specifiers in `Layout.astro`, the separated form finds
- * all four. Each region is its own scope in the real build too, so parsing them
- * apart is also the more faithful model.
- */
-function astroRegions(source: string): string[] {
-  const frontmatter = /^---\n([\s\S]*?)\n---/.exec(source)?.[1] ?? '';
-  return [frontmatter, ...[...source.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].map((match) => match[1]!)];
-}
-
-/**
- * The names a code file's template literals carry, read out of the parse.
- *
- * **Parsed rather than matched, for the reason {@link specifiersIn} states: a
- * regex has edges the language does not.** Widening the survivor scan's
- * character class to backticks was measured over the staged tree first, and it
- * reports 339 hits there — 309 of them the new backtick form, and 307 of those
- * comment prose naming a module between backticks: 282 in code and `.astro`
- * files (113 distinct literals) plus 25 in stylesheets, `README.md`,
- * `public/_headers` and `tsconfig.json`, which this helper never parses — 115
- * distinct literals over all 307.
- * The remaining 2 are template literals in code, one of which was the live
- * defect. An exemption table for the 307 is a taxonomy rather than an
- * instrument: every doc mention written afterwards would fail this gate until
- * it was added, and the failure would name a comment rather than a defect.
- *
- * A comment is not a node, so a name mentioned in prose is invisible here by
- * construction, and the only names that arrive are ones a template literal
- * would carry. A `TemplateExpression`'s holes are rendered `${…}`, so the
- * text of `` `src/scripts/${runtime}-disabled.ts` `` arrives as
- * `src/scripts/${…}-disabled.ts` — the form `astro.config.mjs` built its stub
- * path from before this gate was widened.
- *
- * **Only the carriers whose syntax has a template literal are read**, which is
- * the three extensions `compile-package.ts` rewrites over — measured on the
- * staged tree: 82 `.js`, 21 `.astro`, 2 `.mjs`, and no other file there is
- * code. The `.astro` regions are split by {@link astroRegions} for the
- * measured reason documented there.
- */
-function templateLiteralsIn(source: string, filename: string): string[] {
-  if (!/\.(?:js|mjs|astro)$/.test(filename)) return [];
-  const found: string[] = [];
-  for (const region of filename.endsWith('.astro') ? astroRegions(source) : [source]) {
-    const parsed = ts.createSourceFile(filename, region, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TS);
-    const visit = (node: ts.Node): void => {
-      if (ts.isNoSubstitutionTemplateLiteral(node)) {
-        found.push(node.text);
-      } else if (ts.isTemplateExpression(node)) {
-        found.push(node.head.text + node.templateSpans.map((span) => `\${…}${span.literal.text}`).join(''));
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(parsed);
-  }
-  return found;
-}
-
 /** Resolve a relative specifier to a file on disk, trying Astro's extensions. */
 function resolveRelative(specifier: string, importer: string): string | undefined {
   const base = resolve(dirname(importer), specifier);
@@ -221,7 +150,14 @@ function packageOf(specifier: string): string {
  * Astro's page, layout, and component directories are seeded as entry points of
  * their own, since Astro reaches them by convention rather than by import.
  */
-function traceImports(): { files: Set<string>; packages: Map<string, string> } {
+let traced: ReturnType<typeof walkImports> | undefined;
+
+/** The closure is a pure function of the checkout, so every gate shares one walk. */
+function traceImports(): ReturnType<typeof walkImports> {
+  return (traced ??= walkImports());
+}
+
+function walkImports(): { files: Set<string>; packages: Map<string, string> } {
   const files = new Set<string>();
   const packages = new Map<string, string>();
 
@@ -253,17 +189,6 @@ function traceImports(): { files: Set<string>; packages: Map<string, string> } {
   }
 
   return { files, packages };
-}
-
-function sourceFilesUnder(directory: string, matches: (path: string) => boolean): string[] {
-  if (!existsSync(directory)) return [];
-  const found: string[] = [];
-  for (const name of readdirSync(directory)) {
-    const path = join(directory, name);
-    if (statSync(path).isDirectory()) found.push(...sourceFilesUnder(path, matches));
-    else if (matches(path)) found.push(path);
-  }
-  return found;
 }
 
 test('no module the build reaches imports a devDependency', () => {
@@ -696,198 +621,6 @@ test('Astro still redirects prerender staging for an outDir outside cwd', async 
   }
 });
 
-/**
- * The template literals {@link templateLiteralsIn} reads out of the staged tree
- * that are not stale references, each with the reason it is not one.
- *
- * One member, measured over the staged tree at `25c95dc`: the body of a thrown
- * message in `scripts/scan-residue.ts:893` that names the module its reader
- * should edit. It is a sentence handed to a person, never resolved or loaded,
- * and it is the only template literal in the tree besides the stub path that
- * was `astro.config.mjs`'s latent defect (`astro.config.mjs:87` at `25c95dc`).
- *
- * **The set is asserted live rather than trusted.** Every entry has to match a
- * literal the staged tree still carries, so an exemption whose subject is
- * renamed or deleted fails this gate instead of lingering as a claim about a
- * file that has changed. The two structural exemptions beside it — a
- * `!`-prefixed `files` entry and a `.d.ts` reference — are deliberate *by
- * shape* and cannot decay; a literal-keyed entry can, which is why this one is
- * checked rather than declared.
- */
-const TEMPLATE_LITERAL_EXEMPT: Readonly<Record<string, string>> = {
-  'add its extension to TEXT_EXTENSIONS or BINARY_EXTENSIONS in scripts/scan-residue.ts':
-    'the body of an error message, naming the module its reader should edit',
-};
-
-test('the tarball ships compiled JavaScript and no TypeScript, source maps, or declarations', () => {
-  // The property TK-24a exists for. Node **refuses** to strip types from any
-  // file under `node_modules`
-  // (`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`), so a `.ts` file in the
-  // tarball is not untidy — it is a build that dies at its first import in
-  // somebody else's repository. An earlier version worked around that with a
-  // `registerHooks` loader; compiling removes the restriction from the path
-  // instead of circumventing it.
-  //
-  // Staged rather than packed, so this gate needs no network and no `npm pack`:
-  // `compilePackage` produces exactly the directory `npm pack` is run in, so
-  // what is measured here is what ships. Three absences, each its own failure:
-  //
-  // - `.ts` — the package does not run at all.
-  // - `.map` — this repository's absolute paths and original sources would be
-  //   published into a stranger's `node_modules`. `scripts/scan-residue.ts:89`
-  //   already treats a `sourceMappingURL` in *built output* as fatal residue;
-  //   shipping maps from the package is the same defect one layer up.
-  // - `.d.ts` — dead weight. Nothing consumes this package as a library, which
-  //   is why `exports` exposes only `./package.json` and the configuration
-  //   schema an editor reads by path.
-  const staging = mkdtempSync(join(tmpdir(), 'anc-pack-'));
-  try {
-    const { compiled } = compilePackage(staging);
-    assert.ok(compiled > 0, 'nothing was compiled, so the absences below hold vacuously');
-
-    // The MIT notice has to travel with every copy, and the staging step skips
-    // an entry that is missing rather than failing, so its presence is asserted
-    // here, byte for byte, instead of being assumed.
-    assert.ok(existsSync(join(staging, 'LICENSE')), 'the tarball carries no LICENSE, which MIT requires');
-    assert.equal(
-      readFileSync(join(staging, 'LICENSE'), 'utf8'),
-      readFileSync(join(ROOT, 'LICENSE'), 'utf8'),
-      'the tarball LICENSE differs from the repository LICENSE',
-    );
-
-    const forbidden: Record<string, string[]> = { '.ts': [], '.map': [], '.d.ts': [] };
-    for (const file of sourceFilesUnder(staging, () => true)) {
-      const path = relative(staging, file).replaceAll('\\', '/');
-      // `.d.ts` first: it also ends in `.ts`, and reporting it as both would
-      // name one file twice under two different reasons.
-      const kind = path.endsWith('.d.ts') ? '.d.ts' : path.endsWith('.ts') ? '.ts' : path.endsWith('.map') ? '.map' : undefined;
-      if (kind !== undefined) forbidden[kind]!.push(path);
-    }
-
-    for (const [extension, found] of Object.entries(forbidden)) {
-      assert.deepEqual(
-        found,
-        [],
-        `the tarball carries ${found.length} ${extension} file(s), which it must not: ${found.slice(0, 5).join(', ')}`,
-      );
-    }
-
-    // The repository harness is not product code. `.harness/` is not a `files`
-    // root, and this asserts the staging step did not acquire one some other
-    // way — a dot-directory a packer copies by accident is exactly the kind of
-    // leak the allowlist is meant to make impossible.
-    const harness = sourceFilesUnder(staging, () => true)
-      .map((file) => relative(staging, file).replaceAll('\\', '/'))
-      .filter((path) => path === '.harness' || path.startsWith('.harness/'));
-    assert.deepEqual(harness, [], `the tarball carries repository harness files: ${harness.slice(0, 5).join(', ')}`);
-
-    // Non-vacuity, and the other half of the property: the compiled output has
-    // to actually be there. A staging directory that emitted nothing would
-    // satisfy all three absences perfectly.
-    const emitted = sourceFilesUnder(staging, (path) => path.endsWith('.js'));
-    assert.ok(
-      emitted.length >= compiled,
-      `${compiled} TypeScript files were compiled but only ${emitted.length} .js files reached the ` +
-        'package, so something was compiled and then lost',
-    );
-
-    // And **no file in the tarball** may still name a `.ts` file in a quoted
-    // string or in a template literal. `tsc` rewrites
-    // the specifiers in what it compiles; the `.astro` components and the two
-    // `.mjs` files are rewritten by `compile-package.ts` because no compiler
-    // sees them. Measured: with only a `.js` sibling present, Vite does *not*
-    // fall back from a `.ts` specifier — the build fails outright — so an
-    // unrewritten specifier is a broken packaged build rather than a cosmetic
-    // inconsistency.
-    //
-    // Every file, not a list of extensions. An earlier version of this gate
-    // filtered to `.astro|.mjs|.js` and so could not see `package.json`, whose
-    // `scripts` named six `.ts` files the tarball does not carry — the exact
-    // defect this gate exists to catch, sitting in the one file every consumer
-    // reads, invisible because of the filter. A gate that measures a subset of
-    // its stated property is worse than none, because it reports success.
-    //
-    // The quoted half is a raw pattern over every file, as it was. The template
-    // half is read from the parse by {@link templateLiteralsIn}, and the reason
-    // is that measurement rather than taste: over the staged tree at `25c95dc`
-    // the raw widened pattern reports 339 hits, 309 of them backticked, 307 of
-    // those comments — 115 distinct literals (113 in code and `.astro` files)
-    // needed exemption entries, and the one that mattered was the stub path
-    // (`astro.config.mjs:87` at `25c95dc`), the `TemplateExpression` case the
-    // helper's doc names. Parsing removes the taxonomy and keeps the
-    // subject: what can hide a path is a template literal, and only a file
-    // whose syntax has one can carry it.
-    //
-    // Five forms stay outside both this gate and `compile-package.ts`'s rewrite,
-    // named rather than implied. Two are deliberate — naming a `.ts` path is
-    // their job: a `package.json` `files` entry that *excludes* a source
-    // (`"!scripts/build-site.ts"`), and a `.d.ts` reference in `tsconfig.json`,
-    // which resolves nothing at run time. The third is a `.ts` path no single
-    // literal carries: concatenated pieces (`'src/x.' + 'ts'`) or a regex literal
-    // — the historical defect `compile-package.ts` names (`/…diagram\.ts$/`).
-    // The fourth is a template expression in an `.astro` *markup* body, which
-    // the region split above leaves out — `src/pages/notes/[slug].astro`'s markup
-    // carries one. The fifth is a backticked name in a file the template half
-    // never parses (the 25 prose hits the helper's doc counts). One template
-    // literal is exempt on top of those, in {@link TEMPLATE_LITERAL_EXEMPT},
-    // asserted live — decayed entries fail this gate.
-    const stale: string[] = [];
-    const exemptedTemplateLiterals = new Set<string>();
-    for (const file of sourceFilesUnder(staging, () => true)) {
-      const path = relative(staging, file).replaceAll('\\', '/');
-      const text = readFileSync(file, 'utf8');
-      for (const [, specifier] of text.matchAll(/['"]([^'"`\n]*?\.ts)['"]/g)) {
-        if (specifier.startsWith('!') || specifier.endsWith('.d.ts')) continue;
-        stale.push(`${path} → ${specifier}`);
-      }
-      for (const literal of templateLiteralsIn(text, path)) {
-        if (!literal.endsWith('.ts')) continue;
-        if (Object.hasOwn(TEMPLATE_LITERAL_EXEMPT, literal)) {
-          exemptedTemplateLiterals.add(literal);
-          continue;
-        }
-        stale.push(`${path} → ${literal} (a template literal)`);
-      }
-    }
-    const decayed = Object.entries(TEMPLATE_LITERAL_EXEMPT).filter(([literal]) => !exemptedTemplateLiterals.has(literal));
-    assert.deepEqual(
-      decayed,
-      [],
-      'these template-literal exemptions match nothing in the staged tree any more, so each is a claim ' +
-        `about a file that has changed:\n  ${decayed.map(([literal, reason]) => `${literal} — ${reason}`).join('\n  ')}`,
-    );
-    assert.deepEqual(stale, [], `these specifiers still name a .ts file the tarball does not carry:\n  ${stale.join('\n  ')}`);
-
-    // The published post-deploy checker ships outside `bin/anc.mjs`'s trace, so
-    // invoke its compiled entrypoint directly in the staged package (which has
-    // no `node_modules` / `devDependencies`) to prove neither sibling helper
-    // eagerly loads `playwright` or dev-only modules before parsing arguments.
-    const deployedCheck = spawnSync(
-      process.execPath,
-      [join(staging, 'scripts', 'check-deployed-site.js'), '--help'],
-      { cwd: staging, encoding: 'utf8' },
-    );
-    assert.equal(
-      deployedCheck.status,
-      0,
-      `compiled check-deployed-site.js --help failed in staged package:\n${deployedCheck.stdout}${deployedCheck.stderr}`,
-    );
-    assert.match(
-      deployedCheck.stdout,
-      /Usage: node scripts\/check-deployed-site\.(?:ts|js) --origin <url>/,
-      `compiled check-deployed-site.js --help printed unexpected output:\n${deployedCheck.stdout}`,
-    );
-  } finally {
-    rmSync(staging, { recursive: true, force: true });
-  }
-  // A full type-checked compile, in a suite that runs a worker per file, so it
-  // competes with the render-heavy gates for the same cores. Measured on the
-  // Mermaid-era tree, both this gate and
-  // `math-and-diagrams.test.ts` then exceeded `vitest.config.ts`'s 30 s default
-  // and failed as timeouts rather than on any assertion. The bound is generous
-  // rather than tight because what it must catch is a hang, not a slow machine.
-}, 120_000);
-
 test('the default origin a packaged build ships names nobody, and has one home', () => {
   // **This gate's subject moved with TK-31, and what it asserts is stronger.**
   //
@@ -907,18 +640,11 @@ test('the default origin a packaged build ships names nobody, and has one home',
   //    it — to loopback, which is the same guarantee `.invalid` gave, plus a
   //    preview build whose URLs a browser can actually follow.
   //
-  // The one-home assertion is unchanged and is what keeps the rest honest: a
-  // `DEFAULT_ORIGIN` the `site:` line did not use would satisfy every check here
-  // while shipping something else entirely.
   const config = readFileSync(join(ROOT, 'astro.config.mjs'), 'utf8');
   const site = /DEFAULT_ORIGIN = '([^']+)'/.exec(config)?.[1];
   assert.ok(site, 'astro.config.mjs declares no default origin, so canonical URLs have no origin');
-  assert.match(
-    config,
-    /site:\s*config\.origin \?\? DEFAULT_ORIGIN/,
-    'astro.config.mjs does not derive `site:` from DEFAULT_ORIGIN, so the default this gate ' +
-      'checks is not the origin a packaged build actually ships',
-  );
+  // That `site:` is derived from this constant is `tests/metadata.test.ts`'s
+  // one-home gate.
 
   // The forbidden token is derived from the manifest rather than spelled, so a
   // rename of the package cannot leave this matching nothing and passing for

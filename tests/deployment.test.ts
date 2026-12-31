@@ -344,19 +344,15 @@ test('the content gate fails on a poisoned artifact before the build runs', () =
 
   const scratch = mkdtempSync(join(tmpdir(), 'tk12-gate-'));
   try {
-    // Two live failure modes, both from the facet layer, both of which Astro
-    // would otherwise reach inside `getStaticPaths()` — after `dist/` is open.
-    for (const [what, tags] of [
-      ['a tag with no URL-safe route key', ['🌱']],
-      ['two tags colliding onto one route key', ['C++', 'C#']],
-    ] as const) {
-      artifact.entries[0]!.tags = [...tags];
-      const candidate = join(scratch, 'content.json');
-      writeFileSync(candidate, JSON.stringify(artifact));
-      const { status, output } = gate(candidate);
-      assert.notEqual(status, 0, `${what} did not fail the gate, so it would fail mid-build instead`);
-      assert.match(output, /tag|route key/i, `the gate failed without naming the cause: ${output}`);
-    }
+    // A live failure mode from the facet layer, which Astro would otherwise
+    // reach inside `getStaticPaths()` — after `dist/` is open. One proves the
+    // gate calls the derivation; colliding keys are `tests/route-model.test.ts`'s.
+    artifact.entries[0]!.tags = ['🌱'];
+    const candidate = join(scratch, 'content.json');
+    writeFileSync(candidate, JSON.stringify(artifact));
+    const { status, output } = gate(candidate);
+    assert.notEqual(status, 0, 'an unroutable tag did not fail the gate, so it would fail mid-build instead');
+    assert.match(output, /tag|route key/i, `the gate failed without naming the cause: ${output}`);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

@@ -8,13 +8,13 @@
  * rather than inferred from a code path.
  */
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
 import { promote } from '../scripts/promote-output.ts';
+import { useScratch } from './support/scratch.ts';
 
 interface Workspace {
   root: string;
@@ -22,8 +22,10 @@ interface Workspace {
   out: string;
 }
 
+const scratch = useScratch('promote-output-');
+
 function workspace(): Workspace {
-  const root = mkdtempSync(join(tmpdir(), 'promote-output-'));
+  const root = scratch();
   const staging = join(root, 'staging');
   const out = join(root, 'dist');
   return { root, staging, out };
@@ -37,131 +39,99 @@ function seed(directory: string, body: string): void {
 
 test('a successful promotion replaces the previous output and leaves nothing beside it', async () => {
   const { root, staging, out } = workspace();
-  try {
-    seed(out, 'old');
-    seed(staging, 'new');
-    await promote(staging, out);
-    assert.equal(readFileSync(join(out, 'index.html'), 'utf8'), 'new');
-    assert.deepEqual(readdirSync(root).sort(), ['dist', 'staging'], 'the temporary directories survived');
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  seed(out, 'old');
+  seed(staging, 'new');
+  await promote(staging, out);
+  assert.equal(readFileSync(join(out, 'index.html'), 'utf8'), 'new');
+  assert.deepEqual(readdirSync(root).sort(), ['dist', 'staging'], 'the temporary directories survived');
 });
 
-test('the promoted directory keeps the staging root mode', async () => {
-  if (process.platform === 'win32') return; // Windows does not carry POSIX directory modes.
-  const { root, staging, out } = workspace();
-  try {
-    seed(staging, 'new');
-    chmodSync(staging, 0o755);
-    seed(out, 'old');
-    await promote(staging, out);
-    assert.equal(statSync(out).mode & 0o777, 0o755, 'the promoted root kept mkdtemp mode');
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+// Windows does not carry POSIX directory modes.
+test.skipIf(process.platform === 'win32')('the promoted directory keeps the staging root mode', async () => {
+  const { staging, out } = workspace();
+  seed(staging, 'new');
+  chmodSync(staging, 0o755);
+  seed(out, 'old');
+  await promote(staging, out);
+  assert.equal(statSync(out).mode & 0o777, 0o755, 'the promoted root kept mkdtemp mode');
 });
 
 test('a second promotion of a long output name still succeeds', async () => {
   const { root, staging } = workspace();
   const long = join(root, 'd'.repeat(240));
-  try {
-    seed(staging, 'new');
-    seed(long, 'old');
-    await promote(staging, long);
-    seed(staging, 'newer');
-    await promote(staging, long);
-    assert.equal(readFileSync(join(long, 'index.html'), 'utf8'), 'newer');
-    assert.deepEqual(readdirSync(root).sort(), ['d'.repeat(240), 'staging']);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  seed(staging, 'new');
+  seed(long, 'old');
+  await promote(staging, long);
+  seed(staging, 'newer');
+  await promote(staging, long);
+  assert.equal(readFileSync(join(long, 'index.html'), 'utf8'), 'newer');
+  assert.deepEqual(readdirSync(root).sort(), ['d'.repeat(240), 'staging']);
 });
 
 test('a failed copy leaves the previous output untouched and no partial candidate', async () => {
   const { root, out } = workspace();
-  try {
-    seed(out, 'old');
-    await assert.rejects(promote(join(root, 'missing-staging'), out));
-    assert.equal(readFileSync(join(out, 'index.html'), 'utf8'), 'old');
-    assert.deepEqual(readdirSync(root).sort(), ['dist'], 'a partial candidate directory survived the failure');
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  seed(out, 'old');
+  await assert.rejects(promote(join(root, 'missing-staging'), out));
+  assert.equal(readFileSync(join(out, 'index.html'), 'utf8'), 'old');
+  assert.deepEqual(readdirSync(root).sort(), ['dist'], 'a partial candidate directory survived the failure');
 });
 
 test('a failed swap restores the previous output and leaves no candidate', async () => {
   const { root, staging, out } = workspace();
-  try {
-    seed(out, 'old');
-    seed(staging, 'new');
-    const failure = Object.assign(new Error('swap refused'), { code: 'EIO' });
-    let refused = false;
-    await assert.rejects(
-      promote(staging, out, {
-        rename: async (from, to) => {
-          if (to === out && !refused) {
-            refused = true;
-            throw failure;
-          }
-          renameSync(from, to);
-        },
-      }),
-      /swap refused/,
-    );
-    assert.equal(readFileSync(join(out, 'index.html'), 'utf8'), 'old', 'the previous site was not restored');
-    assert.deepEqual(readdirSync(root).sort(), ['dist', 'staging'], 'a candidate directory survived the failure');
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  seed(out, 'old');
+  seed(staging, 'new');
+  const failure = Object.assign(new Error('swap refused'), { code: 'EIO' });
+  let refused = false;
+  await assert.rejects(
+    promote(staging, out, {
+      rename: async (from, to) => {
+        if (to === out && !refused) {
+          refused = true;
+          throw failure;
+        }
+        renameSync(from, to);
+      },
+    }),
+    /swap refused/,
+  );
+  assert.equal(readFileSync(join(out, 'index.html'), 'utf8'), 'old', 'the previous site was not restored');
+  assert.deepEqual(readdirSync(root).sort(), ['dist', 'staging'], 'a candidate directory survived the failure');
 });
 
 test('a failed rollback names where the previous site remains', async () => {
   const { root, staging, out } = workspace();
-  try {
-    seed(out, 'old');
-    seed(staging, 'new');
-    const failure = Object.assign(new Error('swap refused'), { code: 'EIO' });
-    await assert.rejects(
-      promote(staging, out, {
-        rename: async (from, to) => {
-          if (to === out) throw failure;
-          renameSync(from, to);
-        },
-      }),
-      /could not be restored to .*dist; it remains at .*\.anc-previous-/,
-    );
-    const leftovers = readdirSync(root).filter((name) => name.startsWith('.anc-previous-'));
-    assert.equal(leftovers.length, 1, 'the previous site was not left where the error names it');
-    assert.equal(existsSync(out), false, 'a failed rollback reported success at --out');
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  seed(out, 'old');
+  seed(staging, 'new');
+  const failure = Object.assign(new Error('swap refused'), { code: 'EIO' });
+  await assert.rejects(
+    promote(staging, out, {
+      rename: async (from, to) => {
+        if (to === out) throw failure;
+        renameSync(from, to);
+      },
+    }),
+    /could not be restored to .*dist; it remains at .*\.anc-previous-/,
+  );
+  const leftovers = readdirSync(root).filter((name) => name.startsWith('.anc-previous-'));
+  assert.equal(leftovers.length, 1, 'the previous site was not left where the error names it');
+  assert.equal(existsSync(out), false, 'a failed rollback reported success at --out');
 });
 
 test('a dangling link at the destination is moved aside, not mistaken for absence', async () => {
   const { root, staging, out } = workspace();
-  try {
-    seed(staging, 'new');
-    // A path is `lstat`-present even when its target is gone; treating it as
-    // absent leaves a rename that cannot succeed.
-    symlinkSync(join(root, 'missing-target'), out, process.platform === 'win32' ? 'junction' : 'dir');
-    await promote(staging, out);
-    assert.equal(readFileSync(join(out, 'index.html'), 'utf8'), 'new');
-    assert.deepEqual(readdirSync(root).sort(), ['dist', 'staging'], 'the dangling link or a candidate survived');
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  seed(staging, 'new');
+  // A path is `lstat`-present even when its target is gone; treating it as
+  // absent leaves a rename that cannot succeed.
+  symlinkSync(join(root, 'missing-target'), out, process.platform === 'win32' ? 'junction' : 'dir');
+  await promote(staging, out);
+  assert.equal(readFileSync(join(out, 'index.html'), 'utf8'), 'new');
+  assert.deepEqual(readdirSync(root).sort(), ['dist', 'staging'], 'the dangling link or a candidate survived');
 });
 
 test('a first promotion into a missing parent creates it', async () => {
   const { root, staging } = workspace();
   const out = join(root, 'nested', 'dist');
-  try {
-    seed(staging, 'new');
-    await promote(staging, out);
-    assert.equal(readFileSync(join(out, 'index.html'), 'utf8'), 'new');
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  seed(staging, 'new');
+  await promote(staging, out);
+  assert.equal(readFileSync(join(out, 'index.html'), 'utf8'), 'new');
 });

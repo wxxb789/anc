@@ -97,6 +97,8 @@ test('an empty or comment-only configuration file is the defaults, not a failure
   for (const text of ['', '\n\n', '# nothing configured yet\n']) {
     assert.deepEqual(parseConfig(text), DEFAULTS, `${JSON.stringify(text)} did not default`);
   }
+  // The loader holds no default origin: `astro.config.mjs` owns the only one.
+  assert.equal(parseConfig('title: Notes\n').origin, undefined);
 });
 
 test('a configuration file under a near-miss name is refused, naming both spellings', async () => {
@@ -123,15 +125,6 @@ test('a returned configuration cannot poison the defaults', () => {
   (first.exclude as string[]).push('POISON');
   assert.deepEqual([...parseConfig('').exclude], []);
   assert.deepEqual([...DEFAULTS.exclude], []);
-});
-
-test('the configuration loader declares no origin of its own', async () => {
-  assert.equal(DEFAULTS.origin, undefined);
-  assert.equal(parseConfig('').origin, undefined);
-  assert.equal(parseConfig('title: Notes\n').origin, undefined);
-  await withScratch('tk30-noorigin-', async (directory) => {
-    assert.equal(loadConfig(directory).origin, undefined);
-  });
 });
 
 // --- Unknown keys, types, YAML syntax, & corruption guards --------------------

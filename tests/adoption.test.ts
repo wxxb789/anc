@@ -1,48 +1,48 @@
 /**
  * Adoption gates for `anc init` and the GitHub composite Action (`action.yml`).
+ * `action.yml` being absent from the tarball is in `tests/build-tarball.test.ts`.
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 
-import { CONFIG_TEMPLATE, parseInitArguments } from '../scripts/init-repository.ts';
+import { CONFIG_TEMPLATE, initialise, parseInitArguments } from '../scripts/init-repository.ts';
 import { CONFIG_FILENAME, DEFAULTS, parseConfig } from '../scripts/load-config.ts';
 import { SEEDED_ENTRIES, SEEDED_HEADER } from '../scripts/seed-gitignore.ts';
-import { compilePackage } from '../scripts/compile-package.ts';
-import { withScratchSync, writeText } from './support/scratch.ts';
+import { buildCached, buildOutput } from './support/build-cache.ts';
+import { CONFIGURED_SITE, EXCLUDED_TOKEN } from './support/build-foreign.ts';
+import { expectBuildFailure, ROOT, runAncAsync } from './support/cli.ts';
+import { carries, filesUnder, readPublishedText } from './support/fs-tree.ts';
+import { git, gitEnv, gitResult, initRepo } from './support/git.ts';
+import { useScratch, writeText } from './support/scratch.ts';
 
-const ROOT = fileURLToPath(new URL('../', import.meta.url));
-const BINARY = join(ROOT, 'bin', 'anc.mjs');
 const ACTION = readFileSync(join(ROOT, 'action.yml'), 'utf8');
 
-function cli(cwd: string, ...args: string[]): { status: number | null; output: string } {
-  const result = spawnSync(process.execPath, [BINARY, ...args], { cwd, encoding: 'utf8' });
-  return { status: result.status, output: `${result.stdout}${result.stderr}` };
+// File scope: the spawning tests run concurrently, so none may clean up after another.
+const scratch = useScratch('tk32-', 'all');
+
+const cli = (cwd: string, ...args: string[]) => runAncAsync(cwd, args, { env: gitEnv() });
+
+/** A fresh repository holding one note. */
+function notesRepository(note = 'alpha.md'): string {
+  const root = scratch();
+  initRepo(root);
+  writeText(root, note, '# Alpha\n\nProse.\n');
+  return root;
 }
 
-function git(cwd: string, ...args: string[]): { status: number; stdout: string } {
-  const result = spawnSync('git', ['-c', 'core.excludesFile=', ...args], {
-    cwd,
-    encoding: 'utf8',
-    env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' },
-  });
-  return { status: result.status ?? 1, stdout: result.stdout };
-}
+const read = (root: string, file: string): string => readFileSync(join(root, file), 'utf8');
 
-function filesUnder(root: string): string[] {
-  return readdirSync(root, { withFileTypes: true }).flatMap((entry) =>
-    entry.isDirectory() ? filesUnder(join(root, entry.name)) : [join(root, entry.name)],
-  );
-}
-
-function notesRepository(directory: string): void {
-  git(directory, 'init', '-q', '.');
-  writeText(directory, 'alpha.md', '# Alpha\n\nProse.\n');
+/** `bash` on Windows may resolve to WSL; take the one that ships with git. */
+function bashExecutable(): string {
+  if (process.platform !== 'win32') return 'bash';
+  const execPath = git(ROOT, '--exec-path').trim();
+  const bundled = join(execPath, '..', '..', '..', 'bin', 'bash.exe');
+  return existsSync(bundled) ? bundled : 'bash';
 }
 
 function runBodies(): string[] {
@@ -57,75 +57,71 @@ const packageManifest = (): { name: string; version: string; bin: Record<string,
     bin: Record<string, string>;
   };
 
-// --- `init`, through the binary -----------------------------------------------
+// --- `init` --------------------------------------------------------------------
 
-test('init seeds the ignore rules and the config, through the shipped binary', () => {
-  withScratchSync('tk32-init-', (root) => {
-    notesRepository(root);
-    const run = cli(root, 'init');
-    assert.equal(run.status, 0, `init failed:\n${run.output}`);
+test.concurrent('init seeds the ignore rules and the config, through the shipped binary', async () => {
+  const root = notesRepository();
+  const run = await cli(root, 'init');
+  assert.equal(run.status, 0, `init failed:\n${run.output}`);
 
-    const ignore = readFileSync(join(root, '.gitignore'), 'utf8');
-    for (const entry of SEEDED_ENTRIES) assert.ok(ignore.includes(entry), `missing ${entry}`);
-    assert.ok(existsSync(join(root, CONFIG_FILENAME)));
+  const ignore = read(root, '.gitignore');
+  for (const entry of SEEDED_ENTRIES) assert.ok(ignore.includes(entry), `missing ${entry}`);
+  assert.ok(existsSync(join(root, CONFIG_FILENAME)));
 
-    writeText(root, 'dist/index.html', '<html></html>');
-    assert.equal(git(root, 'check-ignore', '-q', '--', 'dist/index.html').status, 0);
-  });
+  writeText(root, 'dist/index.html', '<html></html>');
+  assert.equal(gitResult(root, ['check-ignore', '-q', '--', 'dist/index.html']).status, 0);
 });
 
-test('init is safe to run twice', () => {
-  withScratchSync('tk32-twice-', (root) => {
-    notesRepository(root);
-    assert.equal(cli(root, 'init').status, 0);
-    const ignore = readFileSync(join(root, '.gitignore'), 'utf8');
-    const config = readFileSync(join(root, CONFIG_FILENAME), 'utf8');
+test.concurrent('init is safe to run twice, and says what it left alone', async () => {
+  const root = notesRepository();
+  assert.equal((await cli(root, 'init')).status, 0);
+  const before = [read(root, '.gitignore'), read(root, CONFIG_FILENAME)];
 
-    const second = cli(root, 'init');
-    assert.equal(second.status, 0, second.output);
-    assert.equal(readFileSync(join(root, '.gitignore'), 'utf8'), ignore);
-    assert.equal(readFileSync(join(root, CONFIG_FILENAME), 'utf8'), config);
-    assert.match(second.output, /already ignored/);
-    assert.match(second.output, /already present/);
-  });
+  const second = await cli(root, 'init');
+  assert.equal(second.status, 0, second.output);
+  assert.deepEqual([read(root, '.gitignore'), read(root, CONFIG_FILENAME)], before);
+  assert.match(second.output, /already ignored/);
+  assert.match(second.output, /already present/);
 });
 
 test('init is safe to run twice before git init', () => {
-  withScratchSync('tk32-norepo-', (root) => {
-    writeText(root, '.git', 'not a gitdir\n');
-    writeText(root, 'alpha.md', '# Alpha\n\nProse.\n');
+  const root = scratch();
+  writeText(root, '.git', 'not a gitdir\n');
 
-    assert.equal(cli(root, 'init').status, 0);
-    const first = readFileSync(join(root, '.gitignore'), 'utf8');
-    for (const entry of SEEDED_ENTRIES) assert.ok(first.includes(entry));
+  initialise(root);
+  const first = read(root, '.gitignore');
+  for (const entry of SEEDED_ENTRIES) assert.ok(first.includes(entry));
 
-    assert.equal(cli(root, 'init').status, 0);
-    assert.equal(readFileSync(join(root, '.gitignore'), 'utf8'), first);
-    assert.equal(first.split(SEEDED_HEADER).length - 1, 1);
-  });
+  initialise(root);
+  assert.equal(read(root, '.gitignore'), first);
+  assert.equal(first.split(SEEDED_HEADER).length - 1, 1);
 });
 
 test('init never overwrites a config the user wrote', () => {
-  withScratchSync('tk32-keep-', (root) => {
-    notesRepository(root);
-    const mine = 'title: Field Notes\nexclude:\n  - "drafts/**"\n';
-    writeText(root, CONFIG_FILENAME, mine);
-    assert.equal(cli(root, 'init').status, 0);
-    assert.equal(readFileSync(join(root, CONFIG_FILENAME), 'utf8'), mine);
-  });
+  const root = notesRepository();
+  const mine = 'title: Field Notes\nexclude:\n  - "drafts/**"\n';
+  writeText(root, CONFIG_FILENAME, mine);
+  initialise(root);
+  assert.equal(read(root, CONFIG_FILENAME), mine);
 });
 
 test('init refuses a config path that is not a file', () => {
-  withScratchSync('tk32-notafile-', (root) => {
-    notesRepository(root);
-    mkdirSync(join(root, CONFIG_FILENAME), { recursive: true });
-    const run = cli(root, 'init');
-    assert.equal(run.status, 1);
-    assert.match(run.output, /is not a file/);
-  });
+  const root = notesRepository();
+  mkdirSync(join(root, CONFIG_FILENAME), { recursive: true });
+  assert.match(expectBuildFailure(() => initialise(root)).message, /is not a file/);
 });
 
-test('the config init writes changes nothing about the build', () => {
+test.concurrent('init refuses a content directory that does not exist, and writes nothing', async () => {
+  const root = notesRepository();
+  const run = await cli(root, 'init', '--content', 'notes-that-are-not-here');
+  assert.equal(run.status, 1);
+  assert.match(run.output, /content directory not found/);
+  for (const name of ['notes-that-are-not-here', '.gitignore', CONFIG_FILENAME]) {
+    assert.ok(!existsSync(join(root, name)), `${name} was created`);
+  }
+});
+
+test('the config init writes changes nothing about the build, and takes an exclusion', () => {
   const parsed = parseConfig(CONFIG_TEMPLATE);
   assert.deepEqual(parsed, {
     title: DEFAULTS.title,
@@ -138,114 +134,83 @@ test('the config init writes changes nothing about the build', () => {
     llms: DEFAULTS.llms,
   });
   assert.deepEqual(parsed, parseConfig(''));
+  assert.deepEqual([...parseConfig(`${CONFIG_TEMPLATE}\nexclude:\n  - "drafts/**"\n`).exclude], ['drafts/**']);
 });
 
 test('the seeded template names every key the loader accepts', () => {
-  let listed: string[] = [];
-  try {
-    parseConfig('definitely-not-a-key: 1\n');
-    assert.fail('accepted unknown key');
-  } catch (error) {
-    const message = error instanceof Error ? error.message : '';
-    listed = (/The keys are (.+)$/m.exec(message)?.[1] ?? '').split(', ').filter(Boolean);
-  }
+  const { message } = expectBuildFailure(() => parseConfig('definitely-not-a-key: 1\n'), 'accepted unknown key');
+  const listed = (/The keys are (.+)$/m.exec(message)?.[1] ?? '').split(', ').filter(Boolean);
   assert.ok(listed.length > 0);
   for (const key of listed) {
     assert.match(CONFIG_TEMPLATE, new RegExp(`^# ${key}:`, 'm'), `template omits "${key}"`);
   }
 });
 
-test('init refuses a content directory that does not exist, and says which', () => {
-  withScratchSync('tk32-missing-', (root) => {
-    notesRepository(root);
-    const run = cli(root, 'init', '--content', 'notes-that-are-not-here');
-    assert.equal(run.status, 1);
-    assert.match(run.output, /content directory not found/);
-    assert.ok(!existsSync(join(root, 'notes-that-are-not-here')));
-    assert.ok(!existsSync(join(root, '.gitignore')));
-    assert.ok(!existsSync(join(root, CONFIG_FILENAME)));
-  });
+test.concurrent('init writes into the --content directory and ignores the build output there', async () => {
+  const root = notesRepository('notes/alpha.md');
+  assert.equal((await cli(root, 'init', '--content', 'notes')).status, 0);
+  assert.ok(existsSync(join(root, 'notes', CONFIG_FILENAME)));
+
+  for (const output of ['notes/dist/index.html', 'dist/index.html']) writeText(root, output, '<html></html>');
+  git(root, 'add', '-A');
+  assert.deepEqual(
+    git(root, 'ls-files').split('\n').filter(Boolean).sort(),
+    ['.gitignore', 'notes/alpha.md', `notes/${CONFIG_FILENAME}`].sort(),
+  );
 });
 
-test('init writes the config where a build with the same flags will read it', () => {
-  withScratchSync('tk32-where-', (root) => {
-    git(root, 'init', '-q', '.');
-    writeText(root, 'notes/alpha.md', '# Alpha\n\nProse.\n');
-    assert.equal(cli(root, 'init', '--content', 'notes').status, 0);
-    assert.ok(existsSync(join(root, 'notes', CONFIG_FILENAME)));
+/** The end of the chain `init` starts: `<content>/publish.config.yaml` is what the build reads. */
+test('a configured exclusion withholds the file from the built site, end to end', async () => {
+  const dist = await buildCached(CONFIGURED_SITE);
+  assert.match(buildOutput(dist), /content: 4 discovered, 2 published, 2 dropped/);
+  assert.deepEqual(readdirSync(join(dist, 'notes')).sort(), ['alpha', 'beta']);
 
-    writeText(root, 'notes/drafts/secret.md', '# Secret\n\nzqxwithheld\n');
-    writeFileSync(
-      join(root, 'notes', CONFIG_FILENAME),
-      `${readFileSync(join(root, 'notes', CONFIG_FILENAME), 'utf8')}\nexclude:\n  - "drafts/**"\n`,
-      'utf8',
-    );
-    const build = cli(root, 'build', '--content', 'notes', '--out', 'dist');
-    assert.equal(build.status, 0, build.output);
-    assert.ok(readFileSync(join(root, 'notes', 'drafts', 'secret.md'), 'utf8').includes('zqxwithheld'));
-    const leaked = filesUnder(join(root, 'dist')).filter((f) => readFileSync(f, 'utf8').includes('zqxwithheld'));
-    assert.deepEqual(leaked, []);
-  });
-}, 120_000);
+  const files = filesUnder(dist).map((name) => join(dist, name));
+  assert.deepEqual(
+    files.filter((file) => carries(file, EXCLUDED_TOKEN)),
+    [],
+    'the excluded note reached the published site',
+  );
+  // The control: the same read reaches text that exists only once inflated.
+  const published = 'The second note';
+  assert.ok(
+    files.some((file) => !readFileSync(file, 'utf8').includes(published) && readPublishedText(file).includes(published)),
+    'decompression did not reach the search index',
+  );
+}, 300_000);
 
-test('init covers the build output of a --content subdirectory', () => {
-  withScratchSync('tk32-nested-', (root) => {
-    git(root, 'init', '-q', '.');
-    writeText(root, 'notes/alpha.md', '# Alpha\n\nProse.\n');
-    assert.equal(cli(root, 'init', '--content', 'notes').status, 0);
-    const build = cli(root, 'build', '--content', 'notes', '--out', 'notes/dist');
-    assert.equal(build.status, 0, build.output);
-    assert.ok(filesUnder(join(root, 'notes', 'dist')).length > 10);
-
-    git(root, 'add', '-A');
-    assert.deepEqual(
-      git(root, 'ls-files').stdout.split('\n').filter(Boolean).sort(),
-      ['.gitignore', 'notes/alpha.md', `notes/${CONFIG_FILENAME}`].sort(),
-    );
-  });
-}, 120_000);
-
-test("init prints no path and no filename from the user's repository", () => {
-  const run = (label: string, note: string): string =>
-    withScratchSync(`tk32-say-${label}-`, (root) => {
-      git(root, 'init', '-q', '.');
-      writeText(root, note, '# A\n\nProse.\n');
-      const result = cli(root, 'init');
-      assert.equal(result.status, 0, result.output);
-      assert.ok(!result.output.includes(root), 'init printed cwd path');
-      return result.output;
-    });
-  assert.equal(run('one', 'alpha.md'), run('two', 'clients-acme-2026-renewal.md'));
+test.concurrent("init prints no path and no filename from the user's repository", async () => {
+  const output = async (note: string): Promise<string> => {
+    const root = notesRepository(note);
+    const result = await cli(root, 'init');
+    assert.equal(result.status, 0, result.output);
+    assert.ok(!result.output.includes(root), 'init printed cwd path');
+    return result.output;
+  };
+  const [plain, named] = await Promise.all(['alpha.md', 'clients-acme-2026-renewal.md'].map(output));
+  assert.equal(plain, named);
 });
 
-test('init is named by the usage text', () => {
-  const help = cli(ROOT, '--help');
-  assert.equal(help.status, 0);
-  assert.match(help.output, /\banc init \[options\]/);
-});
-
-test('--version and -v print the manifest version and succeed', () => {
+test.concurrent('--help names init; --version and -v print the manifest version', async () => {
   const { version } = packageManifest();
   assert.match(version, /^\d+\.\d+\.\d+/);
   for (const flag of ['--version', '-v']) {
-    const run = cli(ROOT, flag);
+    const run = await cli(ROOT, flag);
     assert.equal(run.status, 0);
-    assert.equal(run.output.trim(), version);
+    assert.equal(run.stdout.trim(), version);
   }
-  assert.match(cli(ROOT, '--help').output, /--version, -v/);
+  const help = await cli(ROOT, '--help');
+  assert.equal(help.status, 0);
+  assert.match(help.output, /\banc init \[options\]/);
+  assert.match(help.output, /--version, -v/);
 });
 
-test('init refuses an unrecognised option without echoing it', () => {
-  withScratchSync('tk32-argv-', (root) => {
-    notesRepository(root);
-    const run = cli(root, 'init', '--clients-acme-2026-renewal');
-    assert.equal(run.status, 1);
-    assert.ok(!run.output.includes('clients-acme-2026-renewal'));
-  });
-  assert.throws(
-    () => parseInitArguments(['--clients-acme-2026-renewal']),
-    (error: unknown) => error instanceof Error && !error.message.includes('clients-acme'),
-  );
+test.concurrent('init refuses an unrecognised option without echoing it', async () => {
+  const run = await cli(notesRepository(), 'init', '--clients-acme-2026-renewal');
+  assert.equal(run.status, 1);
+  assert.ok(!run.output.includes('clients-acme-2026-renewal'));
+  const { message } = expectBuildFailure(() => parseInitArguments(['--clients-acme-2026-renewal']));
+  assert.ok(!message.includes('clients-acme'));
 });
 
 test("nothing init writes into a user's repository names this project", () => {
@@ -332,26 +297,31 @@ test('the media-provider input is a closed set that fails invalid values loudly'
   assert.match(validation, /exit 1/);
   assert.doesNotMatch(validation.slice(validation.indexOf('*)')), /\$\{?PUBLISH_MEDIA_PROVIDER/);
 
-  const run = (value: string) =>
-    spawnSync(
-      'bash',
-      ['-c', `${validation}\nprintf 'count=%s\\n' "\${#media_args[@]}"\nprintf 'args=%s\\n' "\${media_args[*]}"`],
-      { encoding: 'utf8', env: { ...process.env, PUBLISH_MEDIA_PROVIDER: value } },
-    );
+  // One shell, one subshell per value: the validation block `exit`s.
+  const values = ['', 'r2', 's3', 's3; echo do-not-print'];
+  const probe = spawnSync(
+    bashExecutable(),
+    [
+      '-c',
+      `for PUBLISH_MEDIA_PROVIDER in "$@"; do ( ${validation}\n` +
+        `printf 'count=%s args=%s\\n' "\${#media_args[@]}" "\${media_args[*]}" ) 2>&1; echo "status=$?"; echo ===; done`,
+      'probe',
+      ...values,
+    ],
+    { encoding: 'utf8' },
+  );
+  assert.equal(probe.status, 0, probe.stderr);
+  const [absent, r2, s3, invalid] = probe.stdout.split('===\n');
 
-  const absent = run('');
-  assert.equal(absent.status, 0, `an empty media-provider failed:\n${absent.stderr}`);
-  assert.match(absent.stdout, /count=0/, 'an empty media-provider still passed --media');
-  for (const provider of ['r2', 's3']) {
-    const accepted = run(provider);
-    assert.equal(accepted.status, 0, `media-provider ${provider} failed:\n${accepted.stderr}`);
-    assert.match(accepted.stdout, /count=2/, `media-provider ${provider} did not pass --media and its value`);
-    assert.ok(accepted.stdout.includes(`args=--media ${provider}`), `media-provider ${provider} passed the wrong arguments`);
+  assert.match(absent!, /status=0/, `an empty media-provider failed:\n${absent}`);
+  assert.match(absent!, /count=0/, 'an empty media-provider still passed --media');
+  for (const [provider, output] of [['r2', r2!], ['s3', s3!]] as const) {
+    assert.match(output, /status=0/, `media-provider ${provider} failed:\n${output}`);
+    assert.ok(output.includes(`count=2 args=--media ${provider}`), `media-provider ${provider}: ${output}`);
   }
-  const invalid = run('s3; echo do-not-print');
-  assert.equal(invalid.status, 1, 'an unsupported media-provider did not fail the step');
-  assert.match(invalid.stderr, /media-provider must be empty, r2, or s3/);
-  assert.ok(!`${invalid.stdout}${invalid.stderr}`.includes('do-not-print'), 'the refusal echoed the invalid value');
+  assert.match(invalid!, /status=1/, 'an unsupported media-provider did not fail the step');
+  assert.match(invalid!, /media-provider must be empty, r2, or s3/);
+  assert.ok(!invalid!.includes('do-not-print'), 'the refusal echoed the invalid value');
 });
 
 test('the action refuses a shallow clone', () => {
@@ -399,13 +369,4 @@ test('the action names the package nowhere, so a rename is one edit', () => {
   assert.ok(manifest.name.length > 0 && !ACTION.includes(manifest.name));
   assert.match(`a line mentioning ${own}`, new RegExp(own, 'i'));
   assert.doesNotMatch(ACTION, new RegExp(own, 'i'));
-});
-
-test('action.yml is in no tarball this package produces', () => {
-  withScratchSync('tk32-pack-', (staged) => {
-    compilePackage(staged);
-    const packed = filesUnder(staged).map((file) => file.slice(staged.length + 1).replaceAll('\\', '/'));
-    assert.ok(packed.length > 0 && packed.includes('package.json'));
-    assert.deepEqual(packed.filter((file) => file.endsWith('action.yml')), []);
-  });
 });

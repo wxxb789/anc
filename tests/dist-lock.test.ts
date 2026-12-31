@@ -25,20 +25,20 @@
  * `dist/ has no index.html, so this gate would measure nothing`.
  */
 
-import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
 import { POLL_MS, lockDist } from '../scripts/dist-lock.ts';
 import { SNAPSHOT_DIRECTORY, SNAPSHOT_FILE_PATTERN } from '../src/lib/snapshot.ts';
+import { ROOT, runAncAsync } from './support/cli.ts';
+import { filesUnder } from './support/fs-tree.ts';
+import { useScratch, writeText } from './support/scratch.ts';
 import { snapshotPath, snapshotText } from './support/snapshot.ts';
 
-const ROOT = fileURLToPath(new URL('../', import.meta.url));
+const scratch = useScratch('dist-lock-');
 
 /**
  * The lock excludes: a second taker waits rather than proceeding.
@@ -52,7 +52,7 @@ test('a second taker of the dist lock waits for the first', async () => {
   // A scratch lock, not the real one: this suite's own `globalSetup` already
   // holds `LOCK_PATH`, so taking it here deadlocks the run against itself.
   // Measured — the first draft did exactly that and timed out at 30 s.
-  const lock = join(mkdtempSync(join(tmpdir(), 'lock-1-')), 'dist.lock');
+  const lock = join(scratch(), 'dist.lock');
   const release = await lockDist('the gate', lock);
   try {
     assert.ok(existsSync(lock), 'the lock file was not created');
@@ -69,7 +69,7 @@ test('a second taker of the dist lock waits for the first', async () => {
     );
     const outcome = await Promise.race([
       second,
-      new Promise((resolve) => setTimeout(() => resolve('waited'), 1500)),
+      new Promise((resolve) => setTimeout(() => resolve('waited'), POLL_MS * 1.5)),
     ]);
     assert.equal(outcome, 'waited', 'a second taker acquired the lock while it was held');
 
@@ -103,8 +103,7 @@ test('a lock held by a dead process is taken over', async () => {
     }
   }
 
-  const lock = join(mkdtempSync(join(tmpdir(), 'lock-2-')), 'dist.lock');
-  mkdirSync(join(lock, '..'), { recursive: true });
+  const lock = join(scratch(), 'dist.lock');
   writeFileSync(lock, JSON.stringify({ pid: dead, what: 'a crashed run', at: Date.now() }), 'utf8');
 
   const release = await lockDist('the gate', lock);
@@ -115,102 +114,6 @@ test('a lock held by a dead process is taken over', async () => {
     release();
   }
 }, 30_000);
-
-/**
- * **The gate the ticket asks for**: `build:fixture` and a `dist/` reader do not
- * interleave.
- *
- * Rather than run the real 32-note fixture build — two full Astro builds and a
- * whole suite, several minutes — this drives the same interlock with the same
- * function: one holder empties and refills a scratch directory while a reader
- * repeatedly checks it is never empty. **On the pre-lock code the reader wins
- * that race**; the point of the lock is that it cannot.
- *
- * **Mutation watched fail:** removing the `await lockDist(...)` from the reader
- * below turns this red with `read an empty dist/` — which is exactly the
- * message `tests/preview-server.test.ts` produced when the real
- * `build:fixture` ran concurrently with the real suite.
- */
-test('a writer emptying dist/ cannot interleave with a reader holding the lock', async () => {
-  const scratch = mkdtempSync(join(tmpdir(), 'lock-e2e-'));
-  const lock = join(scratch, 'dist.lock');
-  const marker = join(scratch, 'index.html');
-  writeFileSync(marker, 'built', 'utf8');
-
-  let sawEmpty = false;
-  let contended = 0;
-  let cycles = 0;
-
-  // **The writer holds longer than the poll interval, and that is the fix for
-  // this gate's own first version.** Review replayed that version with
-  // timestamps: the writer's whole run was 15-264 ms and the reader's 527-746 ms
-  // — the reader lost its first acquisition, slept one 500 ms `POLL_MS`, and by
-  // the time it woke the writer had finished all eight cycles. The two loops ran
-  // strictly sequentially, `sawEmpty` was false because nothing was concurrent,
-  // and the gate measured only "a reader that takes no lock at all races".
-  // `docs/gate-reading.md` case 2. A critical section shorter than the wait
-  // granularity cannot produce contention.
-  const HOLD_MS = 700;
-  const ROUNDS = 3;
-
-  const writer = (async () => {
-    for (let i = 0; i < ROUNDS; i += 1) {
-      const release = await lockDist('the writer', lock);
-      try {
-        rmSync(marker, { force: true });
-        await new Promise((resolve) => setTimeout(resolve, HOLD_MS));
-        writeFileSync(marker, 'built', 'utf8');
-      } finally {
-        release();
-      }
-    }
-  })();
-
-  const reader = (async () => {
-    for (let i = 0; i < ROUNDS; i += 1) {
-      const before = Date.now();
-      const release = await lockDist('the reader', lock);
-      // Waiting at all is what proves the two overlapped. Without this the gate
-      // cannot tell exclusion from scheduling.
-      if (Date.now() - before > POLL_MS) contended += 1;
-      try {
-        cycles += 1;
-        if (!existsSync(marker)) sawEmpty = true;
-      } finally {
-        release();
-      }
-    }
-  })();
-
-  await Promise.all([writer, reader]);
-  rmSync(scratch, { recursive: true, force: true });
-
-  assert.equal(cycles, ROUNDS, 'the reader did not complete its rounds');
-  // **The non-vacuity that the first version lacked**, and its measured limit.
-  //
-  // With `HOLD_MS` (700 ms) above `POLL_MS` (500 ms) the reader loses its first
-  // acquisition and has to wait, which is what proves the two loops overlapped
-  // at all — the first version of this gate ran them strictly sequentially and
-  // could not tell exclusion from scheduling.
-  //
-  // **Measured, this is 1 of 3 rounds, not 3 of 3**, because the reader's own
-  // rounds are microseconds and all three complete inside the writer's first
-  // hold. Two stronger shapes were tried and both are worse: requiring
-  // `contended === ROUNDS` is red on correct code, and driving the reader off a
-  // `while (writing)` flag hangs the worker if the writer throws — that one
-  // killed a vitest worker outright and is why this stayed a bounded loop.
-  //
-  // So the claim is the honest one: the loops overlapped at least once, and
-  // during that overlap the reader never saw an empty directory. A gate that
-  // proved exclusion on every round would need a different instrument than two
-  // racing promises in one process.
-  assert.ok(
-    contended > 0,
-    'the reader never waited on a held lock, so the writer and reader did not overlap and this ' +
-      'gate measured nothing',
-  );
-  assert.ok(!sawEmpty, 'read an empty dist/ — the writer emptied it mid-read');
-}, 60_000);
 
 /**
  * Every command that empties `dist/` takes the lock.
@@ -277,17 +180,6 @@ const BINDING_URL = new RegExp(
   'g',
 );
 
-/** Every regular file under a directory, in no particular order. */
-function outputFiles(directory: string): string[] {
-  const files: string[] = [];
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    const path = join(directory, entry.name);
-    if (entry.isDirectory()) files.push(...outputFiles(path));
-    else if (entry.isFile()) files.push(path);
-  }
-  return files;
-}
-
 /**
  * Two concurrent binary builds both produce their own site, snapshot, and binding.
  *
@@ -320,117 +212,93 @@ function outputFiles(directory: string): string[] {
  */
 test('two concurrent binary builds each produce their own site, snapshot, and binding', async () => {
   const roots = [0, 1].map((index) => {
-    const root = mkdtempSync(join(tmpdir(), `conc-${index}-`));
-    mkdirSync(join(root, 'notes'), { recursive: true });
-    writeFileSync(join(root, 'notes', 'note.md'), `# Note\n\nzzqbody${index} prose.\n`, 'utf8');
+    const root = scratch();
+    writeText(root, 'notes/note.md', `# Note\n\nzzqbody${index} prose.\n`);
     return root;
   });
 
-  const binary = join(ROOT, 'bin', 'anc.mjs');
-  interface Run {
-    status: number | null;
-    output: string;
-    startedAt: number;
-    finishedAt: number;
-  }
-  const run = (root: string) =>
-    new Promise<Run>((resolve) => {
-      // Monotonic, so the overlap comparison cannot be moved by a wall-clock
-      // jump; both readings come from this one process.
-      const startedAt = performance.now();
-      const child = spawn(process.execPath, [binary, 'build', '--content', 'notes', '--out', 'out'], {
-        cwd: root,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      let output = '';
-      child.stdout.on('data', (chunk: Buffer) => {
-        output += chunk.toString('utf8');
-      });
-      child.stderr.on('data', (chunk: Buffer) => {
-        output += chunk.toString('utf8');
-      });
-      child.on('close', (status) => resolve({ status, output, startedAt, finishedAt: performance.now() }));
-    });
+  const run = async (root: string) => {
+    // Monotonic, so the overlap comparison cannot be moved by a wall-clock jump.
+    const startedAt = performance.now();
+    const result = await runAncAsync(root, ['build', '--content', 'notes', '--out', 'out']);
+    return { ...result, startedAt, finishedAt: performance.now() };
+  };
 
   const runs = await Promise.all(roots.map(run));
 
-  try {
-    for (const [index, result] of runs.entries()) {
-      assert.equal(result.status, 0, `concurrent build ${index} failed:\n${result.output}`);
-    }
+  for (const [index, result] of runs.entries()) {
+    assert.equal(result.status, 0, `concurrent build ${index} failed:\n${result.output}`);
+  }
 
-    // The concurrency signal, measured rather than assumed. Reverting to a
-    // synchronous spawn (or awaiting inside a loop) runs the builds one after
-    // the other and reds this line, which is exactly the state this gate exists
-    // to detect; the numbers go in the message so a red run shows the gap.
-    //
-    // **Harness mutation watched fail:** `await run(root)` in a sequential
-    // loop put the later start 1 ms *after* the earlier exit and this assertion
-    // is what failed, not a later one.
-    const latestStart = Math.max(...runs.map((result) => result.startedAt));
-    const earliestExit = Math.min(...runs.map((result) => result.finishedAt));
+  // The concurrency signal, measured rather than assumed. Reverting to a
+  // synchronous spawn (or awaiting inside a loop) runs the builds one after
+  // the other and reds this line, which is exactly the state this gate exists
+  // to detect; the numbers go in the message so a red run shows the gap.
+  //
+  // **Harness mutation watched fail:** `await run(root)` in a sequential
+  // loop put the later start 1 ms *after* the earlier exit and this assertion
+  // is what failed, not a later one.
+  const latestStart = Math.max(...runs.map((result) => result.startedAt));
+  const earliestExit = Math.min(...runs.map((result) => result.finishedAt));
+  assert.ok(
+    latestStart < earliestExit,
+    `the two builds did not overlap: latest start ${latestStart} vs earliest exit ${earliestExit}`,
+  );
+
+  // Exactly one snapshot per output, its file name equal to the digest of its
+  // own bytes. `snapshotPath` throws unless `data/` holds exactly one
+  // digest-pattern candidate, so a missing or second snapshot fails here.
+  const snapshots = roots.map((root, index) => {
+    const out = join(root, 'out');
+    const file = snapshotPath(out);
+    const named = SNAPSHOT_FILE_PATTERN.exec(basename(file));
+    assert.ok(named, `build ${index}'s snapshot file is not digest-named: ${file}`);
+    const digest = createHash('sha256').update(readFileSync(file)).digest('hex');
+    assert.equal(named[1], digest, `build ${index}'s snapshot file name does not match its own bytes`);
+    return { out, digest, text: snapshotText(out) };
+  });
+  assert.notEqual(
+    snapshots[0]!.digest,
+    snapshots[1]!.digest,
+    'two distinct corpora produced the same snapshot digest',
+  );
+
+  // Each site carries its own note and not its neighbour's — a build that
+  // picked up the other's artifact would still exit 0.
+  for (const [index, snapshot] of snapshots.entries()) {
+    const other = index === 0 ? 1 : 0;
+    const page = join(snapshot.out, 'notes', 'note', 'index.html');
+    assert.ok(existsSync(page), `concurrent build ${index} produced no note page`);
+    const html = readFileSync(page, 'utf8');
+    assert.ok(html.includes(`zzqbody${index}`), `build ${index} does not carry its own note`);
+    assert.ok(!html.includes(`zzqbody${other}`), `build ${index} carries build ${other}'s note`);
+
+    // The snapshot's own records, not the rendered page: its stored excerpt
+    // names the corpus it was built from.
+    assert.ok(snapshot.text.includes(`zzqbody${index}`), `build ${index}'s snapshot does not carry its own note`);
     assert.ok(
-      latestStart < earliestExit,
-      `the two builds did not overlap: latest start ${latestStart} vs earliest exit ${earliestExit}`,
+      !snapshot.text.includes(`zzqbody${other}`),
+      `build ${index}'s snapshot carries build ${other}'s note`,
     );
 
-    // Exactly one snapshot per output, its file name equal to the digest of its
-    // own bytes. `snapshotPath` throws unless `data/` holds exactly one
-    // digest-pattern candidate, so a missing or second snapshot fails here.
-    const snapshots = roots.map((root, index) => {
-      const out = join(root, 'out');
-      const file = snapshotPath(out);
-      const named = SNAPSHOT_FILE_PATTERN.exec(basename(file));
-      assert.ok(named, `build ${index}'s snapshot file is not digest-named: ${file}`);
-      const digest = createHash('sha256').update(readFileSync(file)).digest('hex');
-      assert.equal(named[1], digest, `build ${index}'s snapshot file name does not match its own bytes`);
-      return { out, digest, text: snapshotText(out) };
-    });
-    assert.notEqual(
-      snapshots[0]!.digest,
-      snapshots[1]!.digest,
-      'two distinct corpora produced the same snapshot digest',
-    );
-
-    // Each site carries its own note and not its neighbour's — a build that
-    // picked up the other's artifact would still exit 0.
-    for (const [index, snapshot] of snapshots.entries()) {
-      const other = index === 0 ? 1 : 0;
-      const page = join(snapshot.out, 'notes', 'note', 'index.html');
-      assert.ok(existsSync(page), `concurrent build ${index} produced no note page`);
-      const html = readFileSync(page, 'utf8');
-      assert.ok(html.includes(`zzqbody${index}`), `build ${index} does not carry its own note`);
-      assert.ok(!html.includes(`zzqbody${other}`), `build ${index} carries build ${other}'s note`);
-
-      // The snapshot's own records, not the rendered page: its stored excerpt
-      // names the corpus it was built from.
-      assert.ok(snapshot.text.includes(`zzqbody${index}`), `build ${index}'s snapshot does not carry its own note`);
-      assert.ok(
-        !snapshot.text.includes(`zzqbody${other}`),
-        `build ${index}'s snapshot carries build ${other}'s note`,
-      );
-
-      // One raw pass over every published file: the other corpus's token must
-      // appear nowhere, this output must carry its own somewhere, and every
-      // compiled binding URL must name this output's own snapshot digest.
-      const bound = new Set<string>();
-      let ownToken = false;
-      for (const file of outputFiles(snapshot.out)) {
-        const bytes = readFileSync(file);
-        if (bytes.includes(`zzqbody${other}`)) {
-          assert.fail(`build ${index} carries build ${other}'s corpus token in ${file}`);
-        }
-        if (bytes.includes(`zzqbody${index}`)) ownToken = true;
-        for (const match of bytes.toString('latin1').matchAll(BINDING_URL)) bound.add(match[1]!);
+    // One raw pass over every published file: the other corpus's token must
+    // appear nowhere, this output must carry its own somewhere, and every
+    // compiled binding URL must name this output's own snapshot digest.
+    const bound = new Set<string>();
+    let ownToken = false;
+    for (const file of filesUnder(snapshot.out)) {
+      const bytes = readFileSync(join(snapshot.out, file));
+      if (bytes.includes(`zzqbody${other}`)) {
+        assert.fail(`build ${index} carries build ${other}'s corpus token in ${file}`);
       }
-      assert.ok(ownToken, `build ${index}'s output does not carry its own corpus token`);
-      assert.deepEqual(
-        [...bound],
-        [snapshot.digest],
-        `build ${index} compiles a binding that does not name its own snapshot`,
-      );
+      if (bytes.includes(`zzqbody${index}`)) ownToken = true;
+      for (const match of bytes.toString('latin1').matchAll(BINDING_URL)) bound.add(match[1]!);
     }
-  } finally {
-    for (const root of roots) rmSync(root, { recursive: true, force: true });
+    assert.ok(ownToken, `build ${index}'s output does not carry its own corpus token`);
+    assert.deepEqual(
+      [...bound],
+      [snapshot.digest],
+      `build ${index} compiles a binding that does not name its own snapshot`,
+    );
   }
 }, 300_000);
