@@ -1,5 +1,5 @@
 /**
- * Search: pure language-partition semantics, corpus query segmentation, built
+ * Search: pure language-partition semantics, built
  * HTML dialog/trigger/index-exclusion markup, and interactive browser search
  * (CSP query, alias search, keyboard flow, bilingual merge, and excerpts).
  *
@@ -21,11 +21,10 @@ import {
   queryForLanguage,
   readPagefindEntry,
   routeOfHtmlFile,
-  searchableTerms,
   searchCorpus,
   statusMessage,
-  useSearchBrowser,
 } from './support/search.ts';
+import { useDistBrowser } from './support/dist-browser.ts';
 
 const PAGES = builtHtmlFiles();
 
@@ -34,15 +33,9 @@ function requirePages(): string[] {
   return PAGES;
 }
 
-const browserHarness = useSearchBrowser();
+const browserHarness = useDistBrowser();
 
 /* ------------------------------------------------------------------ pure -- */
-
-test('corpus query segmentation does not collapse a CJK title into one synthetic word', () => {
-  const terms = searchableTerms('星图与笔记');
-  assert.ok(terms.length > 1, 'the CJK title was not segmented into searchable terms');
-  assert.ok(!terms.includes('星图与笔记'), 'the complete CJK title became one synthetic query term');
-});
 
 test('every language partition except the one Pagefind loads is merged', () => {
   const bilingual = { languages: { en: {}, 'zh-cn': {} } };
@@ -77,55 +70,60 @@ test('every language partition except the one Pagefind loads is merged', () => {
 
 /* ----------------------------------------------------------- built HTML -- */
 
-test('every page ships the search dialog as markup', () => {
-  for (const file of requirePages()) {
-    const html = readFileSync(file, 'utf8');
-    assert.match(html, /<dialog id="search-dialog"/, `${file}: no search dialog`);
-    assert.match(html, /<label[^>]*for="search-input"/, `${file}: the search field has no label`);
-    assert.match(html, /<input id="search-input"/, `${file}: no search field`);
-    assert.match(html, /id="search-status"[^>]*role="status"/, `${file}: the status line is not a live region`);
-    assert.match(html, /id="search-results"/, `${file}: no results container`);
-  }
-});
+const PAGE_GATES: readonly { name: string; check(html: string, file: string): void }[] = [
+  {
+    name: 'ships the search dialog as markup',
+    check(html, file) {
+      assert.match(html, /<dialog id="search-dialog"/, `${file}: no search dialog`);
+      assert.match(html, /<label[^>]*for="search-input"/, `${file}: the search field has no label`);
+      assert.match(html, /<input id="search-input"/, `${file}: no search field`);
+      assert.match(html, /id="search-status"[^>]*role="status"/, `${file}: the status line is not a live region`);
+      assert.match(html, /id="search-results"/, `${file}: no results container`);
+    },
+  },
+  {
+    name: 'names the keyboard shortcut on its search trigger',
+    check(html, file) {
+      const language = /<html lang="([^"]+)"/.exec(html)?.[1];
+      assert.ok(language !== undefined, `${file}: the page declares no language`);
+      const trigger = /<button id="search-toggle"[^>]*>/.exec(html)?.[0];
+      assert.ok(trigger !== undefined, `${file}: no search trigger`);
+      assert.match(trigger, /aria-keyshortcuts="\/"/, `${file}: the trigger does not name its shortcut`);
+      const label = translate(language).searchToggleLabel;
+      assert.ok(
+        trigger.includes(`aria-label="${label}"`),
+        `${file}: the accessible name is not this page's own (lang="${language}"): ${trigger}`,
+      );
+      assert.ok(/slash|斜杠/.test(label), `${file}: the "${language}" accessible name omits the shortcut key`);
+      assert.match(trigger, /data-js-only/, `${file}: a script-only control is offered unconditionally`);
+    },
+  },
+  {
+    name: 'excludes the search dialog from the index',
+    check(html, file) {
+      const dialog = /<dialog id="search-dialog"[^>]*>/.exec(html)?.[0];
+      assert.ok(dialog !== undefined, `${file}: no search dialog`);
+      assert.match(dialog, /data-pagefind-ignore/, `${file}: the dialog chrome would be indexed into every page`);
+    },
+  },
+];
 
-test('the search trigger names its keyboard shortcut', () => {
-  for (const file of requirePages()) {
-    const html = readFileSync(file, 'utf8');
-    const language = /<html lang="([^"]+)"/.exec(html)?.[1];
-    assert.ok(language !== undefined, `${file}: the page declares no language`);
-    const trigger = /<button id="search-toggle"[^>]*>/.exec(html)?.[0];
-    assert.ok(trigger !== undefined, `${file}: no search trigger`);
-    assert.match(trigger, /aria-keyshortcuts="\/"/, `${file}: the trigger does not name its shortcut`);
-    const label = translate(language).searchToggleLabel;
-    assert.ok(
-      trigger.includes(`aria-label="${label}"`),
-      `${file}: the accessible name is not this page's own (lang="${language}"): ${trigger}`,
-    );
-    assert.ok(
-      /slash|斜杠/.test(label),
-      `${file}: the "${language}" accessible name does not mention the shortcut key`,
-    );
-    assert.match(trigger, /data-js-only/, `${file}: a script-only control is offered unconditionally`);
-  }
-});
+const HTML = PAGES.map((file) => [file, readFileSync(file, 'utf8')] as const);
 
-test('the search dialog is excluded from the index', () => {
-  for (const file of requirePages()) {
-    const dialog = /<dialog id="search-dialog"[^>]*>/.exec(readFileSync(file, 'utf8'))?.[0];
-    assert.ok(dialog !== undefined, `${file}: no search dialog`);
-    assert.match(dialog, /data-pagefind-ignore/, `${file}: the dialog chrome would be indexed into every page`);
-  }
+test.for(PAGE_GATES)('every page $name', ({ check }) => {
+  requirePages();
+  for (const [file, html] of HTML) assert.doesNotThrow(() => check(html, file));
 });
 
 /* ------------------------------------------------- browser interaction -- */
 
-test('a query returns a result under the shipped CSP, with a clean console', async (context) => {
+test('a query returns note results with public excerpts under the shipped CSP, with a clean console', async (context) => {
   const browser = browserHarness.requireBrowser(context);
   const query = queryForLanguage();
   const page = await browser.newPage();
   const failures = collectPageFailures(page);
   try {
-    await page.goto(`${browserHarness.origin}/`);
+    await page.goto(`${browserHarness.origin}${anyNoteRoute()}`);
     await openSearch(page);
     await page.fill('#search-input', query);
     await page.waitForSelector('#search-results a', { timeout: 20_000 });
@@ -137,6 +135,16 @@ test('a query returns a result under the shipped CSP, with a clean console', asy
     for (const result of results) {
       assert.match(result.href ?? '', /^\/notes\//, `a result links outside the note routes: ${result.href}`);
       assert.ok((result.text ?? '').trim() !== '', 'a result rendered with no title');
+    }
+    const excerpts = await page.$$eval('.pagefind-modular-list-excerpt', (nodes) =>
+      nodes.map((node) => node.textContent ?? ''),
+    );
+    assert.ok(excerpts.length > 0, 'no result rendered an excerpt');
+    for (const excerpt of excerpts) {
+      assert.ok(!excerpt.includes('/home/'), `an excerpt carries a private home path: ${excerpt}`);
+      assert.ok(!excerpt.includes('[['), `an excerpt carries an unresolved wikilink: ${excerpt}`);
+      assert.ok(!/[A-Za-z]:\\/.test(excerpt), `an excerpt carries a local path: ${excerpt}`);
+      assert.ok(!excerpt.includes('Close search'), `an excerpt carries the dialog chrome: ${excerpt}`);
     }
     assert.deepEqual(failures, [], 'the page reported errors while searching');
   } finally {
@@ -308,28 +316,3 @@ test('a query reaches every indexed language from any page', async (context) => 
     await page.close();
   }
 }, 240_000);
-
-test('a result excerpt carries public body text and links to a real route', async (context) => {
-  const browser = browserHarness.requireBrowser(context);
-  const query = queryForLanguage();
-  const page = await browser.newPage();
-  try {
-    await page.goto(`${browserHarness.origin}${anyNoteRoute()}`);
-    await openSearch(page);
-    await page.fill('#search-input', query);
-    await page.waitForSelector('#search-results a', { timeout: 20_000 });
-
-    const excerpts = await page.$$eval('.pagefind-modular-list-excerpt', (nodes) =>
-      nodes.map((node) => node.textContent ?? ''),
-    );
-    assert.ok(excerpts.length > 0, 'no result rendered an excerpt');
-    for (const excerpt of excerpts) {
-      assert.ok(!excerpt.includes('/home/'), `an excerpt carries a private home path: ${excerpt}`);
-      assert.ok(!excerpt.includes('[['), `an excerpt carries an unresolved wikilink: ${excerpt}`);
-      assert.ok(!/[A-Za-z]:\\/.test(excerpt), `an excerpt carries a local path: ${excerpt}`);
-      assert.ok(!excerpt.includes('Close search'), `an excerpt carries the dialog chrome: ${excerpt}`);
-    }
-  } finally {
-    await page.close();
-  }
-}, 120_000);

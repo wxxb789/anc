@@ -39,6 +39,7 @@ import {
   WASM,
   WORKER_JS,
   checkSite,
+  type SiteOptions,
 } from './support/deployed-site.ts';
 
 test('parseArguments accepts a bare origin and optional timeout', () => {
@@ -125,36 +126,34 @@ test('normalizeHeaders lowercases names and keeps the last value', () => {
   assert.equal(headers.get('missing'), undefined);
 });
 
+const TITLES: readonly (readonly [string, string | undefined])[] = [
+  [ROOT_HTML, 'Example & notes'],
+  ['<title> Tag: agent · Notes </title>', 'Tag: agent · Notes'],
+  ['<title>   </title>', undefined],
+  ['<html><body>no title</body></html>', undefined],
+  // An escaped reference decodes exactly once, as the HTML tokenizer does.
+  ['<title>Escaping &amp;lt; Sites</title>', 'Escaping &lt; Sites'],
+  ['<title>&amp;amp;</title>', '&amp;'],
+  ['<title>&lt;b&gt;</title>', '<b>'],
+  // ASCII whitespace collapses; every other code point is preserved.
+  ['<title>Two  Spaces</title>', 'Two Spaces'],
+  ['<title>Two\u00a0\u00a0Spaces</title>', 'Two\u00a0\u00a0Spaces'],
+  ['<title>\u00a0Title\u00a0</title>', '\u00a0Title\u00a0'],
+  ['<title>\u2003Title\u2003</title>', '\u2003Title\u2003'],
+];
+
 test('findTitle reads, trims, and entity-decodes a non-empty title', () => {
-  assert.equal(findTitle(ROOT_HTML), 'Example & notes');
-  assert.equal(findTitle('<title> Tag: agent · Notes </title>'), 'Tag: agent · Notes');
-  assert.equal(findTitle('<title>   </title>'), undefined);
-  assert.equal(findTitle('<html><body>no title</body></html>'), undefined);
+  for (const [html, expected] of TITLES) assert.equal(findTitle(html), expected, JSON.stringify(html));
 });
 
-test('findTitle decodes an escaped reference exactly once, as the HTML tokenizer does', () => {
-  assert.equal(findTitle('<title>Escaping &amp;lt; Sites</title>'), 'Escaping &lt; Sites');
-  assert.equal(findTitle('<title>&amp;amp;</title>'), '&amp;');
-  assert.equal(findTitle('<title>&lt;b&gt;</title>'), '<b>');
-});
-
-test('findTitle collapses ASCII whitespace and preserves every other code point', () => {
+test('normalizeTitleWhitespace collapses and strips ASCII whitespace only', () => {
   for (const [input, expected] of [
     ['a  b', 'a b'],
     ['a\t\n\f\rb', 'a b'],
     ['  a b  ', 'a b'],
+    [' \t\n\f\r ', ''],
     ['a\u00a0\u00a0b', 'a\u00a0\u00a0b'],
     ['a\u2003b', 'a\u2003b'],
-  ] as const) {
-    assert.equal(normalizeTitleWhitespace(input), expected);
-  }
-  assert.equal(findTitle('<title>Two  Spaces</title>'), 'Two Spaces');
-  assert.equal(findTitle('<title>Two\u00a0\u00a0Spaces</title>'), 'Two\u00a0\u00a0Spaces');
-  assert.equal(normalizeTitleWhitespace(normalizeTitleWhitespace('a  b')), 'a b');
-});
-
-test('normalizeTitleWhitespace strips ASCII whitespace only, never a non-ASCII space', () => {
-  for (const [input, expected] of [
     ['\u00a0Title\u00a0', '\u00a0Title\u00a0'],
     ['\u2003Title\u2003', '\u2003Title\u2003'],
     ['\n\u00a0Title\u00a0\n', '\u00a0Title\u00a0'],
@@ -162,13 +161,10 @@ test('normalizeTitleWhitespace strips ASCII whitespace only, never a non-ASCII s
     ['\u00a0Boundary  \u2003Sites\u00a0', '\u00a0Boundary \u2003Sites\u00a0'],
     ['\u00a0\u2003\t\n', '\u00a0\u2003'],
     ['\u00a0', '\u00a0'],
-    [' \t\n\f\r ', ''],
   ] as const) {
-    assert.equal(normalizeTitleWhitespace(input), expected);
+    assert.equal(normalizeTitleWhitespace(input), expected, JSON.stringify(input));
+    assert.equal(normalizeTitleWhitespace(expected), expected, 'normalization is idempotent');
   }
-  assert.equal(normalizeTitleWhitespace(normalizeTitleWhitespace('\u00a0Title\u00a0')), '\u00a0Title\u00a0');
-  assert.equal(findTitle('<title>\u00a0Title\u00a0</title>'), '\u00a0Title\u00a0');
-  assert.equal(findTitle('<title>\u2003Title\u2003</title>'), '\u2003Title\u2003');
 });
 
 test('collectScriptUrls keeps local scripts and skips stylesheets and external scripts', () => {
@@ -262,33 +258,42 @@ test('findNoteRoutes returns unique note routes and ignores other links', () => 
   assert.deepEqual(findNoteRoutes(ROOT_HTML), ['/notes/first-note/', '/notes/second-note/']);
 });
 
-test('a site serving JavaScript as text/javascript passes every asset check', async () => {
-  const result = await checkSite({ scriptContentType: 'text/javascript; charset=utf-8' });
-  assert.equal(result.status, 0, result.output);
-  assert.match(result.output, /PASS hashed-asset — .*content-type=text\/javascript/);
-  assert.match(result.output, /PASS asset-chain — .*snapshot-worker-BVa-dMgA\.js/);
-  assert.match(result.output, /9 passed, 0 failed/);
-});
+const HTTP_CASES: readonly {
+  name: string;
+  options: SiteOptions;
+  passes: boolean;
+  expected: readonly RegExp[];
+}[] = [
+  {
+    // Default flags: the browser leg is opt-in, so no browser line is reported.
+    name: 'a site serving JavaScript as text/javascript passes every asset check',
+    options: { scriptContentType: 'text/javascript; charset=utf-8' },
+    passes: true,
+    expected: [
+      /PASS hashed-asset — .*content-type=text\/javascript/,
+      /PASS asset-chain — .*snapshot-worker-BVa-dMgA\.js/,
+      /9 passed, 0 failed/,
+    ],
+  },
+  {
+    name: 'a worker served as text/plain fails the asset chain',
+    options: { workerContentType: 'text/plain; charset=utf-8' },
+    passes: false,
+    expected: [
+      /FAIL asset-chain — snapshot worker \/_astro\/snapshot-worker-BVa-dMgA\.js is not a JavaScript module: .*content-type=text\/plain/,
+    ],
+  },
+  {
+    name: 'a tag index with the supported empty state passes without a tag route',
+    options: { tagIndexHtml: EMPTY_TAG_INDEX_HTML },
+    passes: true,
+    expected: [/PASS tag-index — .*tag-routes=0, empty-state present/, /8 passed, 0 failed/],
+  },
+];
 
-test('a worker served as text/plain fails the asset chain', async () => {
-  const result = await checkSite({ workerContentType: 'text/plain; charset=utf-8' });
-  assert.notEqual(result.status, 0, result.output);
-  assert.match(
-    result.output,
-    /FAIL asset-chain — snapshot worker \/_astro\/snapshot-worker-BVa-dMgA\.js is not a JavaScript module: .*content-type=text\/plain/,
-  );
-});
-
-test('a tag index with the supported empty state passes without a tag route', async () => {
-  const result = await checkSite({ tagIndexHtml: EMPTY_TAG_INDEX_HTML });
-  assert.equal(result.status, 0, result.output);
-  assert.match(result.output, /PASS tag-index — .*tag-routes=0, empty-state present/);
-  assert.doesNotMatch(result.output, /FAIL tag-route —/);
-  assert.match(result.output, /8 passed, 0 failed/);
-});
-
-test('the browser leg is opt-in: the default run reports no browser line', async () => {
-  const result = await checkSite({});
-  assert.equal(result.status, 0, result.output);
-  assert.doesNotMatch(result.output, /browser/);
+test.concurrent.for(HTTP_CASES)('$name', async ({ options, passes, expected }) => {
+  const result = await checkSite(options);
+  assert.equal(result.status === 0, passes, result.output);
+  for (const pattern of expected) assert.match(result.output, pattern);
+  assert.doesNotMatch(result.output, /browser|FAIL tag-route —/);
 });
