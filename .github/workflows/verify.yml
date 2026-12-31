@@ -88,6 +88,16 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      # Keyed on the installed version: each Playwright release pins its own
+      # browser build. `--with-deps` below still installs the system libraries.
+      - id: playwright
+        run: echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+
       # The four gates in `tests/rendered-page.test.ts` measure a real rendered
       # page, and they skip when no browser is present. That is right for a
       # fresh clone and wrong here: a gate nothing guarantees runs is the exact

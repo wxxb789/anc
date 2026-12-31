@@ -4,7 +4,7 @@
  * `git ls-files --eol` reports what the committed bytes actually are.
  */
 
-import { runCommand } from './process.ts';
+import { gitLsFiles, type GitListOptions } from './git.ts';
 
 export interface LineEndingScan {
   readonly trackedFiles: number;
@@ -27,25 +27,13 @@ const EOL_METADATA = /^i\/(\S*)\s+w\/\S*\s+attr\//;
  */
 export async function findLineEndingViolations(
   root: string,
-  options: { readonly env?: NodeJS.ProcessEnv; readonly timeoutMs?: number; readonly maxOutputBytes?: number } = {},
+  options: GitListOptions = {},
 ): Promise<LineEndingScan> {
-  const outcome = await runCommand({
-    command: ['git', 'ls-files', '--eol'],
-    cwd: root,
-    timeoutMs: options.timeoutMs ?? 60_000,
-    env: options.env,
-    maxOutputBytes: options.maxOutputBytes ?? Number.POSITIVE_INFINITY,
-  });
-  if (outcome.timedOut) throw new Error('git ls-files --eol timed out');
-  if (outcome.truncated) throw new Error('git ls-files --eol output was truncated; refusing incomplete scan');
-  if (outcome.status !== 0) {
-    const reason = outcome.output.split('\n').find((line) => line.trim().length > 0) ?? 'no output';
-    throw new Error(`git ls-files --eol exited ${outcome.status ?? 'none'}: ${reason}`);
-  }
+  const output = await gitLsFiles(root, ['--eol'], options);
 
   const violations: string[] = [];
   let trackedFiles = 0;
-  for (const line of outcome.output.split('\n')) {
+  for (const line of output.split('\n')) {
     if (line.trim().length === 0) continue;
     const tab = line.indexOf('\t');
     if (tab === -1) throw new Error(`unreadable git ls-files --eol line: ${line}`);

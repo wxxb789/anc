@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
+import { test } from 'vitest';
+
+import { contentEntry, withBacklinks } from './entry.ts';
+import { carries, filesUnder, readPublishedText, treeDigest } from './fs-tree.ts';
+import { git, templateRepo } from './git.ts';
+import { useScratch, writeTree } from './scratch.ts';
+import { withSyntheticSnapshot } from './snapshot-db.ts';
+
+const scratch = useScratch('support-test-');
+
+test('tree helpers list posix paths, inflate gzip, and refuse what they cannot inflate', () => {
+  const root = scratch();
+  writeTree(root, { 'z.txt': 'plain', '.d/e/f.gz': gzipSync('hidden needle') });
+  assert.deepEqual(filesUnder(root), ['.d/e/f.gz', 'z.txt']);
+  assert.deepEqual(treeDigest(root).files.map((file) => file.path), filesUnder(root));
+  assert.ok(carries(join(root, '.d/e/f.gz'), 'needle'));
+  assert.ok(!carries(join(root, 'z.txt'), 'needle'));
+  writeFileSync(join(root, 'broken.pf_fragment'), 'not gzip');
+  assert.throws(() => readPublishedText(join(root, 'broken.pf_fragment')), /could not be inflated/);
+});
+
+test('a template repository is committed, clean, and independent per copy', () => {
+  const copy = templateRepo({ 'a.md': '# A\n' }, { origin: 'https://example.invalid/r.git' });
+  const first = copy(join(scratch(), 'repo'));
+  writeFileSync(join(first, 'a.md'), 'changed');
+  const second = copy(join(scratch(), 'repo'));
+  assert.equal(git(second, 'status', '--porcelain'), '');
+  assert.equal(git(second, 'log', '--format=%an %aI'), 'Fixture 2020-01-01T00:00:00Z\n');
+});
+
+test('a synthetic corpus is queryable through the adapter', async () => {
+  const entries = withBacklinks([contentEntry('a', { outgoing: ['b'] }), contentEntry('b')]);
+  assert.deepEqual(entries[1]!.backlinks, ['a']);
+  await withSyntheticSnapshot(entries, ({ db }) => {
+    assert.deepEqual(db.select('SELECT slug FROM nodes ORDER BY id').map((row) => row['slug']), ['a', 'b']);
+  });
+});

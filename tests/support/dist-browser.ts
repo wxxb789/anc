@@ -3,7 +3,7 @@
  * browser-backed suites (`rendered-page*`, `search*`).
  */
 
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { readdirSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -11,10 +11,12 @@ import { afterAll, beforeAll, type TestContext } from 'vitest';
 import type { Browser, BrowserContext, BrowserContextOptions, ConsoleMessage, Page } from 'playwright';
 
 import { serveDist, type RequestHook, type ServedSite } from './browser-site.ts';
+import { CLOSE_HOOK_TIMEOUT_MS, launchChromium, openChromium, type LaunchedBrowser } from './browser.ts';
 
 const ROOT = new URL('../../', import.meta.url);
 export const DIST_DIR = fileURLToPath(new URL('dist/', ROOT));
 
+export { launchChromium };
 export type { RequestHook };
 
 /** Wait for the `#link-preview` panel to reach the requested visibility state. */
@@ -24,23 +26,6 @@ export function waitForPreview(page: Page, shown: boolean, timeout = 5_000): Pro
     shown,
     { timeout },
   );
-}
-
-/** Launch Chromium if Playwright's binary is installed; otherwise report the install hint. */
-export async function launchChromium(): Promise<{ browser: Browser } | { unavailable: string }> {
-  // Dynamic import keeps non-browser test environments from loading Playwright unless invoked.
-  const { chromium } = await import('playwright');
-  const install = 'run `pnpm exec playwright install chromium` to run the rendered gates';
-  let executable: string;
-  try {
-    executable = chromium.executablePath();
-  } catch (error) {
-    return { unavailable: `no Playwright browser is installed — ${install} (${String(error)})` };
-  }
-  if (!existsSync(executable)) {
-    return { unavailable: `no Playwright browser is installed at ${executable} — ${install}` };
-  }
-  return { browser: await chromium.launch() };
 }
 
 /** Every directory route in `dist/`, excluding `pagefind/`. */
@@ -76,7 +61,7 @@ export interface DistBrowserHarness {
 export function useDistBrowser(onRequest?: RequestHook): DistBrowserHarness {
   let served: ServedSite | undefined;
   let origin = '';
-  let launched: { browser: Browser } | { unavailable: string } | undefined;
+  let launched: LaunchedBrowser | { unavailable: string } | undefined;
   let routes: string[] = [];
 
   beforeAll(async () => {
@@ -88,7 +73,7 @@ export function useDistBrowser(onRequest?: RequestHook): DistBrowserHarness {
     routes = builtDirectoryRoutes();
     assert.ok(routes.length > 0, 'the build produced no pages to render');
 
-    launched = await launchChromium();
+    launched = await openChromium();
     if ('unavailable' in launched) return;
 
     served = await serveDist(DIST_DIR, onRequest === undefined ? {} : { onRequest });
@@ -96,9 +81,9 @@ export function useDistBrowser(onRequest?: RequestHook): DistBrowserHarness {
   }, 120_000);
 
   afterAll(async () => {
-    if (launched !== undefined && 'browser' in launched) await launched.browser.close();
+    if (launched !== undefined && 'close' in launched) await launched.close();
     await served?.close();
-  }, 180_000);
+  }, CLOSE_HOOK_TIMEOUT_MS);
 
   const requireBrowser = (context: TestContext): Browser => {
     assert.ok(launched !== undefined, 'the suite setup did not run, so no browser was prepared');

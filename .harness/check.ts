@@ -53,6 +53,8 @@ export interface CheckDefinition {
   readonly title: string;
   /** Command this check spawns, when it delegates to the toolchain. */
   readonly command?: readonly string[];
+  /** Checks that must pass first; each is listed earlier in the registry. */
+  readonly needs?: readonly string[];
   readonly timeoutMs: number;
   readonly run: (context: CheckContext) => Promise<CheckOutcome> | CheckOutcome;
 }
@@ -109,62 +111,34 @@ function commandCheck(
   };
 }
 
-async function lineEndingCheck(context: CheckContext): Promise<CheckOutcome> {
-  try {
-    const { trackedFiles, violations } = await findLineEndingViolations(context.root, { env: context.env });
-    if (violations.length > 0) {
-      return {
-        status: 'FAIL',
-        detail: `${violations.length} tracked file(s) not LF`,
-        output: violations.join('\n'),
-      };
-    }
-    return { status: 'PASS', detail: `${trackedFiles} tracked files, all LF` };
-  } catch (error) {
-    if (error instanceof MissingExecutableError) throw error;
-    return { status: 'FAIL', detail: error instanceof Error ? error.message : String(error) };
-  }
-}
-
-function lockfileHygieneCheck(context: CheckContext): CheckOutcome {
-  try {
-    const { filesScanned, violations } = scanLockfileHygiene(context.root);
-    if (violations.length > 0) {
-      return {
-        status: 'FAIL',
-        detail: `${violations.length} lockfile hygiene violation(s)`,
-        output: violations.join('\n'),
-      };
-    }
-    return { status: 'PASS', detail: `${filesScanned} lockfile(s) clean` };
-  } catch (error) {
-    return { status: 'FAIL', detail: error instanceof Error ? error.message : String(error) };
-  }
-}
-
-async function sourceLocCheck(context: CheckContext): Promise<CheckOutcome> {
-  try {
-    const { filesScanned, violations } = await findSourceLocViolations(context.root, { env: context.env });
-    if (violations.length > 0) {
-      return {
-        status: 'FAIL',
-        detail: `${violations.length} source file(s) exceed ${MAX_SOURCE_LOC} LOC`,
-        output: violations.join('\n'),
-      };
-    }
-    return { status: 'PASS', detail: `${filesScanned} source file(s) <= ${MAX_SOURCE_LOC} LOC` };
-  } catch (error) {
-    if (error instanceof MissingExecutableError) throw error;
-    return { status: 'FAIL', detail: error instanceof Error ? error.message : String(error) };
-  }
+/** A check that scans the tree and fails on whatever violations the scan lists. */
+function violationCheck<Scan extends { readonly violations: readonly string[] }>(check: {
+  readonly id: string;
+  readonly title: string;
+  readonly timeoutMs: number;
+  readonly scan: (context: CheckContext) => Scan | Promise<Scan>;
+  readonly describeFail: (count: number) => string;
+  readonly describePass: (scan: Scan) => string;
+}): CheckDefinition {
+  const { id, title, timeoutMs } = check;
+  return {
+    id,
+    title,
+    timeoutMs,
+    run: async (context) => {
+      const scan = await check.scan(context);
+      const { violations } = scan;
+      if (violations.length === 0) return { status: 'PASS', detail: check.describePass(scan) };
+      return { status: 'FAIL', detail: check.describeFail(violations.length), output: violations.join('\n') };
+    },
+  };
 }
 
 /**
- * Every gate, in the order it runs.
+ * Every gate, in report order. Checks run concurrently unless `needs` orders them.
  *
- * The build and secret scan precedes the suite because half the suite reads the
- * `dist/` that build writes; running the tests first would measure the previous
- * build and pass on files nobody just produced.
+ * `test` needs the build: half the suite reads the `dist/` it writes, so running
+ * earlier would measure the previous build.
  */
 export const CHECKS: readonly CheckDefinition[] = [
   commandCheck('lint', 'Lint', 300_000, ['pnpm', 'run', 'lint']),
@@ -177,10 +151,31 @@ export const CHECKS: readonly CheckDefinition[] = [
     'scripts/build-site.ts',
     '--scan-secrets',
   ]),
-  commandCheck('test', 'Test suite', 1_800_000, ['pnpm', 'run', 'test']),
-  { id: 'eol', title: 'Tracked files use LF endings', timeoutMs: 60_000, run: lineEndingCheck },
-  { id: 'lockfile-hygiene', title: 'Lockfile hygiene', timeoutMs: 30_000, run: lockfileHygieneCheck },
-  { id: 'source-loc', title: `Hand-written source files <= ${MAX_SOURCE_LOC} LOC`, timeoutMs: 60_000, run: sourceLocCheck },
+  { ...commandCheck('test', 'Test suite', 1_800_000, ['pnpm', 'run', 'test']), needs: ['scan-secrets'] },
+  violationCheck({
+    id: 'eol',
+    title: 'Tracked files use LF endings',
+    timeoutMs: 60_000,
+    scan: ({ root, env }) => findLineEndingViolations(root, { env }),
+    describeFail: (count) => `${count} tracked file(s) not LF`,
+    describePass: ({ trackedFiles }) => `${trackedFiles} tracked files, all LF`,
+  }),
+  violationCheck({
+    id: 'lockfile-hygiene',
+    title: 'Lockfile hygiene',
+    timeoutMs: 30_000,
+    scan: ({ root }) => scanLockfileHygiene(root),
+    describeFail: (count) => `${count} lockfile hygiene violation(s)`,
+    describePass: ({ filesScanned }) => `${filesScanned} lockfile(s) clean`,
+  }),
+  violationCheck({
+    id: 'source-loc',
+    title: `Hand-written source files <= ${MAX_SOURCE_LOC} LOC`,
+    timeoutMs: 60_000,
+    scan: ({ root, env }) => findSourceLocViolations(root, { env }),
+    describeFail: (count) => `${count} source file(s) exceed ${MAX_SOURCE_LOC} LOC`,
+    describePass: ({ filesScanned }) => `${filesScanned} source file(s) <= ${MAX_SOURCE_LOC} LOC`,
+  }),
   {
     id: 'gitleaks',
     title: 'Repository secret scan',
@@ -254,32 +249,60 @@ export function parseArguments(argv: readonly string[]): ParsedArguments {
   return { kind: 'run', options: { group: group ?? DEFAULT_GROUP, json } };
 }
 
-/** Run the named checks in registry order, timing each. */
-export async function runChecks(ids: readonly string[], env: NodeJS.ProcessEnv): Promise<CheckResult[]> {
-  const results: CheckResult[] = [];
-  for (const id of ids) {
-    const definition = CHECKS.find((check) => check.id === id);
-    if (definition === undefined) throw new Error(`unknown check: ${id}`);
-    const started = performance.now();
-    let outcome: CheckOutcome;
-    try {
-      outcome = await definition.run({ root: REPO_ROOT, env });
-    } catch (error) {
-      // A missing executable is the harness being unable to run, not a check
-      // failing: reporting it as `FAIL` would exit 1 and hide the setup error.
-      if (error instanceof MissingExecutableError) throw error;
-      outcome = { status: 'FAIL', detail: error instanceof Error ? error.message : String(error) };
-    }
-    results.push({
-      id,
-      title: definition.title,
-      status: outcome.status,
-      detail: outcome.detail,
-      ms: performance.now() - started,
-      output: outcome.output,
-    });
+async function runCheck(definition: CheckDefinition, env: NodeJS.ProcessEnv): Promise<CheckResult> {
+  const { id, title } = definition;
+  const started = performance.now();
+  let outcome: CheckOutcome;
+  try {
+    outcome = await definition.run({ root: REPO_ROOT, env });
+  } catch (error) {
+    // A missing executable is the harness being unable to run, not a check
+    // failing: reporting it as `FAIL` would exit 1 and hide the setup error.
+    if (error instanceof MissingExecutableError) throw error;
+    outcome = { status: 'FAIL', detail: error instanceof Error ? error.message : String(error) };
   }
-  return results;
+  return { id, title, ...outcome, ms: performance.now() - started };
+}
+
+/**
+ * Run the named checks, each as soon as its `needs` have passed, and report them
+ * in the order named. A need must be named earlier, which rules out cycles (an
+ * unsettled promise would let the process exit 0 without a verdict).
+ */
+export async function runChecks(
+  ids: readonly string[],
+  env: NodeJS.ProcessEnv,
+  registry: readonly CheckDefinition[] = CHECKS,
+): Promise<CheckResult[]> {
+  const scheduled = new Map<string, Promise<CheckResult>>();
+  const plan = ids.map((id) => {
+    const definition = registry.find((check) => check.id === id);
+    if (definition === undefined) throw new Error(`unknown check: ${id}`);
+    return definition;
+  });
+  plan.forEach((definition, index) => {
+    for (const need of definition.needs ?? []) {
+      if (!ids.slice(0, index).includes(need)) throw new Error(`${definition.id} needs ${need}, which is not run before it`);
+    }
+  });
+  for (const definition of plan) {
+    const needs = (definition.needs ?? []).map((need) => scheduled.get(need)!);
+    scheduled.set(
+      definition.id,
+      Promise.all(needs).then((results) => {
+        const blockers = results.filter((result) => result.status !== 'PASS').map((result) => result.id);
+        if (blockers.length === 0) return runCheck(definition, env);
+        const { id, title } = definition;
+        return { id, title, status: 'FAIL' as const, detail: `blocked by ${blockers.join(', ')}`, ms: 0 };
+      }),
+    );
+  }
+  // Settle everything before rethrowing, so no check is left running unreported.
+  const settled = await Promise.allSettled(scheduled.values());
+  return settled.map((entry) => {
+    if (entry.status === 'rejected') throw entry.reason;
+    return entry.value;
+  });
 }
 
 /**

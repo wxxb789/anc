@@ -4,9 +4,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { spawn } from 'node:child_process';
 import dns from 'node:dns';
-import { once } from 'node:events';
 import {
   existsSync,
   mkdirSync,
@@ -34,13 +32,12 @@ import {
 } from '../scripts/media-client.ts';
 import { pullMedia, rewriteMediaReferences, scanMediaReferences } from '../scripts/media-pull.ts';
 import { BuildFailure } from '../scripts/write-report.ts';
+import { NETWORK_TRACE_PRELOAD, refusalOf, runAncAsync } from './support/cli.ts';
 import { PNG_SCREENSHOT, SVG } from './support/media.ts';
 import { EXIF_MARKER, XMP_MARKER, taggedFixture } from './support/metadata.ts';
 import { R2Fake } from './support/r2-fake.ts';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
-const BINARY = join(ROOT, 'bin', 'anc.mjs');
-const PRELOAD = join(ROOT, 'tests', 'support', 'network-trace.mjs');
 const BUCKET = 'my-images';
 const ACCESS_KEY_ID = 'AKIDEXAMPLE';
 const SECRET_ACCESS_KEY = 'not-a-real-secret-value';
@@ -103,21 +100,8 @@ function mediaEnvironment(origin: string, trace: string, overrides: Record<strin
   };
 }
 
-async function cli(
-  cwd: string,
-  args: string[],
-  environment: Record<string, string> = {},
-): Promise<{ status: number | null; output: string }> {
-  const child = spawn(process.execPath, ['--import', PRELOAD, BINARY, ...args], {
-    cwd,
-    env: { ...process.env, ...environment },
-  });
-  const chunks: Buffer[] = [];
-  child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
-  child.stderr.on('data', (chunk: Buffer) => chunks.push(chunk));
-  const [status] = (await once(child, 'exit')) as [number | null];
-  return { status, output: Buffer.concat(chunks).toString('utf8') };
-}
+const cli = (cwd: string, args: string[], env: Record<string, string> = {}) =>
+  runAncAsync(cwd, args, { env, preload: NETWORK_TRACE_PRELOAD });
 
 function traceLines(path: string): string[] {
   return existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter(Boolean) : [];
@@ -143,17 +127,6 @@ function hostedAsset(fake: R2Fake, origin: string, bytes: Uint8Array, fileName: 
     cacheControl: '',
   });
   return `${origin}${assetPath}`;
-}
-
-/** The refusal a promise produced, or a failed assertion. */
-async function refusalOf(promise: Promise<unknown>): Promise<BuildFailure> {
-  try {
-    await promise;
-  } catch (error) {
-    assert.ok(error instanceof BuildFailure, `expected a BuildFailure, got ${String(error)}`);
-    return error;
-  }
-  assert.fail('the call was accepted');
 }
 
 /**

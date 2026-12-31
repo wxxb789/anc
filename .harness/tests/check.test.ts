@@ -5,7 +5,7 @@
  * `@types/node` without adding `@types/bun`; `bun test --parallel ./.harness/tests`
  * runs this file in parallel with `lib.test.ts`. Usage-error permutations run
  * in-process against `main()` / `parseArguments()`, reserving real subprocess
- * spawns for end-to-end integration (`--list` from `$TEMP`, `--json --group fast`).
+ * spawn for end-to-end integration (`--list` from `$TEMP`).
  */
 
 import { tmpdir } from 'node:os';
@@ -18,12 +18,15 @@ import {
   CHECKS,
   evaluate,
   formatHuman,
+  formatJson,
   formatList,
   gateLine,
   main,
   optionalChecksForEnv,
   parseArguments,
+  runChecks,
   UsageError,
+  type CheckDefinition,
   type CheckResult,
   type CheckStatus,
 } from '../check.ts';
@@ -73,10 +76,8 @@ test('the runner resolves the repository root from $TEMP and emits --list', { ti
   assert.equal(listing.stdout.trim(), formatList());
 });
 
-test('--json emits one object with the documented schema', { timeout: 240_000 }, () => {
-  const run = harness(['--json', '--group', 'fast'], tmpdir());
-  assert.equal(run.status, 0, `--json --group fast failed: ${run.stderr}\n${run.stdout}`);
-  const payload = JSON.parse(run.stdout) as {
+test('--json emits one object with the documented schema', () => {
+  const payload = JSON.parse(formatJson(evaluate([{ ...result('lint', 'PASS'), output: 'noise' }]))) as {
     schema_version: number;
     ok: boolean;
     partial: string[];
@@ -86,12 +87,14 @@ test('--json emits one object with the documented schema', { timeout: 240_000 },
   assert.equal(payload.schema_version, 1);
   assert.equal(payload.ok, true);
   assert.deepEqual(payload.partial, []);
+  assert.deepEqual(payload.checks, [{ id: 'lint', status: 'PASS', detail: 'probe', ms: 1 }]);
+});
+
+test('main() prints the JSON report under --json', { timeout: 240_000 }, async () => {
+  const run = await runMainInProcess(['--json', '--group', 'fast']);
+  const payload = JSON.parse(run.stdout) as { schema_version: number; checks: Record<string, unknown>[] };
+  assert.equal(payload.schema_version, 1);
   assert.deepEqual(payload.checks.map((check) => check['id']), ['lint', 'eol', 'lockfile-hygiene', 'source-loc']);
-  for (const check of payload.checks) {
-    assert.deepEqual(Object.keys(check).sort(), ['detail', 'id', 'ms', 'status']);
-    assert.equal(check['status'], 'PASS');
-    assert.equal(typeof check['ms'], 'number');
-  }
 });
 
 test('malformed invocations print usage to stderr and exit 2 in-process without running checks', async () => {
@@ -172,11 +175,60 @@ test('the registry is non-empty and every check has a title and a bound', () => 
     assert.match(check.id, /^[a-z][a-z-]*$/, `${check.id} is not a kebab-case id`);
     assert.ok(check.title.length > 0 && check.timeoutMs > 0);
   }
-  assert.equal(CHECKS.some((check) => check.id === 'scan-secrets'), true);
-  assert.equal(CHECKS.some((check) => check.id === 'lockfile-hygiene'), true);
-  assert.equal(CHECKS.some((check) => check.id === 'gitleaks'), true);
   assert.deepEqual(
     CHECKS.find((check) => check.id === 'harness-test')?.command,
     ['bun', 'test', '--parallel', './.harness/tests'],
   );
+});
+
+function probe(id: string, run: () => Promise<CheckStatus> | CheckStatus, needs?: string[]): CheckDefinition {
+  return { id, title: id, timeoutMs: 1_000, needs, run: async () => ({ status: await run(), detail: 'probe' }) };
+}
+
+test('independent checks overlap, dependents wait, and the report keeps the named order', { timeout: 30_000 }, async () => {
+  const events: string[] = [];
+  const release = Promise.withResolvers<void>();
+  const registry = [
+    probe('slow', async (): Promise<CheckStatus> => {
+      await release.promise;
+      events.push('slow');
+      return 'PASS';
+    }),
+    probe('after', () => {
+      events.push('after');
+      return 'PASS';
+    }, ['slow']),
+    probe('free', () => {
+      events.push('free');
+      release.resolve();
+      return 'PASS';
+    }),
+  ];
+  const results = await runChecks(['slow', 'after', 'free'], {}, registry);
+  assert.deepEqual(events, ['free', 'slow', 'after']);
+  assert.deepEqual(results.map((entry) => entry.id), ['slow', 'after', 'free']);
+});
+
+test('a check whose need did not pass fails as blocked without running', async () => {
+  for (const status of ['FAIL', 'SKIP'] as const) {
+    let ran = false;
+    const registry = [
+      probe('build', () => status),
+      probe('suite', () => {
+        ran = true;
+        return 'PASS';
+      }, ['build']),
+    ];
+    const [, suite] = await runChecks(['build', 'suite'], {}, registry);
+    assert.equal(suite?.status, 'FAIL');
+    assert.equal(suite?.detail, 'blocked by build');
+    assert.equal(ran, false);
+  }
+});
+
+test('a need that is not run earlier is refused', async () => {
+  const registry = [probe('a', () => 'PASS', ['b']), probe('b', () => 'PASS', ['a'])];
+  for (const ids of [['a', 'b'], ['b'], ['a']]) {
+    await assert.rejects(() => runChecks(ids, {}, registry), /not run before it/);
+  }
 });

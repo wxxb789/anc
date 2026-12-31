@@ -79,8 +79,9 @@ is one deployment target among several and builds nothing this repository owns;
 see [`docs/adoption.md`](adoption.md) for hosting.
 
 `pnpm run verify` is a one-line pointer to `bun run .harness/check.ts`. The
-harness owns the check ids and order (`lint`, `check`, `harness-test`,
-`scan-secrets`, `test`, `eol`), the verdict rules, `--list`, and `--json`;
+harness owns the check ids and report order (`lint`, `check`, `harness-test`,
+`scan-secrets`, `test`, `eol`, `lockfile-hygiene`, `source-loc`, `gitleaks`),
+their dependencies (`test` needs `scan-secrets`), the verdict rules, `--list`, and `--json`;
 [`.harness/README.md`](../.harness/README.md) documents its commands and Windows
 behavior. `scripts/` remains product runtime and build code because
 `package.json:files` publishes it and `bin/anc.mjs` imports it — only repository
@@ -105,7 +106,8 @@ and to no secret or deployment step.
   action; CI cannot deploy and needs no secrets.
 - **Post-deploy smoke tests** (stage 14): require a deployed origin.
 - **`pnpm run build:fixture`**: 32-note corpus that un-skips multi-entry gates.
-  Excluded from `verify` because it builds the site twice; safe to run
+  It runs only the test files that read `dist/` or its corpus. Excluded from
+  `verify` because it builds a second corpus; safe to run
   concurrently with the test suite via `scripts/dist-lock.ts`.
 - **`pnpm run pack:tarball`**: compiles TypeScript to JS and packs the tarball.
   Excluded from `verify` as a release step, though compilation itself is gated

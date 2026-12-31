@@ -15,22 +15,19 @@
  * seam avoids.
  */
 
-import { spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
+import { NETWORK_TRACE_PRELOAD, runAncAsync, spawnAnc } from './support/cli.ts';
+import { commitReviewedPublishSet, initRepo } from './support/git.ts';
 import { R2Fake } from './support/r2-fake.ts';
 import { PNG_SCREENSHOT, PNG_SECOND } from './support/media.ts';
 
-const ROOT = fileURLToPath(new URL('../', import.meta.url));
-const BINARY = join(ROOT, 'bin', 'anc.mjs');
-const PRELOAD = join(ROOT, 'tests', 'support', 'network-trace.mjs');
 const BUCKET = 'my-images';
 const ACCESS_KEY_ID = 'AKIDEXAMPLE';
 const SECRET_ACCESS_KEY = 'not-a-real-secret';
@@ -69,25 +66,6 @@ async function scratch<T>(prefix: string, body: (root: string) => Promise<T>): P
   }
 }
 
-/** `git` with the ambient configuration neutralized. */
-function git(cwd: string, args: string[]): SpawnSyncReturns<string> {
-  return spawnSync('git', ['-c', 'core.excludesFile=', ...args], {
-    cwd,
-    encoding: 'utf8',
-    env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' },
-  });
-}
-
-function mustGit(cwd: string, args: string[]): string {
-  const result = git(cwd, args);
-  assert.equal(
-    result.status,
-    0,
-    `git ${args.join(' ')} failed:\n${result.stdout ?? ''}\n${result.stderr ?? ''}`,
-  );
-  return result.stdout ?? '';
-}
-
 /** Write a file, creating its directories. */
 function put(root: string, relativePath: string, body: string | Uint8Array): void {
   const path = join(root, relativePath);
@@ -97,39 +75,17 @@ function put(root: string, relativePath: string, body: string | Uint8Array): voi
 
 /** A committed notes repository whose publish-set review is current. */
 function repository(root: string, files: Record<string, string | Uint8Array>, config = CONFIG): void {
+  initRepo(root);
   for (const [relativePath, body] of Object.entries(files)) put(root, relativePath, body);
   put(root, 'publish.config.yaml', config);
-
-  mustGit(root, ['init', '--quiet']);
-  mustGit(root, ['config', 'user.email', 'test@example.invalid']);
-  mustGit(root, ['config', 'user.name', 'Test']);
-  mustGit(root, ['add', '-A']);
-  mustGit(root, ['commit', '--quiet', '-m', 'notes']);
-
-  const review = spawnSync(process.execPath, [BINARY, 'review'], { cwd: root, encoding: 'utf8' });
-  assert.equal(review.status, 0, `review failed:\n${review.stdout}\n${review.stderr}`);
-  mustGit(root, ['add', '.publish-set.json']);
-  mustGit(root, ['commit', '--quiet', '-m', 'publish set']);
+  commitReviewedPublishSet(root);
 }
 
 /** Run the binary, allowing the fake server's event loop to keep serving. */
-async function cli(
-  cwd: string,
-  args: string[],
-  environment: Record<string, string> = {},
-): Promise<{ status: number | null; output: string }> {
-  const child = spawn(process.execPath, ['--import', PRELOAD, BINARY, ...args], {
-    cwd,
-    // Deliberately no ASTRO_TELEMETRY_DISABLED here: the binary itself must
-    // disable Astro's telemetry, and this trace is the evidence.
-    env: { ...process.env, ...environment },
-  });
-  const chunks: Buffer[] = [];
-  child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
-  child.stderr.on('data', (chunk: Buffer) => chunks.push(chunk));
-  const [status] = (await once(child, 'exit')) as [number | null];
-  return { status, output: Buffer.concat(chunks).toString('utf8') };
-}
+// Deliberately no ASTRO_TELEMETRY_DISABLED: the binary itself must disable
+// Astro's telemetry, and the network trace is the evidence.
+const cli = (cwd: string, args: string[], env: Record<string, string> = {}) =>
+  runAncAsync(cwd, args, { env, preload: NETWORK_TRACE_PRELOAD });
 
 /** The media environment for a fake origin, with a trace path. */
 function mediaEnvironment(origin: string, trace: string): Record<string, string> {
@@ -210,19 +166,14 @@ test('ordinary build, preview and release stay offline with the media table and 
     assert.deepEqual(traceLines(trace), [], 'a release build without --media reached the network');
 
     // Preview is a local server; it must neither load the signer nor fetch.
-    const preview = spawn(
-      process.execPath,
-      ['--import', PRELOAD, BINARY, 'preview', '--dist', 'dist', '--port', '0'],
-      {
-        cwd: root,
-        env: {
-          ...process.env,
-          R2_ACCESS_KEY_ID: ACCESS_KEY_ID,
-          R2_SECRET_ACCESS_KEY: SECRET_ACCESS_KEY,
-          ANC_NETWORK_TRACE: trace,
-        },
+    const preview = spawnAnc(root, ['preview', '--dist', 'dist', '--port', '0'], {
+      preload: NETWORK_TRACE_PRELOAD,
+      env: {
+        R2_ACCESS_KEY_ID: ACCESS_KEY_ID,
+        R2_SECRET_ACCESS_KEY: SECRET_ACCESS_KEY,
+        ANC_NETWORK_TRACE: trace,
       },
-    );
+    });
     let announced = '';
     preview.stdout.setEncoding('utf8');
     preview.stdout.on('data', (chunk: string) => {

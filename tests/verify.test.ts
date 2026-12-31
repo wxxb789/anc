@@ -14,7 +14,7 @@
  * while measuring nothing.
  */
 
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -22,6 +22,7 @@ import { test } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 
 import { CHECKS, DEFAULT_GROUP, GROUPS } from '../.harness/check.ts';
+import { DIST_TESTS } from '../.harness/lib/dist-tests.ts';
 import { scanResidue } from '../scripts/scan-residue.ts';
 import { createTimeoutBudgetScanner } from './support/timeout-budget.ts';
 import { parseWorkflow, validateVerifyWorkflow } from './support/workflow-parity.ts';
@@ -215,9 +216,10 @@ test('verify runs every gate, and the build it measures happens before the tests
     ['node', 'scripts/build-site.ts', '--scan-secrets'],
     'the build and secret scan is not the command the release path runs',
   );
-  assert.ok(
-    CHECK_IDS.indexOf('scan-secrets') < CHECK_IDS.indexOf('test'),
-    'the harness runs the tests before the build, so they would measure the previous build',
+  assert.deepEqual(
+    CHECKS.find((check) => check.id === 'test')?.needs,
+    ['scan-secrets'],
+    'the tests no longer wait for the build, so they would measure the previous build',
   );
 
   // The default group is the set CI gets by calling the alias with no
@@ -324,12 +326,32 @@ test('a scan of nothing throws rather than reporting clean or reporting a findin
   }
 });
 
-test('the residue scan reads the built site and finds nothing in it', () => {
-  const { findings, scannedCount } = scanResidue();
-  assert.deepEqual(findings, [], 'the residue scan found something in dist/');
-  // Non-vacuity: a scan that read no files reports no findings, and the two are
-  // indistinguishable from the outside.
-  assert.ok(scannedCount > 0, 'the residue scan read no files, so its clean result proves nothing');
+/**
+ * What makes a test file's verdict depend on `dist/` or the corpus behind it:
+ * a dist-reading support helper, the default artifact, or the repository's `dist/`.
+ */
+const DIST_DEPENDENCIES: readonly RegExp[] = [
+  /from '\.\/support\/(built-routes|dist-browser|search)\.ts'/,
+  /from '\.\.\/src\/lib\/(content|artifact-source)\.ts'/,
+  /'\.\.\/dist\/|new URL\('dist\/', ROOT\)|join\(ROOT, 'dist'\)/,
+];
+
+test('build:fixture runs every test file that reads dist/ or its corpus', () => {
+  const tests = new URL('tests/', ROOT);
+  const readers = readdirSync(tests)
+    .filter((name) => name.endsWith('.test.ts') && name !== 'verify.test.ts')
+    .filter((name) => {
+      const source = readFileSync(new URL(name, tests), 'utf8');
+      return DIST_DEPENDENCIES.some((dependency) => dependency.test(source));
+    })
+    .map((name) => `tests/${name}`);
+  assert.ok(readers.length >= 10, `only ${readers.length} dist readers were detected, so the patterns are stale`);
+  assert.deepEqual(
+    readers.filter((file) => !DIST_TESTS.includes(file)),
+    [],
+    'these files read dist/ or its corpus but `build:fixture` would skip them (.harness/lib/dist-tests.ts)',
+  );
+  for (const file of DIST_TESTS) assert.ok(existsSync(new URL(file, ROOT)), `${file} is listed but does not exist`);
 });
 
 test('the third-party exclusion covers the bundle and nothing that merely looks like it', () => {

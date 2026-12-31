@@ -236,10 +236,6 @@ test('the eol check catches a CRLF index entry, tolerates LF, and fails closed o
 });
 
 test('lockfile-hygiene rejects corporate mirrors, sha1- hashes, non-npmjs tarballs, and missing lockfiles', () => {
-  const clean = scanLockfileHygiene(ROOT);
-  assert.ok(clean.filesScanned >= 1);
-  assert.deepEqual(clean.violations, []);
-
   const dir = scratch('anc-harness-lock-');
   try {
     assert.throws(() => scanLockfileHygiene(dir), /no committed lockfile/);
@@ -396,6 +392,7 @@ test('install-gitleaks.ts resolves targets, checks SHA-256, probes safely, and u
   assert.equal(resolveTarget('linux', 'x64').archive, 'gitleaks_8.30.1_linux_x64.tar.gz');
   assert.equal(resolveTarget('linux', 'arm64').archive, 'gitleaks_8.30.1_linux_arm64.tar.gz');
   assert.equal(resolveTarget('win32', 'x64').archive, 'gitleaks_8.30.1_windows_x64.zip');
+  assert.equal(resolveTarget('win32', 'arm64').archive, 'gitleaks_8.30.1_windows_arm64.zip');
   assert.throws(() => resolveTarget('freebsd', 'x64'), /does not support/);
 
   assert.equal(tarExecutable('linux', {}), 'tar');
@@ -415,10 +412,6 @@ test('install-gitleaks.ts resolves targets, checks SHA-256, probes safely, and u
 });
 
 test('source-loc fails on >1,000 LOC hand-written files and skips generated/excluded files', { timeout: 60_000 }, async () => {
-  const cleanRepo = await findSourceLocViolations(ROOT);
-  assert.ok(cleanRepo.filesScanned > 0);
-  assert.deepEqual(cleanRepo.violations, []);
-
   assert.equal(countLines(''), 0);
   assert.equal(countLines('a\nb\n'), 2);
   assert.equal(countLines('a\nb'), 2);

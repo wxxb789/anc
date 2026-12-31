@@ -9,12 +9,9 @@ import type { Browser, Page } from 'playwright';
 
 import type { LoadPhases } from '../../src/lib/worker-protocol.ts';
 import { CORPUS_SIZE, graphCorpus, type AnchorLanguage } from '../fixtures/graph-runtime-corpus.ts';
-import {
-  buildAndServe,
-  removeWorkspace,
-  WORKER_CHUNK_PATTERN,
-  type RunningSite,
-} from './browser-site.ts';
+import { serveDist, WORKER_CHUNK_PATTERN, type ServedSite } from './browser-site.ts';
+import { useBrowser } from './browser.ts';
+import { buildCached } from './build-cache.ts';
 
 export const GARDEN_LABEL = 'Garden';
 
@@ -63,23 +60,15 @@ export interface FigureFrame {
 }
 
 export interface GraphSiteHarness {
-  readonly site: RunningSite;
+  readonly site: ServedSite;
   readonly browser: Browser;
   withPage<T>(body: (page: Page) => Promise<T>): Promise<T>;
 }
 
-/**
- * Build and serve the 65-note graph corpus once per test file and manage Chromium.
- *
- * Kept per-file rather than shared across workers: Vitest runs each test file
- * in an isolated worker (`isolate: true` in `vitest.config.ts`) and schedules
- * `graph-runtime.test.ts` and `graph-runtime-resilience.test.ts` concurrently,
- * so each worker owns and cleans up its own temp workspace without cross-worker
- * build locks or teardown races.
- */
+/** Serve the shared 65-note graph build and manage Chromium for one test file. */
 export function useGraphSite(): GraphSiteHarness {
-  let site!: RunningSite;
-  let browser!: Browser;
+  let site!: ServedSite;
+  const chromium = useBrowser();
 
   beforeAll(async () => {
     const corpus = Object.fromEntries(
@@ -90,35 +79,21 @@ export function useGraphSite(): GraphSiteHarness {
     );
     assert.equal(Object.values(corpus).filter((t) => t.includes(`tags: [${GARDEN_LABEL}]`)).length, 3);
     assert.equal(Object.keys(corpus).length, CORPUS_SIZE);
-    site = await buildAndServe(corpus);
-    // Dynamic import keeps non-browser environments from loading Playwright unless invoked.
-    const { chromium } = await import('playwright');
-    browser = await chromium.launch();
+    site = await serveDist(await buildCached({ files: corpus }));
   }, 180_000);
 
   afterAll(async () => {
-    await browser?.close();
     await site?.close();
-    if (site !== undefined) removeWorkspace(site.workspace);
   });
-
-  const withPage = async <T>(body: (page: Page) => Promise<T>): Promise<T> => {
-    const page = await browser.newPage();
-    try {
-      return await body(page);
-    } finally {
-      await page.close();
-    }
-  };
 
   return {
     get site() {
       return site;
     },
     get browser() {
-      return browser;
+      return chromium.get();
     },
-    withPage,
+    withPage: (body) => chromium.withPage(body),
   };
 }
 

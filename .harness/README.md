@@ -13,7 +13,7 @@ Node `.nvmrc` pins under `pnpm`; packaged smoke resolves native `node` on PATH.
 
 | Command | Runs |
 | --- | --- |
-| `pnpm run verify` | all checks in order (`ci` group) |
+| `pnpm run verify` | all checks (`ci` group), concurrently unless ordered by `needs` |
 | `bun run .harness/check.ts --group fast` | `lint`, `eol`, `lockfile-hygiene`, `source-loc` |
 | `bun test --parallel ./.harness/tests` | harness self-tests (`./` required by Bun) |
 | `bun run .harness/check.ts --list` | check ids, titles, and groups |
@@ -26,6 +26,9 @@ exit `2` without running checks.
 
 ## Checks
 
+Reported in table order. Only `test` declares a need (`scan-secrets`); if that
+fails, `test` is `FAIL` (`blocked by scan-secrets`).
+
 | id | What it proves |
 | --- | --- |
 | `lint` | `oxlint` reports nothing |
@@ -37,6 +40,13 @@ exit `2` without running checks.
 | `lockfile-hygiene` | `pnpm-lock.yaml` has no corporate mirrors (`visualstudio.com`, `pkgs.dev.azure.com`, `dev.azure.com`, `packagefeedproxy`, `ms-feed`) or `sha1-` hashes |
 | `source-loc` | tracked hand-written source files stay `<= 1,000` LOC (excluding generated, vendored, fixture, and build outputs) |
 | `gitleaks` | `gitleaks dir` with committed `.gitleaks.toml` (`SKIP` locally if absent; `FAIL` under `CI=true`) |
+
+## Fixture build
+
+`pnpm run build:fixture` builds the fixture corpus with
+`scripts/build-site.ts --scan-secrets`, runs only the test files in
+`lib/dist-tests.ts` (guarded by `tests/verify.test.ts`), and rebuilds the
+published `dist/` unless `CI=true`.
 
 ## Verdict & waivers
 
@@ -59,5 +69,5 @@ CI is Linux-only; Windows rules are proven by `.harness/tests/check.test.ts`.
 `scripts/` ships in `package.json:files` (`bin/anc.mjs` imports it) alongside
 build/release scripts and `.github/scripts/install-gitleaks.ts`. Only repo
 harness code lives here (`check.ts`, `build-fixture.ts`, `smoke-tarball*.ts`,
-`release-changelog.ts`); packaging gates assert no `.harness/` file ships.
+`release-changelog.ts`, `lib/`); packaging gates assert no `.harness/` file ships.
 Harness runtime deps: none (Bun built-ins + Node stdlib).

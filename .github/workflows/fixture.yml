@@ -3,9 +3,9 @@
 # About 34 gates skip under `pnpm run verify`, because the synthetic content the
 # default build uses has one entry and those gates need several: bilingual
 # pages, graph edges, aliases, search across notes. `build:fixture` rebuilds the
-# site from the 32-note corpus and runs the whole suite against it. It is not in
-# `verify.yml` because it builds the site twice and takes several times longer;
-# nightly keeps those gates from rotting unseen between manual runs.
+# site from the 32-note corpus and runs the test files that read `dist/` or that
+# corpus (`.harness/lib/dist-tests.ts`). Nightly keeps those gates from rotting
+# unseen between manual runs.
 #
 # Like `verify.yml`, it lists no gates: `build:fixture` is one `package.json`
 # script, so a gate added there is added here. The setup steps mirror
@@ -52,6 +52,16 @@ jobs:
           bun-version: 1.4.5
 
       - run: pnpm install --frozen-lockfile
+
+      # Keyed on the installed version: each Playwright release pins its own
+      # browser build. `--with-deps` below still installs the system libraries.
+      - id: playwright
+        run: echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
 
       - run: pnpm exec playwright install --with-deps chromium
 

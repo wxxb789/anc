@@ -11,11 +11,15 @@
  * against Vite's own config rather than Vitest's extension of it.
  */
 
+import { availableParallelism } from 'node:os';
+
 import { getViteConfig } from 'astro/config';
 
 export default getViteConfig({
   test: {
     include: ['tests/**/*.test.ts'],
+    /** Leave two cores for the main process and the browsers/servers gates spawn. */
+    maxWorkers: Math.min(12, Math.max(2, availableParallelism() - 2)),
     /**
      * Redirect the report's state directory into a scratch path for the whole
      * run. A build with no git directory would otherwise write its report under
@@ -23,7 +27,8 @@ export default getViteConfig({
      */
     setupFiles: ['./tests/setup-state-directory.ts'],
     /**
-     * Hold a lock over `dist/` for the whole run.
+     * Hold a lock over `dist/` for the whole run (`lock-dist.ts` also owns the
+     * run's scratch state root), and share one build cache across workers.
      *
      * Test files read the published `dist/`, and `pnpm run build:fixture`
      * empties and rewrites it — `astro/dist/core/build/static-build.js:64` calls
@@ -34,7 +39,7 @@ export default getViteConfig({
      * `isolate: true` gives each test file its own — the lock would be taken
      * once per file and released when the first finished.
      */
-    globalSetup: ['./tests/lock-dist.ts'],
+    globalSetup: ['./tests/lock-dist.ts', './tests/support/build-cache-setup.ts'],
     /**
      * Raised from Vitest's 5 s default because a single render can lay out real
      * diagrams and gates re-render the whole fixture corpus.
