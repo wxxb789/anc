@@ -14,9 +14,10 @@
  * `scanResidue` cannot be the gate: it has no rule for a repo-relative path, a
  * stem, or a slug, its path rules are platform-dependent, and it is red on a
  * correct ambiguity diagnostic. So the oracle is two corpora that differ only in
- * names, and byte-equality of the streams between them: output that varies with
+ * names, and byte-equality of each stream between them: output that varies with
  * a name discloses a name, with no token list. Nondeterminism would make that
- * equality red, never falsely green.
+ * equality red, never falsely green. The streams are compared one by one because
+ * the order two pipes are read in is the scheduler's, not the build's.
  */
 
 import { existsSync, readFileSync } from 'node:fs';
@@ -81,7 +82,9 @@ const RUNS = [
 type RunName = (typeof RUNS)[number]['name'];
 
 function build(cwd: string, content: string): Promise<CliResult> {
-  return runAncAsync(cwd, ['build', '--content', content, '--out', 'elsewhere/out'], { env: gitEnv() });
+  // Cold: a warm host has already spent whatever a dependency prints once per
+  // process, so which corpus landed on a fresh one would decide the comparison.
+  return runAncAsync(cwd, ['build', '--content', content, '--out', 'elsewhere/out'], { env: gitEnv(), cold: true });
 }
 
 describe('two corpora that differ only in names', () => {
@@ -113,9 +116,9 @@ describe('two corpora that differ only in names', () => {
     assert.equal(alpha!.status, status, `unexpected exit:\n${alpha!.output}`);
     // Each run must take its own path, or two of them measure one rule.
     assert.match(alpha!.output, expect);
-    assert.equal(
-      beta!.output,
-      alpha!.output,
+    assert.deepEqual(
+      { stdout: beta!.stdout, stderr: beta!.stderr },
+      { stdout: alpha!.stdout, stderr: alpha!.stderr },
       `the output changes with the corpus name, so it discloses one:\n${alpha!.output}\n---\n${beta!.output}`,
     );
     assert.ok(!alpha!.output.includes('zzq'), `a private name reached the stream:\n${alpha!.output}`);

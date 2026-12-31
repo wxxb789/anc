@@ -24,7 +24,7 @@ import { test } from 'vitest';
 import sharp from 'sharp';
 
 import { copyDist } from './support/build-cache.ts';
-import { runAnc } from './support/cli.ts';
+import { runAncAsync } from './support/cli.ts';
 import { filesUnder, readPublishedText, treeDigest } from './support/fs-tree.ts';
 import { expectMediaRefusal, withMediaWorkspace } from './support/media-pipeline.ts';
 import { mediaSite } from './support/media-site.ts';
@@ -66,7 +66,7 @@ test('a host canary cannot be read through any SVG reference, with or without th
   writeText(root, 'notes/gallery.md', note('leak.svg'));
 
   // Layer 1, through the shipped binary: refused by name, disclosing no path.
-  const failed = runAnc(root, ['build', '--content', 'notes', '--out', 'out']);
+  const failed = await runAncAsync(root, ['build', '--content', 'notes', '--out', 'out']);
   assert.notEqual(failed.status, 0, 'the build accepted an external file reference');
   assert.match(failed.output, /external SVG reference|SVG foreign content|unsupported SVG construct/);
   for (const secret of [canary, url, 'file://', relativeCanary]) {
@@ -129,7 +129,7 @@ test('a refused SVG leaves the previous output byte-identical and publishes noth
   writeBytes(root, 'notes/assets/diagram.svg', svgFixture('hostile', 'script.svg'));
   writeText(root, 'notes/gallery.md', note('diagram.svg'));
 
-  const failed = runAnc(root, ['build', '--content', 'notes', '--out', 'out']);
+  const failed = await runAncAsync(root, ['build', '--content', 'notes', '--out', 'out']);
   assert.notEqual(failed.status, 0, 'the build published a hostile SVG');
   assert.deepEqual(treeDigest(out), before, 'a failed build changed the previous output');
 });

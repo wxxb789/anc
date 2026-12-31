@@ -100,6 +100,21 @@ re-derives the artifact from the outside. It is adoption evidence (0007), not a
 substitute for `verify`; `tests/action-parity.test.ts` holds it to the Action
 and to no secret or deployment step.
 
+### How the suite runs the CLI
+
+`runAncAsync` (`tests/support/cli.ts`) sends a run to a warm host, a process that
+has already imported Astro. Each run imports `bin/anc.mjs` and every other module
+of this package afresh, and establishes its own environment, working directory,
+and arguments; only `node_modules` stays loaded. The product has no code for
+this. `tests/warm-cli.test.ts` compares warm runs with cold spawns (exit status,
+both streams, every output byte), across consecutive runs in one host.
+
+Pass `cold: true` when the fresh process is the subject: the real binary's exit
+status, what two processes share, what a first run prints, or whether the CLI
+exits at all. A warm host cannot see a leaked handle that would keep a real
+build running for ever. `preload` and `preview` always spawn, as do the
+synchronous `runAnc` and `spawnAnc`.
+
 ### Still manual
 
 - **Deployment** (Requirements §21.1 stage 13): separately approved external

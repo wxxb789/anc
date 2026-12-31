@@ -220,7 +220,8 @@ test('two concurrent binary builds each produce their own site, snapshot, and bi
   const run = async (root: string) => {
     // Monotonic, so the overlap comparison cannot be moved by a wall-clock jump.
     const startedAt = performance.now();
-    const result = await runAncAsync(root, ['build', '--content', 'notes', '--out', 'out']);
+    // Cold: what two separate processes of the binary share is the subject.
+    const result = await runAncAsync(root, ['build', '--content', 'notes', '--out', 'out'], { cold: true });
     return { ...result, startedAt, finishedAt: performance.now() };
   };
 

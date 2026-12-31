@@ -28,7 +28,8 @@ export default getViteConfig({
     setupFiles: ['./tests/setup-state-directory.ts'],
     /**
      * Hold a lock over `dist/` for the whole run (`lock-dist.ts` also owns the
-     * run's scratch state root), and share one build cache across workers.
+     * run's scratch state root), share one build cache across workers, and
+     * serve CLI runs from warm processes (`support/warm-cli.ts`).
      *
      * Test files read the published `dist/`, and `pnpm run build:fixture`
      * empties and rewrites it — `astro/dist/core/build/static-build.js:64` calls
@@ -39,7 +40,7 @@ export default getViteConfig({
      * `isolate: true` gives each test file its own — the lock would be taken
      * once per file and released when the first finished.
      */
-    globalSetup: ['./tests/lock-dist.ts', './tests/support/build-cache-setup.ts'],
+    globalSetup: ['./tests/lock-dist.ts', './tests/support/build-cache-setup.ts', './tests/support/warm-cli-setup.ts'],
     /**
      * Raised from Vitest's 5 s default because a single render can lay out real
      * diagrams and gates re-render the whole fixture corpus.

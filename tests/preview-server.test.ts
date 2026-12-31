@@ -385,7 +385,8 @@ test('stopping the preview releases the port in this process', async () => {
 test.concurrent('the binary has a preview command and its help says so', async () => {
   const elsewhere = temporary();
   const [help, unknown, noBuild] = await Promise.all(
-    [['--help'], ['zzqnotacommand'], ['preview']].map((args) => runAncAsync(elsewhere, args)),
+    // Cold: the dispatch and the exit status of the real process are the subject.
+    [['--help'], ['zzqnotacommand'], ['preview']].map((args) => runAncAsync(elsewhere, args, { cold: true })),
   );
   assert.equal(help!.status, 0, `--help failed:\n${help!.stderr}`);
   assert.match(help!.stdout, /\banc preview \[options\]/, 'the usage text does not name the preview command');
