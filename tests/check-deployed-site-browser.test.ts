@@ -89,10 +89,7 @@ function assertOutput(result: CheckResult, status: 0 | 1, expected: readonly Reg
 const CLEAN = [/PASS browser-console — console-errors=0 page-errors=0/, /PASS browser-requests — responses=\d+ failed=0 non-get=0/];
 
 beforeAll(async () => {
-  // One at a time: concurrent `anc build` runs from one package share
-  // `node_modules/.astro/vite-sync`, and on Windows one of them can fail with
-  // EPERM while removing it.
-  for (const corpus of Object.keys(CORPORA) as (keyof typeof CORPORA)[]) await built(corpus);
+  await Promise.all((Object.keys(CORPORA) as (keyof typeof CORPORA)[]).map(built));
 }, 600_000);
 
 interface BuiltCase {
