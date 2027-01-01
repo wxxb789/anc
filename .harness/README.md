@@ -51,7 +51,7 @@ exit `2` without running checks.
 The self-tests are bound by process start-up (`git`, stand-in runners), so the
 process-heavy ones use `test.concurrent` from `bun:test` (`node:test` under Bun
 has none). Keep a new one independent: copy a template repository with
-`copyOf`, never share a mutable one, and declare only the tools the assertion
+`tests/repositories.ts`, never share a mutable one, and declare only the tools the assertion
 is about, since each version probe is another process.
 
 ## Local verdict cache
@@ -133,7 +133,7 @@ No `shell: true`: `.harness/lib/process.ts` resolves via `Bun.which`/`PATHEXT`,
 quotes `.cmd`/`.bat` shims for `cmd.exe /d /s /c` (refusing `&|<>^%!"\r\n`),
 captures stdio via temp files (no pipe-inheritance hang), normalizes CRLF→LF,
 and tree-kills (`taskkill /T /F` / POSIX process group) on timeout or signal.
-CI is Linux-only; Windows rules are proven by `.harness/tests/check.test.ts`.
+CI is Linux-only; Windows rules are proven by `.harness/tests/lib.test.ts`.
 
 ## `scripts/` split & dependencies
 
