@@ -42,10 +42,29 @@ interface Signal {
   readonly blockers: readonly string[];
 }
 
-/** Written beside and renamed into place, so a reader never sees half of it. */
+/** Windows refuses a rename while a scanner holds the file just written. */
+const TRANSIENT = ['EPERM', 'EBUSY', 'EACCES'];
+const PUBLISH_ATTEMPTS = 20;
+
+/**
+ * Written beside and renamed into place, so a reader never sees half of it.
+ *
+ * Retried, because a signal that is never published holds every dist-reading
+ * file until {@link WAIT_LIMIT_MS}: one refused rename would stall the gate for
+ * half an hour rather than fail it.
+ */
 export function publishDistSignal(path: string, blockers: readonly string[]): void {
   writeFileSync(`${path}.tmp`, JSON.stringify({ blockers } satisfies Signal));
-  renameSync(`${path}.tmp`, path);
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      renameSync(`${path}.tmp`, path);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      if (attempt >= PUBLISH_ATTEMPTS || !TRANSIENT.includes(code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
 }
 
 function readSignal(path: string): Signal | undefined {
@@ -60,11 +79,25 @@ function readSignal(path: string): Signal | undefined {
 /** Written by a waiter, so a test can publish only once one is really waiting. */
 export const waitingMarker = (signal: string): string => `${signal}.waiting`;
 
+/**
+ * Best-effort: the marker only tells a test that a waiter exists. Every waiting
+ * file writes it at once, and Windows can refuse one of those writes
+ * (`EBUSY`/`EPERM` from a scanner); throwing here would fail a file whose build
+ * passed.
+ */
+function markWaiting(signal: string): void {
+  try {
+    writeFileSync(waitingMarker(signal), '');
+  } catch {
+    // The wait below does not depend on the marker.
+  }
+}
+
 /** Wait for the signal; throw unless it says `dist/` was built and passed its gates. */
 export async function awaitDist(path: string, limitMs: number = WAIT_LIMIT_MS): Promise<void> {
   const deadline = Date.now() + limitMs;
   let signal = readSignal(path);
-  if (signal === undefined) writeFileSync(waitingMarker(path), '');
+  if (signal === undefined) markWaiting(path);
   while (signal === undefined) {
     if (Date.now() >= deadline) throw new Error(`no word on dist/ after ${limitMs / 1000}s, so this file was not run`);
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
