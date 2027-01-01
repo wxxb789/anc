@@ -90,5 +90,9 @@ The `--full` and Vitest counts are as reported in the PR.
   name nothing is invisible to it. CI and `--full` run every file.
 - The build overlaps tests that build with the same package, and both share
   `node_modules/.astro/vite-sync`. No Windows race was reproduced there, but none
-  is ruled out.
+  is ruled out. Follow-up: the race was later reproduced between concurrent
+  builds, and every build and the type check now use their own Astro cache
+  (`tests/astro-cache-isolation.test.ts`).
 - Shard weights come from a Windows host and may need refreshing from CI timings.
+  Follow-up: the table is now generated from Linux CI logs
+  (`.harness/shard-weights.ts`).
