@@ -7,6 +7,23 @@ project makes no backward-compatibility promise.
 
 ## [Unreleased]
 
+### Changed
+
+- `pnpm run verify` reuses a cached pass for a check whose inputs are unchanged, and reruns only
+  the test files whose inputs changed; CI and `pnpm run verify --full` never read the cache. CI
+  runs the gate as eight `--shard=i/n` jobs and one aggregate `verify` job that requires them all.
+  The test suite starts beside the build, and only the files that read `dist/` wait for it.
+- The test suite drops files that restated other gates and runs most CLI invocations in warm
+  processes that keep Astro loaded; every removed assertion names the gate that still covers it.
+  No shipped file changes.
+
+### Fixed
+
+- The test suite passes on Windows: preload specifiers, font and path assumptions, and browser
+  teardown no longer fail there.
+- A failing check in `pnpm run verify` now shows the end of its output, where the runner prints
+  the failures, instead of only its first lines.
+
 ## [0.0.8] - 2026-12-29
 
 ### Fixed
