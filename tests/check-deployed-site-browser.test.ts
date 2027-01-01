@@ -89,7 +89,10 @@ function assertOutput(result: CheckResult, status: 0 | 1, expected: readonly Reg
 const CLEAN = [/PASS browser-console — console-errors=0 page-errors=0/, /PASS browser-requests — responses=\d+ failed=0 non-get=0/];
 
 beforeAll(async () => {
-  await Promise.all((Object.keys(CORPORA) as (keyof typeof CORPORA)[]).map(built));
+  // One at a time. The builds share no cache (`astro-cache-isolation.test.ts`),
+  // but with them in parallel, cases below timed out in two full `verify` runs;
+  // the cause is not established.
+  for (const corpus of Object.keys(CORPORA) as (keyof typeof CORPORA)[]) await built(corpus);
 }, 600_000);
 
 interface BuiltCase {
