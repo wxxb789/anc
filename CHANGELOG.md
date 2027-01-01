@@ -7,6 +7,12 @@ project makes no backward-compatibility promise.
 
 ## [Unreleased]
 
+### Fixed
+
+- Concurrent `anc build` runs from one installed package no longer share an Astro cache, which
+  could fail one of them with `EPERM` or `ENOENT` (seen on Windows). Each build now keeps the
+  cache in its own private workspace.
+
 ## [0.0.9] - 2027-01-01
 
 ### Changed

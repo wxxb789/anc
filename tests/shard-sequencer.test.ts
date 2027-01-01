@@ -67,10 +67,11 @@ test.each([
 });
 
 test('the sequencer uses that order only when the runner named a dist gate', async () => {
-  // One worker: the lead is the build's own weight, which the heaviest file covers.
-  const [dist, heavy] = ['tests/publish-set-cli.test.ts', 'tests/svg-security.test.ts'];
+  // By cost alone the dist reader is first, so only the gate's order puts it last.
+  // The table lists heaviest first, so a refreshed one keeps this premise.
+  const [dist, other] = Object.keys(SHARD_WEIGHTS) as [string, string];
   const ctx = { config: { root: ROOT, maxWorkers: 1 } } as unknown as Vitest;
-  const specs = [dist, heavy].map((file) => ({ moduleId: join(ROOT, file) }) as unknown as TestSpecification);
+  const specs = [dist, other].map((file) => ({ moduleId: join(ROOT, file) }) as unknown as TestSpecification);
   vi.stubEnv('ANC_DIST_SIGNAL', 'unused');
   vi.stubEnv('ANC_DIST_FILES', JSON.stringify([dist]));
   const sorted = await new WeightedSequencer(ctx).sort(specs);
