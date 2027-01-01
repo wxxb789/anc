@@ -43,8 +43,8 @@ const CASES = [
   { name: 'that reads no dist/ runs without waiting', listed: false, blockers: undefined, status: 0 },
 ] as const;
 
-test.concurrent.each(CASES)('a test file $name', { timeout: TEST_LIMIT_MS }, async ({ listed, blockers, status }) => {
-  const report = join(scratch(), 'report.json');
+test.concurrent.for(CASES)('a test file $name', { timeout: TEST_LIMIT_MS }, async ({ listed, blockers, status }, { onTestFinished }) => {
+  const report = join(scratch(onTestFinished), 'report.json');
   const never = new Promise<readonly string[]>(() => {});
   let publishedAt = 0;
   let waited = false;

@@ -57,17 +57,18 @@ const concurrentScratch = useScratch('support-concurrent-');
 const released = Promise.withResolvers<void>();
 let slowDirectory = '';
 
-test.concurrent('a concurrent test that finishes first leaves its sibling\'s scratch in place', async () => {
-  assert.ok(existsSync(concurrentScratch()));
-  await new Promise((resolve) => setTimeout(resolve, 0));
-});
-
-test.concurrent('a concurrent test keeps its scratch until it finishes', async () => {
-  slowDirectory = concurrentScratch();
+// Order matters: the imported hook, called by the earlier test, would bind to the later one.
+test.concurrent('a concurrent test keeps its scratch until it finishes', async ({ onTestFinished }) => {
+  slowDirectory = concurrentScratch(onTestFinished);
   // Outlast the sibling, whose cleanup would otherwise remove this directory.
   await new Promise((resolve) => setTimeout(resolve, 200));
   assert.ok(existsSync(slowDirectory), 'a sibling removed this test\'s scratch');
   released.resolve();
+});
+
+test.concurrent('a concurrent test that finishes first leaves its sibling\'s scratch in place', async ({ onTestFinished }) => {
+  assert.ok(existsSync(concurrentScratch(onTestFinished)));
+  await new Promise((resolve) => setTimeout(resolve, 0));
 });
 
 test('an each-scoped scratch is removed once its test finishes', { timeout: 5_000 }, async () => {
