@@ -23,6 +23,19 @@ assigned by cost rather than by vitest's path hash
 (`tests/support/shard-sequencer.ts`, weights in `shard-weights.ts`).
 `--list --shard=i/n` prints one shard's checks.
 
+A sharded run reprints the reporter's line for every test file that passed, so a
+green CI log says what each file cost. `shard-weights.ts` is generated from those
+lines; refresh it when the shards' wall times drift apart:
+
+```sh
+gh run list --workflow verify.yml --branch main --status success --limit 1
+gh run view <run-id> --log > "$TEMP/verify.log"
+bun .harness/shard-weights.ts "$TEMP/verify.log"
+```
+
+It takes any number of logs (a file timed more than once costs its median), drops
+files that are gone, and writes nothing unless every test file was timed.
+
 The shard count is written once, as `matrix.shard` in `verify.yml`, and must be
 `1..n`. A shard's verdict is partial by construction: its report says
 `[shard i/n]`.
@@ -170,5 +183,6 @@ CI is Linux-only; Windows rules are proven by `.harness/tests/lib.test.ts`.
 `scripts/` ships in `package.json:files` (`bin/anc.mjs` imports it) alongside
 build/release scripts and `.github/scripts/install-gitleaks.ts`. Only repo
 harness code lives here (`check.ts`, `build-fixture.ts`, `smoke-tarball*.ts`,
-`release-changelog.ts`, `lib/`); packaging gates assert no `.harness/` file ships.
+`release-changelog.ts`, `shard-weights.ts`, `lib/`); packaging gates assert no
+`.harness/` file ships.
 Harness runtime deps: none (Bun built-ins + Node stdlib).
