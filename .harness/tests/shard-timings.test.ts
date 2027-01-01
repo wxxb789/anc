@@ -21,6 +21,7 @@ const READ: readonly (readonly [string, string, readonly (readonly [string, numb
   ['a file skipped whole costs nothing', ' ↓ tests/a.test.ts (3 tests | 3 skipped)', [['tests/a.test.ts', 0]]],
   ['a failed file', ' ❯ tests/a.test.ts (3 tests | 1 failed) 900ms', []],
   ["a test's own line", '     ✓ builds tests/a.test.ts (twice) 5060ms', []],
+  ['a test named after a file', '     ✓ tests/a.test.ts (listed once) 5060ms', []],
   ['a failure location and a stderr header', ' ❯ tests/a.test.ts:84:30\nstderr | tests/a.test.ts > loads', []],
 ];
 

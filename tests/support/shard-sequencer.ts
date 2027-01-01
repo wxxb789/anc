@@ -46,7 +46,7 @@ export function assignShards(
 }
 
 /** What the build and secret scan take beside the suite, in {@link SHARD_WEIGHTS} units. */
-const BUILD_WEIGHT = 30;
+const BUILD_WEIGHT = 10;
 
 /**
  * The order while the build runs beside the suite. A dist-reading file holds its
