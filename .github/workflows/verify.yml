@@ -33,7 +33,7 @@ name: verify
 
 on:
   push:
-    branches: [main, followup/ci-shard-weights]
+    branches: [main]
   pull_request:
 
 permissions:
