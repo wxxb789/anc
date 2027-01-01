@@ -87,6 +87,21 @@ function build(cwd: string, content: string): Promise<CliResult> {
   return runAncAsync(cwd, ['build', '--content', content, '--out', 'elsewhere/out'], { env: gitEnv(), cold: true });
 }
 
+/**
+ * Everything a one-off failure needs to explain itself. For an error nobody
+ * composed the binary prints one literal on purpose, so the cause is only in the
+ * report, which is gone with the scratch directory once the run ends.
+ */
+function describeRun(token: string, run: CliResult & { root: string }): string {
+  let failure: string;
+  try {
+    failure = JSON.stringify(readReport(run.root).failure);
+  } catch (error) {
+    failure = `no readable report: ${String(error)}`;
+  }
+  return `--- ${token}: status ${run.status}\nstdout:\n${run.stdout}\nstderr:\n${run.stderr}\nreport failure: ${failure}`;
+}
+
 describe('two corpora that differ only in names', () => {
   const scratch = useScratch('tk25-diff-', 'all');
   const results = {} as Record<(typeof TOKENS)[number], Record<RunName, CliResult & { root: string }>>;
@@ -113,13 +128,15 @@ describe('two corpora that differ only in names', () => {
 
   test.each(RUNS)('the $name run prints the same bytes for both, down its own path', ({ name, status, expect }) => {
     const [alpha, beta] = TOKENS.map((token) => results[token][name]);
-    assert.equal(alpha!.status, status, `unexpected exit:\n${alpha!.output}`);
+    const evidence = TOKENS.map((token) => describeRun(token, results[token][name])).join('\n');
+    // Both, not one: equal streams do not make equal exits.
+    assert.deepEqual([alpha!.status, beta!.status], [status, status], `unexpected exit:\n${evidence}`);
     // Each run must take its own path, or two of them measure one rule.
-    assert.match(alpha!.output, expect);
+    assert.match(alpha!.output, expect, evidence);
     assert.deepEqual(
       { stdout: beta!.stdout, stderr: beta!.stderr },
       { stdout: alpha!.stdout, stderr: alpha!.stderr },
-      `the output changes with the corpus name, so it discloses one:\n${alpha!.output}\n---\n${beta!.output}`,
+      `the output changes with the corpus name, so it discloses one:\n${evidence}`,
     );
     assert.ok(!alpha!.output.includes('zzq'), `a private name reached the stream:\n${alpha!.output}`);
   });
