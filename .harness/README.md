@@ -129,6 +129,11 @@ so a waiting file does not idle a worker. There is still one Vitest process with
 the same `maxWorkers` (`cores - 2`, capped at 12), so from four cores up two stay
 free for what runs beside it. `pnpm test` on its own waits for nothing.
 
+Vitest evaluates `astro.config.mjs` as it starts, so under the runner its
+`__ANC_*_BINDING__` defines come from whatever `.astro/snapshot` held then
+(nothing on a fresh checkout), not from the build beside it. No test reads them
+from there; one that needs a binding must stage its own.
+
 ## Fixture build
 
 `pnpm run build:fixture` builds the fixture corpus with
