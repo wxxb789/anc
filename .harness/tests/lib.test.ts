@@ -16,6 +16,7 @@ import { countLines, findSourceLocViolations, isExcludedSourcePath, MAX_SOURCE_L
 import { scanLockfileHygiene } from '../lib/lockfile.ts';
 import {
   assertCmdSafeArguments,
+  boundedLines,
   buildInvocation,
   environmentValue,
   MissingExecutableError,
@@ -426,3 +427,21 @@ test('source-loc fails on >1,000 LOC hand-written files and skips generated/excl
     );
   });
 });
+
+/** Each row: the output's line count, and the numbered lines the report keeps (`null` for the elision marker). */
+const BOUNDED: readonly (readonly [number, readonly (number | null)[]])[] = [
+  [3, [1, 2, 3]],
+  [46, Array.from({ length: 46 }, (_, index) => index + 1)],
+  [47, [1, 2, 3, 4, 5, 6, null, ...Array.from({ length: 40 }, (_, index) => index + 8)]],
+];
+
+for (const [count, kept] of BOUNDED) {
+  test(`a failing check of ${count} lines keeps its first and last lines`, () => {
+    const output = Array.from({ length: count }, (_, index) => `line ${index + 1}`).join('\r\n');
+    const elided = count - kept.filter((line) => line !== null).length;
+    assert.deepEqual(
+      boundedLines(`${output}\n\n`),
+      kept.map((line) => (line === null ? `... ${elided} more lines` : `line ${line}`)),
+    );
+  });
+}

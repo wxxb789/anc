@@ -227,6 +227,15 @@ test.concurrent.for<BuiltCase>(BUILT_CASES)(
   },
 );
 
+/**
+ * The browser leg's budget for every navigation and wait in these cases. Only
+ * the stalled list waits it out; every other leg must finish inside it, so it
+ * also bounds legs expected to PASS. At 2.5 s a passing leg turned FAIL while
+ * the full suite saturated the host; 8 s leaves room for that and keeps the one
+ * case that pays the budget short.
+ */
+const LEG_BUDGET_MS = 8_000;
+
 interface FixtureCase {
   name: string;
   options: SiteOptions;
@@ -255,7 +264,10 @@ const FIXTURE_CASES: readonly FixtureCase[] = [
     options: { tagIndexHtml: STALL_TAG_INDEX_HTML, tagPages: { '/tags/stalled/': STALL_TAG_HTML } },
     expected: [
       /PASS tag-route — \/tags\/stalled\//,
-      /FAIL browser-tags — \/tags\/stalled\/: did not load past row 1 on continuation 1 \(page\.waitForFunction: Timeout 2500ms exceeded\.\); observed region=visible browser-rows=1 loaded=1/,
+      new RegExp(
+        String.raw`FAIL browser-tags — /tags/stalled/: did not load past row 1 on continuation 1 ` +
+          String.raw`\(page\.waitForFunction: Timeout ${LEG_BUDGET_MS}ms exceeded\.\); observed region=visible browser-rows=1 loaded=1`,
+      ),
       ...CLEAN,
       /12 passed, 2 failed/,
     ],
@@ -275,7 +287,7 @@ test.concurrent.for<FixtureCase>(FIXTURE_CASES)(
   'the browser leg fails $name',
   { timeout: 120_000 },
   async ({ options, expected }) => {
-    const result = await checkSite({ ...options, browser: true, timeoutMs: 2500 });
+    const result = await checkSite({ ...options, browser: true, timeoutMs: LEG_BUDGET_MS });
     assert.notEqual(result.status, 0, result.output);
     assertOutput(result, 1, expected);
   },
