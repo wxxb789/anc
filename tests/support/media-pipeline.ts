@@ -11,6 +11,7 @@ import type { ContentArtifact } from '../../src/lib/schema.ts';
 import { parseAssetUrl } from '../../src/lib/media.ts';
 import { discover, resolveCorpusLinks, writeArtifact } from '../../scripts/markdown-to-artifact.ts';
 import type { BuildFailure } from '../../scripts/write-report.ts';
+import { refusalOf } from './cli.ts';
 import { withScratch, writeTree } from './scratch.ts';
 
 export interface MediaWorkspace {
@@ -75,17 +76,8 @@ export async function produceMedia(
   };
 }
 
-export async function expectMediaRefusal(
-  workspace: MediaWorkspace,
-  exclude: string[] = [],
-): Promise<BuildFailure> {
-  try {
-    await produceMedia(workspace, exclude);
-  } catch (error) {
-    assert.equal((error as BuildFailure).name, 'BuildFailure', `not a disclosure-checked failure: ${String(error)}`);
-    return error as BuildFailure;
-  }
-  assert.fail('the producer accepted an image reference it must refuse');
+export function expectMediaRefusal(workspace: MediaWorkspace, exclude: string[] = []): Promise<BuildFailure> {
+  return refusalOf(produceMedia(workspace, exclude), 'the producer accepted an image reference it must refuse');
 }
 
 export function declaredAssets(artifact: ContentArtifact): DeclaredAssetInfo[] {

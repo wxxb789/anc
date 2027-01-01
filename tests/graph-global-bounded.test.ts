@@ -17,37 +17,17 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { test } from 'vitest';
+import { afterAll, beforeAll, test } from 'vitest';
 
-import { validateArtifact, type ContentArtifact, type ContentEntry } from '../src/lib/schema.ts';
+import type { ContentEntry } from '../src/lib/schema.ts';
 import { GLOBAL_NODE_LIMIT, inducedEdges, rankGlobal, type SelectionEdge } from '../src/lib/graph-selection.ts';
 import { SNAPSHOT_QUERIES, type NoteSummary } from '../src/lib/snapshot-queries.ts';
 import { globalGraph, type SnapshotDb } from '../src/lib/snapshot-operations.ts';
-import { writeSnapshot } from '../scripts/write-snapshot.ts';
-import { DatabaseSync } from '../src/lib/sqlite.ts';
+import { contentEntry, withBacklinks } from './support/entry.ts';
+import { openSyntheticSnapshot, type SyntheticSnapshot } from './support/snapshot-db.ts';
 
-/** A minimal valid entry; relation lists are completed by `withBacklinks`. */
-function entry(slug: string, title: string, overrides: Partial<ContentEntry> = {}): ContentEntry {
-  return {
-    slug,
-    title,
-    excerpt: '',
-    markdown: `# ${slug}\n`,
-    outgoing: [],
-    backlinks: [],
-    ...overrides,
-  };
-}
-
-function withBacklinks(entries: readonly ContentEntry[]): ContentEntry[] {
-  return entries.map((item) => ({
-    ...item,
-    backlinks: entries.filter((other) => other.outgoing.includes(item.slug)).map((other) => other.slug).sort(),
-  }));
-}
+const entry = (slug: string, title: string, overrides: Partial<ContentEntry> = {}): ContentEntry =>
+  contentEntry(slug, { title, ...overrides });
 
 /**
  * A corpus shaped to exercise every branch of the bound.
@@ -104,21 +84,6 @@ function boundedCorpus(): ContentEntry[] {
   return withBacklinks(entries);
 }
 
-function snapshotDatabase(entries: readonly ContentEntry[]): { db: SnapshotDb; close: () => void } {
-  const directory = mkdtempSync(join(tmpdir(), 'anc-global-bounded-'));
-  const path = join(directory, 'site.sqlite');
-  const artifact: ContentArtifact = validateArtifact({ version: 1, entries: [...entries] }, 'bounded global corpus');
-  writeSnapshot(artifact, path);
-  const database = new DatabaseSync(path, { readOnly: true });
-  return {
-    db: { select: (sql, params) => database.prepare(sql).all(...((params ?? []) as never[])) as Record<string, unknown>[] },
-    close: () => {
-      database.close();
-      rmSync(directory, { recursive: true, force: true });
-    },
-  };
-}
-
 interface SelectionLike {
   nodes: NoteSummary[];
   edges: SelectionEdge[];
@@ -165,58 +130,55 @@ function unboundedSelection(db: SnapshotDb, tagKey?: string | null): SelectionLi
   };
 }
 
-const corpus = boundedCorpus();
+/** One written snapshot; both tests only read it. */
+let snapshot: SyntheticSnapshot;
+let db: SnapshotDb;
+beforeAll(() => {
+  snapshot = openSyntheticSnapshot(boundedCorpus());
+  ({ db } = snapshot);
+});
+afterAll(() => snapshot.close());
 
 test('the prefilter and the full scan draw the same global set for every tag and corpus size', () => {
-  const { db, close } = snapshotDatabase(corpus);
-  try {
-    const tags = db
-      .select('SELECT key FROM tags ORDER BY key')
-      .map((row) => String(row['key']));
-    const variants: (string | null | undefined)[] = [undefined, null, ...tags, 'no-such-tag'];
-    for (const tag of variants) {
-      const expected = unboundedSelection(db, tag);
-      const actual = globalGraph(db, tag);
-      assert.deepEqual(actual, expected, `global selection differs for ${tag ?? 'unfiltered'}`);
-    }
-  } finally {
-    close();
+  const tags = db
+    .select('SELECT key FROM tags ORDER BY key')
+    .map((row) => String(row['key']));
+  const variants: (string | null | undefined)[] = [undefined, null, ...tags, 'no-such-tag'];
+  for (const tag of variants) {
+    const expected = unboundedSelection(db, tag);
+    const actual = globalGraph(db, tag);
+    assert.deepEqual(actual, expected, `global selection differs for ${tag ?? 'unfiltered'}`);
   }
 });
 
 test('the corpus exercises the unbounded prefilter and its two fallbacks', () => {
-  const { db, close } = snapshotDatabase(corpus);
-  try {
-    const count = (sql: string, params: readonly unknown[] = []): number =>
-      Number(db.select(sql, params)[0]?.['count'] ?? 0);
-    const total = count(SNAPSHOT_QUERIES.nodeCount);
-    assert.ok(total > GLOBAL_NODE_LIMIT, 'the corpus is too small to exercise the bound');
-    // The primary path must actually run: at least 60 degree rows survive the
-    // cutoff, otherwise the caller fell back and this test measured nothing.
-    assert.ok(
-      db.select(SNAPSHOT_QUERIES.globalRankedNodes, [GLOBAL_NODE_LIMIT]).length >= GLOBAL_NODE_LIMIT,
-      'the unfiltered cutoff returned fewer than 60 rows',
-    );
-    assert.ok(
-      count(SNAPSHOT_QUERIES.tagMemberCount, ['mids']) > GLOBAL_NODE_LIMIT,
-      'the mids tag is too small to exercise the filtered bound',
-    );
-    const tagId = (key: string): number =>
-      Number(db.select(SNAPSHOT_QUERIES.tagIdByKey, [key])[0]?.['id']);
-    assert.ok(
-      db.select(SNAPSHOT_QUERIES.globalRankedTagNodes, [tagId('mids'), GLOBAL_NODE_LIMIT]).length >= GLOBAL_NODE_LIMIT,
-      'the filtered cutoff returned fewer than 60 rows',
-    );
-    // Both fallbacks are represented: a tag smaller than the limit and a tag
-    // whose connected members are fewer than the limit although its membership
-    // is larger (the isolated notes fill the remainder by title).
-    assert.ok(count(SNAPSHOT_QUERIES.tagMemberCount, ['few']) <= GLOBAL_NODE_LIMIT);
-    assert.ok(count(SNAPSHOT_QUERIES.tagMemberCount, ['thin']) > GLOBAL_NODE_LIMIT);
-    assert.ok(
-      db.select(SNAPSHOT_QUERIES.globalRankedTagNodes, [tagId('thin'), GLOBAL_NODE_LIMIT]).length < GLOBAL_NODE_LIMIT,
-      'the thin tag unexpectedly filled the cutoff',
-    );
-  } finally {
-    close();
-  }
+  const count = (sql: string, params: readonly unknown[] = []): number =>
+    Number(db.select(sql, params)[0]?.['count'] ?? 0);
+  const total = count(SNAPSHOT_QUERIES.nodeCount);
+  assert.ok(total > GLOBAL_NODE_LIMIT, 'the corpus is too small to exercise the bound');
+  // The primary path must actually run: at least 60 degree rows survive the
+  // cutoff, otherwise the caller fell back and this test measured nothing.
+  assert.ok(
+    db.select(SNAPSHOT_QUERIES.globalRankedNodes, [GLOBAL_NODE_LIMIT]).length >= GLOBAL_NODE_LIMIT,
+    'the unfiltered cutoff returned fewer than 60 rows',
+  );
+  assert.ok(
+    count(SNAPSHOT_QUERIES.tagMemberCount, ['mids']) > GLOBAL_NODE_LIMIT,
+    'the mids tag is too small to exercise the filtered bound',
+  );
+  const tagId = (key: string): number =>
+    Number(db.select(SNAPSHOT_QUERIES.tagIdByKey, [key])[0]?.['id']);
+  assert.ok(
+    db.select(SNAPSHOT_QUERIES.globalRankedTagNodes, [tagId('mids'), GLOBAL_NODE_LIMIT]).length >= GLOBAL_NODE_LIMIT,
+    'the filtered cutoff returned fewer than 60 rows',
+  );
+  // Both fallbacks are represented: a tag smaller than the limit and a tag
+  // whose connected members are fewer than the limit although its membership
+  // is larger (the isolated notes fill the remainder by title).
+  assert.ok(count(SNAPSHOT_QUERIES.tagMemberCount, ['few']) <= GLOBAL_NODE_LIMIT);
+  assert.ok(count(SNAPSHOT_QUERIES.tagMemberCount, ['thin']) > GLOBAL_NODE_LIMIT);
+  assert.ok(
+    db.select(SNAPSHOT_QUERIES.globalRankedTagNodes, [tagId('thin'), GLOBAL_NODE_LIMIT]).length < GLOBAL_NODE_LIMIT,
+    'the thin tag unexpectedly filled the cutoff',
+  );
 });

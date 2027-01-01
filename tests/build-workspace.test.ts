@@ -58,7 +58,7 @@ test('a writable package root hosts the workspace, and it is removed after use',
 test('a temporary build root links the package dependency tree', async () => {
   // The branch a read-only package root selects. Exercised here on every
   // platform because the directory mode that selects it is not enforced on
-  // Windows; the end-to-end gate in `adoption.test.ts` covers the selection
+  // Windows; the end-to-end gate in `adoption-scale.test.ts` covers the selection
   // itself where the mode is enforced.
   const prepared = await temporaryBuildRoot(ROOT);
   try {

@@ -38,19 +38,7 @@ import {
   tagRoute,
 } from '../src/lib/routes.ts';
 import { compareSlugs } from '../src/lib/route-path.ts';
-
-/** A minimal valid entry; every field the route model reads is overridable. */
-function entry(slug: string, overrides: Partial<ContentEntry> = {}): ContentEntry {
-  return {
-    slug,
-    title: slug,
-    excerpt: '',
-    markdown: `# ${slug}\n`,
-    outgoing: [],
-    backlinks: [],
-    ...overrides,
-  };
-}
+import { contentEntry as entry } from './support/entry.ts';
 
 // --- Route shapes -------------------------------------------------------------
 
@@ -229,29 +217,6 @@ test('tags group by a slugified route key and sort deterministically', () => {
   assert.equal(facets[0]!.label, 'Field Notes', 'the label keeps the artifact spelling');
 });
 
-test('a tag route key is not affected by what other tags exist', () => {
-  // A key derived from position or from a disambiguating counter would move an
-  // existing public URL whenever an unrelated tag was published.
-  const alone = tagFacets([entry('a-note', { tags: ['gardening'] })]);
-  const crowded = tagFacets([
-    entry('a-note', { tags: ['gardening'] }),
-    entry('b-note', { tags: ['aardvark', 'gardening', 'zebra'] }),
-  ]);
-  assert.equal(
-    crowded.find((facet) => facet.label === 'gardening')?.key,
-    alone[0]!.key,
-  );
-});
-
-test('two tags that would share a route key fail the build instead of merging', () => {
-  // `C++` and `C#` both slugify to `c`. Merging them would put one tag's notes
-  // on the other tag's page; suffixing would make an existing URL unstable.
-  assert.throws(
-    () => tagFacets([entry('a-note', { tags: ['C++'] }), entry('b-note', { tags: ['C#'] })]),
-    /both route to \/tags\/c\//,
-  );
-});
-
 test('tags differing only by case are one tag, not a build failure', () => {
   // `Gardening` and `gardening` are the same tag. Failing the build would be
   // unnecessary for the author to fix, since the labels say the same thing,
@@ -281,13 +246,6 @@ test('one note carrying two spellings of a tag is listed once', () => {
   assert.deepEqual(facets[0]!.entries.map((item) => item.slug), ['a-note']);
 });
 
-test('a tag with no URL-safe characters fails rather than routing to nothing', () => {
-  assert.throws(
-    () => tagFacets([entry('a-note', { tags: ['...'] })]),
-    /has no URL-safe route key/,
-  );
-});
-
 // --- Route key vocabulary -----------------------------------------------------
 
 test('a tag key never carries a leading, trailing, or doubled separator', () => {
@@ -310,13 +268,19 @@ test('a tag key never carries a leading, trailing, or doubled separator', () => 
   }
 });
 
-test('a label that reduces to nothing addressable fails the build', () => {
+test('a label that reduces to nothing addressable fails the build, naming the label and the source', () => {
   // There is no answer to invent here, so the build stops rather than emitting
   // an empty or invisible route segment.
   for (const label of ['---', '...', '½', '   ', '—', '①']) {
     assert.throws(
       () => tagFacets([entry('a-note', { tags: [label] })]),
-      /has no URL-safe route key/,
+      (error: Error) => {
+        assert.match(error.message, /has no URL-safe route key/);
+        assert.ok(error.message.includes(`"${label}"`), `the label is not named: ${error.message}`);
+        assert.match(error.message, /source Markdown/, 'the message does not say where the fix belongs');
+        assert.doesNotMatch(error.message, /(?:exporter|vault)/i);
+        return true;
+      },
       `${JSON.stringify(label)} was accepted as a route key`,
     );
   }
@@ -333,16 +297,16 @@ test('the emoji variation selector never survives into a route key', () => {
   assert.ok(isRouteKey(key));
 });
 
-test('a route key stays a pure function of its own label', () => {
-  // The property that rules out a disambiguating numeric suffix: cleaning must
-  // not read the corpus, or an existing tag's URL moves when another is added.
-  const alone = tagFacets([entry('a-note', { tags: ['🌱 seedling'] })]);
-  const crowded = tagFacets([
-    entry('a-note', { tags: ['🌱 seedling'] }),
-    entry('b-note', { tags: ['aardvark', 'seedling notes', 'zebra'] }),
-  ]);
-  assert.equal(crowded.find((facet) => facet.label === '🌱 seedling')?.key, alone[0]!.key);
-  assert.equal(alone[0]!.key, routeKey('🌱 seedling'));
+// A key derived from position, from a disambiguating counter, or from the rest of
+// the corpus would move an existing public URL whenever an unrelated tag shipped.
+test.each([
+  ['gardening', ['aardvark', 'zebra']],
+  ['🌱 seedling', ['aardvark', 'seedling notes', 'zebra']],
+])('the route key of %s is a pure function of its own label', (label, others) => {
+  const alone = tagFacets([entry('a-note', { tags: [label] })]);
+  const crowded = tagFacets([entry('a-note', { tags: [label] }), entry('b-note', { tags: [...others, label] })]);
+  assert.equal(crowded.find((facet) => facet.label === label)?.key, alone[0]!.key);
+  assert.equal(alone[0]!.key, routeKey(label));
 });
 
 test('two spellings of the same accented label produce one route key', () => {
@@ -377,26 +341,16 @@ test('non-Latin scripts keep a readable route key rather than being encoded', ()
   }
 });
 
-test('a tag-key collision names both labels and points to source Markdown', () => {
-  // The author can act on the source note; generated output is the wrong seam.
+test('two tags sharing a route key fail the build, naming both and pointing to source Markdown', () => {
+  // `C++` and `C#` both slugify to `c`. Merging them would put one tag's notes on
+  // the other tag's page; suffixing would make an existing URL unstable. The
+  // author can act on the source note; generated output is the wrong seam.
   assert.throws(
     () => tagFacets([entry('a-note', { tags: ['C++'] }), entry('b-note', { tags: ['C#'] })]),
     (error: Error) => {
       assert.match(error.message, /"C\+\+"/, 'the first label is not named');
       assert.match(error.message, /"C#"/, 'the second label is not named');
       assert.match(error.message, /both route to \/tags\/c\//, 'the colliding route is not named');
-      assert.match(error.message, /source Markdown/, 'the message does not say where the fix belongs');
-      assert.doesNotMatch(error.message, /(?:exporter|vault)/i);
-      return true;
-    },
-  );
-});
-
-test('an unroutable label also points to source Markdown', () => {
-  assert.throws(
-    () => tagFacets([entry('a-note', { tags: ['---'] })]),
-    (error: Error) => {
-      assert.match(error.message, /"---"/, 'the label is not named');
       assert.match(error.message, /source Markdown/, 'the message does not say where the fix belongs');
       assert.doesNotMatch(error.message, /(?:exporter|vault)/i);
       return true;
@@ -431,14 +385,6 @@ test('the slug contract and the route vocabulary agree', () => {
   // hold for it or `collectionFacets` throws on a valid artifact.
   assert.throws(() => validateArtifact({ version: 1, entries: [entry('a-note', { collection: 'a--b' })] }));
   assert.doesNotThrow(() => collectionFacets([entry('a-note', { collection: 'field-notes' })]));
-});
-
-test('CJK tags produce a usable route key', () => {
-  const [facet] = tagFacets([entry('a-note', { tags: ['笔记'] })]);
-  assert.ok(facet);
-  assert.equal(facet.label, '笔记');
-  assert.notEqual(facet.key, '');
-  assert.doesNotMatch(facet.key, /[/\s]/, 'a route key must not contain a slash or whitespace');
 });
 
 test('collections use the validated slug as their own key', () => {
@@ -598,60 +544,6 @@ test('the site strands no public path, so it emits no redirect', () => {
   // alongside a real stranded URL, and whoever adds one has to update this test
   // and say which URL it is.
   assert.deepEqual(REDIRECT_RULES, []);
-});
-
-test('no redirect source may collide with a route the site owns', () => {
-  // Cloudflare Pages applies a redirect even when a static asset matches the
-  // request, so a rule at `/recent/` would shadow the recent index outright.
-  // Two things must hold for that to be impossible. First, a note slugged
-  // `recent` must never validate — TK-01 refuses it, and this is the seam where
-  // the two modules meet. Second, no rule that does ship may name a fixed route
-  // as its source.
-  const shadowing = FIXED_ROUTES.map((route) => route.replaceAll('/', '')).filter((slug) => slug !== '');
-  assert.ok(shadowing.length > 0);
-
-  for (const slug of shadowing) {
-    assert.throws(
-      () => validateArtifact({ version: 1, entries: [entry(slug)] }),
-      /collides with reserved route segment/,
-      `a note slugged "${slug}" could shadow the site's own route`,
-    );
-  }
-
-  // Every reserved segment, not only the ones that are fixed routes: `notes`,
-  // `pagefind`, and `404` shadow route prefixes and assets rather than pages.
-  for (const reserved of RESERVED_SLUGS) {
-    assert.throws(
-      () => validateArtifact({ version: 1, entries: [entry(reserved)] }),
-      /collides with reserved route segment/,
-    );
-  }
-
-  for (const rule of REDIRECT_RULES) {
-    assert.ok(!FIXED_ROUTES.includes(rule.from), `redirect source ${rule.from} shadows a site route`);
-  }
-});
-
-test('the rule set is acyclic and names each source once', () => {
-  // Vacuous while `REDIRECT_RULES` is empty, and kept for exactly that reason:
-  // the deleted machinery derived two rules per note and carried a cycle walk
-  // to prove they could not loop. The rules are hand-written now, which makes a
-  // loop *easier* to introduce, not harder — nothing computes the targets, so
-  // nothing guarantees a target is not also a source. This is the assertion the
-  // first hand-written rule has to pass.
-  const targets = new Map(REDIRECT_RULES.map((rule) => [rule.from, rule.to]));
-  assert.equal(targets.size, REDIRECT_RULES.length, 'two rules share a source path');
-
-  for (const rule of REDIRECT_RULES) {
-    assert.equal(rule.status, 301, 'a stranded URL must not move temporarily');
-    const seen = new Set([rule.from]);
-    let current: string | undefined = rule.to;
-    while (current !== undefined && targets.has(current)) {
-      assert.ok(!seen.has(current), `redirect cycle reached through ${rule.from}`);
-      seen.add(current);
-      current = targets.get(current);
-    }
-  }
 });
 
 test('an empty rule set produces a valid, rule-free redirect file', () => {

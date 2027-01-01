@@ -8,23 +8,14 @@
  * vector map legible.
  */
 
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { gzipSync } from 'node:zlib';
 import assert from 'node:assert/strict';
 import { afterAll, beforeAll, test } from 'vitest';
-import type { Browser, BrowserContext, Page } from 'playwright';
+import type { BrowserContext, Page } from 'playwright';
 
 import { MAX_TILES } from '../src/lib/tile-grid.ts';
-import {
-  WORKER_CHUNK_PATTERN,
-  buildSite,
-  removeWorkspace,
-  serveDist,
-  sqliteAssetRequests,
-  type BuiltSite,
-  type ServedSite,
-} from './support/browser-site.ts';
+import { WORKER_CHUNK_PATTERN, sqliteAssetRequests } from './support/browser-site.ts';
+import { useBrowser } from './support/browser.ts';
+import { cspViolations as violations, recordCspViolations, requestedPaths, useSites } from './support/markdown-browser.ts';
 import { PNG_UNICODE } from './support/media.ts';
 
 const CARD_BLOCK = [
@@ -122,7 +113,7 @@ const CORPUS: Record<string, string> = {
   'plain.md': '# Plain\n\nOnly prose here, no cards, graph, or map.\n',
 };
 
-const TILED = {
+const { 'publish.config.yaml': TILE_CONFIG, ...TILED_NOTES } = {
   ...CORPUS,
   'publish.config.yaml': [
     'title: Tiles',
@@ -135,57 +126,55 @@ const TILED = {
   'tall.md': ['# Tall', '', '```geojson', '{"type":"LineString","coordinates":[[0,-80],[0,80]]}', '```', ''].join('\n'),
 };
 
-let plainSite: BuiltSite;
-let tiledSite: BuiltSite;
-let plainServer: ServedSite;
-let tiledServer: ServedSite;
-let browser: Browser;
+const [plain, tiled] = useSites({ files: CORPUS }, { files: TILED_NOTES, config: TILE_CONFIG });
+const chromium = useBrowser();
 let context: BrowserContext;
 
-function violations(page: Page): Promise<string[]> {
-  return page.evaluate(() => (window as unknown as { __violations: string[] }).__violations ?? []);
-}
-
-async function prepare(page: Page, origin: string, path: string): Promise<void> {
-  await page.addInitScript(() => {
-    const state = window as unknown as { __violations: string[] };
-    state.__violations = [];
-    document.addEventListener('securitypolicyviolation', (event) => {
-      state.__violations.push(`${event.effectiveDirective} ${event.blockedURI}`);
-    });
-  });
-  await page.goto(`${origin}${path}`, { waitUntil: 'load' });
-}
-
-function sumCssGzip(dist: string): number {
-  const directory = join(dist, '_astro');
-  return readdirSync(directory)
-    .filter((name) => name.endsWith('.css'))
-    .reduce((total, name) => total + gzipSync(readFileSync(join(directory, name))).length, 0);
-}
-
 beforeAll(async () => {
-  plainSite = buildSite(CORPUS);
-  tiledSite = buildSite(TILED);
-  plainServer = await serveDist(plainSite.dist);
-  tiledServer = await serveDist(tiledSite.dist);
-  const { chromium } = await import('playwright');
-  browser = await chromium.launch();
-  context = await browser.newContext();
-}, 600_000);
+  context = await chromium.get().newContext();
+});
 
 afterAll(async () => {
   await context?.close();
-  await browser?.close();
-  await plainServer?.close();
-  await tiledServer?.close();
-  if (plainSite !== undefined) removeWorkspace(plainSite.workspace);
-  if (tiledSite !== undefined) removeWorkspace(tiledSite.workspace);
-}, 600_000);
+});
+
+async function prepare(page: Page, origin: string, path: string): Promise<void> {
+  await recordCspViolations(page);
+  await page.goto(`${origin}${path}`, { waitUntil: 'load' });
+}
+
+/** A page of the tiled site in its own context, with the tile host answered by `tile`. */
+async function withTiles(path: string, tile: 'serve' | 'abort', body: (page: Page) => Promise<void>): Promise<void> {
+  const tiledContext = await chromium.get().newContext();
+  await tiledContext.route('https://tile.example.test/**', (route) =>
+    tile === 'abort'
+      ? route.abort()
+      : route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from(PNG_UNICODE) }),
+  );
+  try {
+    const page = await tiledContext.newPage();
+    const failed = tile === 'abort' ? page.waitForEvent('requestfailed') : undefined;
+    await prepare(page, tiled.origin, path);
+    await failed;
+    await body(page);
+  } finally {
+    await tiledContext.close();
+  }
+}
+
+/** Every tile is an SVG image with a drawn box. */
+function tilesPainted(page: Page): Promise<boolean> {
+  return page.evaluate(() =>
+    [...document.querySelectorAll('.map-tiles image')].every((image) => {
+      const rect = image.getBoundingClientRect();
+      return image.namespaceURI === 'http://www.w3.org/2000/svg' && rect.width > 0 && rect.height > 0;
+    }),
+  );
+}
 
 test('cards render published metadata, a private fallback, and an external link', async () => {
   const page = await context.newPage();
-  await prepare(page, plainServer.origin, '/notes/alpha/');
+  await prepare(page, plain.origin, '/notes/alpha/');
   const cards = page.locator('.note-cards .note-card');
   assert.equal(await cards.count(), 3);
   assert.equal(await page.locator('.note-card-title a').nth(0).textContent(), 'Beta Note');
@@ -204,7 +193,7 @@ test('cards render published metadata, a private fallback, and an external link'
 test('the inline graph is complete without script and requests no SQLite bytes before intent', async () => {
   const page = await context.newPage();
   const sqlite = sqliteAssetRequests(page);
-  await prepare(page, plainServer.origin, '/notes/alpha/');
+  await prepare(page, plain.origin, '/notes/alpha/');
   assert.equal(await page.locator('.inline-graph .graph-nodes a').count(), 2);
   assert.equal(await page.locator('.inline-graph .graph-table tbody tr').count(), 2);
   assert.deepEqual(sqlite, [], 'an ordinary load started the snapshot Worker');
@@ -232,29 +221,9 @@ test('the inline graph is complete without script and requests no SQLite bytes b
   await page.close();
 });
 
-test('tag and notes graphs draw only published notes and never a literal wikilink', async () => {
-  const page = await context.newPage();
-  await prepare(page, plainServer.origin, '/notes/links/');
-  const figures = page.locator('figure.inline-graph');
-  assert.equal(await figures.count(), 2);
-  const first = await figures.nth(0).textContent();
-  assert.match(first ?? '', /Alpha Note/);
-  assert.match(first ?? '', /Beta Note/);
-  assert.doesNotMatch(first ?? '', /\[\[/);
-  const second = await figures.nth(1).textContent();
-  assert.doesNotMatch(second ?? '', /withheld-note/);
-  assert.match(second ?? '', /Alpha Note/);
-  assert.equal(await page.locator('figure.inline-graph svg').count(), 2);
-  const ids = await page.evaluate(() =>
-    [...document.querySelectorAll('figure.inline-graph [id]')].map((element) => element.id),
-  );
-  assert.equal(new Set(ids).size, ids.length, 'inline graph markers reuse an id');
-  await page.close();
-});
-
 test('a tag inline graph explores live, re-centers, and resets while notes stays curated', async () => {
   const page = await context.newPage();
-  await prepare(page, plainServer.origin, '/notes/links/');
+  await prepare(page, plain.origin, '/notes/links/');
   const figures = page.locator('figure.inline-graph');
   const tagFigure = figures.nth(0);
   const notesFigure = figures.nth(1);
@@ -266,6 +235,16 @@ test('a tag inline graph explores live, re-centers, and resets while notes stays
   assert.match(curated, /Alpha Note/);
   assert.match(curated, /Beta Note/);
   assert.doesNotMatch(curated, /withheld-note/);
+  const induced = (await tagFigure.textContent()) ?? '';
+  assert.match(induced, /Alpha Note/);
+  assert.match(induced, /Beta Note/);
+  assert.doesNotMatch(induced, /\[\[/);
+  assert.equal(await figures.count(), 2);
+  assert.equal(await page.locator('figure.inline-graph svg').count(), 2);
+  const ids = await page.evaluate(() =>
+    [...document.querySelectorAll('figure.inline-graph [id]')].map((element) => element.id),
+  );
+  assert.equal(new Set(ids).size, ids.length, 'inline graph markers reuse an id');
 
   const controls = tagFigure.locator('[data-graph-controls]');
   const loading = (await controls.getAttribute('data-graph-loading')) ?? '';
@@ -306,9 +285,8 @@ test('a tag inline graph explores live, re-centers, and resets while notes stays
 test('an inline graph or map page requests no table stylesheet or enhancer', async () => {
   for (const path of ['/notes/links/', '/notes/maps/']) {
     const page = await context.newPage();
-    const requested: string[] = [];
-    page.on('request', (request) => requested.push(new URL(request.url()).pathname));
-    await prepare(page, plainServer.origin, path);
+    const requested = requestedPaths(page);
+    await prepare(page, plain.origin, path);
     assert.ok(requested.length > 0, `${path} logged no request`);
     for (const asset of requested) {
       assert.doesNotMatch(asset, /\/table[.-]/, `${path} requested ${asset}`);
@@ -324,9 +302,9 @@ test('maps are static vector SVG with an equivalent table and no external reques
   const external: string[] = [];
   page.on('request', (request) => {
     const url = request.url();
-    if (url.startsWith('http') && !url.startsWith(plainServer.origin)) external.push(url);
+    if (url.startsWith('http') && !url.startsWith(plain.origin)) external.push(url);
   });
-  await prepare(page, plainServer.origin, '/notes/maps/');
+  await prepare(page, plain.origin, '/notes/maps/');
   assert.equal(await page.locator('figure.geo-map svg .map-feature').count(), 6);
   assert.equal(await page.locator('figure.geo-map').first().locator('details.map-features tbody tr').count(), 3);
   assert.equal(await page.locator('figure.geo-map').nth(1).locator('details.map-features tbody tr').count(), 3);
@@ -339,7 +317,7 @@ test('maps are static vector SVG with an equivalent table and no external reques
 
 test('map pan, zoom, reset and feature inspection use geometry attributes only', async () => {
   const page = await context.newPage();
-  await prepare(page, plainServer.origin, '/notes/maps/');
+  await prepare(page, plain.origin, '/notes/maps/');
   const svg = page.locator('figure.geo-map').first().locator('svg.map-svg');
   const initial = await svg.getAttribute('viewBox');
   await page.locator('figure.geo-map').first().locator('.map-control-zoom-in').click();
@@ -389,7 +367,7 @@ test('map pan, zoom, reset and feature inspection use geometry attributes only',
 
 test('a map feature click keeps its target, takes focus, and announces its description', async () => {
   const page = await context.newPage();
-  await prepare(page, plainServer.origin, '/notes/maps/');
+  await prepare(page, plain.origin, '/notes/maps/');
   const figure = page.locator('figure.geo-map').nth(1);
   const status = figure.locator('.map-status');
   assert.equal((await status.textContent()) ?? '', '');
@@ -410,94 +388,60 @@ test('a map feature click keeps its target, takes focus, and announces its descr
 });
 
 test('the configured tile layer sits beneath the vector features with visible attribution', async () => {
-  const tiledContext = await browser.newContext();
-  await tiledContext.route('https://tile.example.test/**', (route) =>
-    route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from(PNG_UNICODE) }),
-  );
-  const page = await tiledContext.newPage();
-  await prepare(page, tiledServer.origin, '/notes/maps/');
-  await page.waitForFunction(() => document.querySelectorAll('.map-tiles image').length > 0);
-  const attribution = await page.locator('.map-attribution').textContent();
-  assert.match(attribution ?? '', /Example Map Contributors/);
-  const order = await page.evaluate(() => {
-    const svg = document.querySelector('svg.map-svg');
-    const background = svg?.querySelector('.map-background');
-    const tiles = svg?.querySelector('.map-tiles');
-    const graticule = svg?.querySelector('.map-graticule');
-    const feature = svg?.querySelector('.map-feature');
-    if (!background || !tiles || !graticule || !feature) return false;
-    return (
-      (background.compareDocumentPosition(tiles) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 &&
-      (tiles.compareDocumentPosition(graticule) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 &&
-      (tiles.compareDocumentPosition(feature) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
-    );
-  });
-  assert.equal(order, true, 'the tile layer is not beneath the vector features');
-  const painted = await page.evaluate(() => {
-    const images = [...document.querySelectorAll('.map-tiles image')];
-    return images.every((image) => {
-      const rect = image.getBoundingClientRect();
-      return image.namespaceURI === 'http://www.w3.org/2000/svg' && rect.width > 0 && rect.height > 0;
+  await withTiles('/notes/maps/', 'serve', async (page) => {
+    await page.waitForFunction(() => document.querySelectorAll('.map-tiles image').length > 0);
+    const attribution = await page.locator('.map-attribution').textContent();
+    assert.match(attribution ?? '', /Example Map Contributors/);
+    const order = await page.evaluate(() => {
+      const svg = document.querySelector('svg.map-svg');
+      const background = svg?.querySelector('.map-background');
+      const tiles = svg?.querySelector('.map-tiles');
+      const graticule = svg?.querySelector('.map-graticule');
+      const feature = svg?.querySelector('.map-feature');
+      if (!background || !tiles || !graticule || !feature) return false;
+      const follows = (a: Element, b: Element) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+      return follows(background, tiles) && follows(tiles, graticule) && follows(tiles, feature);
     });
+    assert.equal(order, true, 'the tile layer is not beneath the vector features');
+    assert.equal(await tilesPainted(page), true, 'a tile was not an SVG image with a drawn box');
+    assert.deepEqual(await violations(page), []);
   });
-  assert.equal(painted, true, 'a tile was not an SVG image with a drawn box');
-  assert.deepEqual(await violations(page), []);
-  await page.close();
-  await tiledContext.close();
 });
 
 test('a zoomed-out tile layer lowers its level and keeps one bounded layer', async () => {
-  const tiledContext = await browser.newContext();
-  await tiledContext.route('https://tile.example.test/**', (route) =>
-    route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from(PNG_UNICODE) }),
-  );
-  const page = await tiledContext.newPage();
-  await prepare(page, tiledServer.origin, '/notes/tall/');
-  await page.waitForFunction(() => document.querySelectorAll('.map-tiles image').length > 0);
-  for (let index = 0; index < 20; index += 1) {
-    await page.locator('.map-control-zoom-out').click();
-  }
-  await page.waitForFunction(() => document.querySelectorAll('.map-tiles').length === 1);
-  const images = await page.locator('.map-tiles image').count();
-  assert.ok(images > 0, 'zooming out removed every tile');
-  assert.ok(images <= MAX_TILES, `the zoomed-out view kept ${images} tile images`);
-  assert.equal(await page.locator('.map-tiles').count(), 1, 're-tiling leaked a second layer');
-  const painted = await page.evaluate(() => {
-    const images = [...document.querySelectorAll('.map-tiles image')];
-    return images.every((image) => {
-      const rect = image.getBoundingClientRect();
-      return image.namespaceURI === 'http://www.w3.org/2000/svg' && rect.width > 0 && rect.height > 0;
-    });
+  await withTiles('/notes/tall/', 'serve', async (page) => {
+    await page.waitForFunction(() => document.querySelectorAll('.map-tiles image').length > 0);
+    for (let index = 0; index < 20; index += 1) {
+      await page.locator('.map-control-zoom-out').click();
+    }
+    await page.waitForFunction(() => document.querySelectorAll('.map-tiles').length === 1);
+    const images = await page.locator('.map-tiles image').count();
+    assert.ok(images > 0, 'zooming out removed every tile');
+    assert.ok(images <= MAX_TILES, `the zoomed-out view kept ${images} tile images`);
+    assert.equal(await page.locator('.map-tiles').count(), 1, 're-tiling leaked a second layer');
+    assert.equal(await tilesPainted(page), true, 'a zoomed-out tile was not a drawn SVG image');
+    assert.equal(await page.locator('.map-feature').count(), 1, 'zooming out removed the vector feature');
+    assert.deepEqual(await violations(page), []);
   });
-  assert.equal(painted, true, 'a zoomed-out tile was not a drawn SVG image');
-  assert.equal(await page.locator('.map-feature').count(), 1, 'zooming out removed the vector feature');
-  assert.deepEqual(await violations(page), []);
-  await page.close();
-  await tiledContext.close();
 });
 
 test('a failed tile request leaves the vector map legible', async () => {
-  const blocked = await browser.newContext();
-  await blocked.route('https://tile.example.test/**', (route) => route.abort());
-  const page = await blocked.newPage();
-  await prepare(page, tiledServer.origin, '/notes/maps/');
-  await page.waitForTimeout(750);
-  assert.equal(await page.locator('.map-feature').count(), 1);
-  assert.equal(await page.locator('details.map-features tbody tr').count(), 1);
-  assert.equal(await page.locator('dialog[open]').count(), 0, 'a tile failure opened an error dialog');
-  await page.close();
-  await blocked.close();
+  await withTiles('/notes/maps/', 'abort', async (page) => {
+    assert.equal(await page.locator('.map-feature').count(), 1);
+    assert.equal(await page.locator('details.map-features tbody tr').count(), 1);
+    assert.equal(await page.locator('dialog[open]').count(), 0, 'a tile failure opened an error dialog');
+  });
 });
 
 test('the reading path works with scripting disabled', async () => {
-  const noScript = await browser.newContext({ javaScriptEnabled: false });
+  const noScript = await chromium.get().newContext({ javaScriptEnabled: false });
   const page = await noScript.newPage();
-  await page.goto(`${plainServer.origin}/notes/alpha/`, { waitUntil: 'load' });
+  await page.goto(`${plain.origin}/notes/alpha/`, { waitUntil: 'load' });
   assert.equal(await page.locator('.note-cards .note-card').count(), 3);
   assert.equal(await page.locator('.inline-graph .graph-nodes a').count(), 2);
   assert.equal(await page.locator('.inline-graph .graph-table tbody tr').count(), 2);
 
-  await page.goto(`${plainServer.origin}/notes/maps/`, { waitUntil: 'load' });
+  await page.goto(`${plain.origin}/notes/maps/`, { waitUntil: 'load' });
   assert.equal(await page.locator('.map-feature').count(), 6);
   assert.equal(await page.locator('details.map-features tbody tr').count(), 6);
   await page.close();
@@ -506,21 +450,11 @@ test('the reading path works with scripting disabled', async () => {
 
 test('a page without an embed requests none of its stylesheets or scripts', async () => {
   const page = await context.newPage();
-  const requested: string[] = [];
-  page.on('request', (request) => requested.push(new URL(request.url()).pathname));
-  await prepare(page, plainServer.origin, '/notes/plain/');
+  const requested = requestedPaths(page);
+  await prepare(page, plain.origin, '/notes/plain/');
   for (const path of requested) {
     assert.doesNotMatch(path, /\/cards\.|\/map\.|map-viewer/, `a plain note requested ${path}`);
     assert.doesNotMatch(path, /graph-client|\/graph\./, `a plain note requested ${path}`);
   }
-  for (const path of ['/notes/alpha/', '/notes/maps/']) {
-    assert.doesNotThrow(() => readFileSync(join(plainSite.dist, path, 'index.html')), `missing ${path}`);
-  }
   await page.close();
-});
-
-test('the non-Pagefind stylesheet budget stays under 40 KB gzip', () => {
-  const total = sumCssGzip(plainSite.dist);
-  assert.ok(total > 0, 'the stylesheet total measured nothing');
-  assert.ok(total < 40 * 1024, `the stylesheet total is ${total} bytes, over the 40 KB budget`);
 });

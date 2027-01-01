@@ -1,5 +1,7 @@
 /**
  * Shared helpers for assertions over built HTML pages in `dist/`.
+ *
+ * The run holds a lock over `dist/`, so every read is memoised for the file.
  */
 
 import { readFileSync, readdirSync, statSync } from 'node:fs';
@@ -23,6 +25,14 @@ import {
   tagFacets,
   tagRoute,
 } from '../../src/lib/routes.ts';
+export {
+  asInAttribute,
+  asRendered,
+  declaredLanguage,
+  graphSection,
+  linkedSlugs,
+  relationSection,
+} from './graph-html.ts';
 
 export const DIST = new URL('../../dist/', import.meta.url);
 
@@ -80,74 +90,52 @@ export function pageFor(route: string): string {
   return route.endsWith('.html') ? route.slice(1) : `${route.slice(1)}index.html`;
 }
 
+function once<T>(compute: () => T): () => T {
+  let value: { result: T } | undefined;
+  return () => (value ??= { result: compute() }).result;
+}
+
+const pages = new Map<string, string>();
+
 /** Read a built route's HTML from `dist/`. */
 export function readRouteHtml(route: string): string {
-  return readFileSync(new URL(pageFor(route), DIST), 'utf8');
+  let html = pages.get(route);
+  if (html === undefined) pages.set(route, (html = readFileSync(new URL(pageFor(route), DIST), 'utf8')));
+  return html;
 }
 
 /** Read a built note page's HTML from `dist/`. */
 export function readNoteHtml(slug: string): string {
-  return readFileSync(new URL(`notes/${slug}/index.html`, DIST), 'utf8');
+  return readRouteHtml(noteRoute(slug));
 }
 
 /** Read all `<script src="...">` bundles referenced across built routes. */
-export function shippedScripts(): { route: string; source: string; code: string }[] {
+export const shippedScripts = once(() => {
   const seen: { route: string; source: string; code: string }[] = [];
   for (const route of ROUTES) {
-    const html = readRouteHtml(route);
-    for (const [, source] of html.matchAll(/<script\b[^>]*\ssrc="([^"]*)"/gi)) {
+    for (const [, source] of readRouteHtml(route).matchAll(/<script\b[^>]*\ssrc="([^"]*)"/gi)) {
       const file = new URL(source!.slice(1), DIST);
       if (!exists(file)) continue;
       seen.push({ route, source: source!, code: readFileSync(file, 'utf8') });
     }
   }
   return seen;
-}
+});
 
 /** Every same-origin `<a href>` in built HTML pages, with its file path. */
-export function internalLinks(): { file: string; href: string }[] {
-  const links: { file: string; href: string }[] = [];
-  const walk = (dir: URL): void => {
-    for (const name of readdirSync(dir)) {
-      if (name === 'pagefind') continue;
-      const child = new URL(name, dir);
-      if (statSync(child).isDirectory()) walk(new URL(`${name}/`, dir));
-      else if (name.endsWith('.html')) {
-        const file = fileURLToPath(child);
-        for (const [, href] of readFileSync(file, 'utf8').matchAll(/<a\b[^>]*\shref="([^"]*)"/gi)) {
-          if (href!.startsWith('/') && !href!.startsWith('//')) links.push({ file, href: href! });
-        }
-      }
-    }
-  };
-  walk(DIST);
-  return links;
-}
-
-/** Label as Astro escapes it in element text. */
-export function asRendered(label: string): string {
-  return label.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-}
-
-/** Value as Astro escapes it inside an HTML attribute. */
-export function asInAttribute(value: string): string {
-  return asRendered(value).replaceAll('"', '&quot;');
-}
+export const internalLinks = once(() =>
+  ROUTES.flatMap((route) => {
+    const file = fileURLToPath(new URL(pageFor(route), DIST));
+    return [...readRouteHtml(route).matchAll(/<a\b[^>]*\shref="([^"]*)"/gi)]
+      .map(([, href]) => ({ file, href: href! }))
+      .filter(({ href }) => href.startsWith('/') && !href.startsWith('//'));
+  }),
+);
 
 /** Every built note page as `{ slug, html }`, failing loudly on an empty corpus. */
 export function notePages(): { slug: string; html: string }[] {
   assert.ok(entries.length > 0, 'the artifact has no notes, so no page anatomy can be checked');
   return entries.map((entry) => ({ slug: entry.slug, html: readNoteHtml(entry.slug) }));
-}
-
-/** Extract one relationship `<aside>` by `aria-labelledby` prefix (`outgoing`, `backlinks`, `related`). */
-export function relationSection(html: string, name: string): string | undefined {
-  return new RegExp(`<aside class="relations" aria-labelledby="${name}-title">[\\s\\S]*?</aside>`).exec(html)?.[0];
-}
-
-/** Note slugs linked in an HTML fragment, in document order. */
-export function linkedSlugs(html: string): string[] {
-  return [...html.matchAll(/href="\/notes\/([^/"]+)\//g)].map(([, slug]) => slug!);
 }
 
 /** Note slugs from `<article class="note-card">` entries, in document order. */
@@ -183,13 +171,6 @@ export function explorer(html: string): string | undefined {
 /** Every note slug linked inside the explorer rail, in document order. */
 export function explorerSlugs(rail: string): string[] {
   return [...rail.matchAll(/<li><a href="\/notes\/([^/"]+)\//g)].map(([, slug]) => slug!);
-}
-
-/** Read `<html lang="...">` from a built page. */
-export function declaredLanguage(html: string): string {
-  const lang = /<html lang="([^"]+)"/.exec(html)?.[1];
-  assert.ok(lang !== undefined, 'the page declares no language at all');
-  return lang;
 }
 
 /** Return the opposite locale (`zh*` <-> `en`) for negative cross-locale assertions. */

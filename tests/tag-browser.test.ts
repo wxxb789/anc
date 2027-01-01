@@ -4,27 +4,25 @@
  * The corpus is authored here with independent expected membership, so the gate
  * does not derive its answer from `tagFacets` or `tagPage`. It is served with the
  * headers `public/_headers` declares, so the shared Worker, the WASM, and the
- * snapshot are exercised under the deployed CSP. The build and the server come
- * from `tests/support/browser-site.ts`.
+ * snapshot are exercised under the deployed CSP.
  */
 
 import assert from 'node:assert/strict';
-import { afterAll, beforeAll, test } from 'vitest';
-import type { Browser, Page } from 'playwright';
+import { test } from 'vitest';
+import type { Page } from 'playwright';
 
 import {
-  buildAndServe,
   collectPageErrors,
   countWorkerTerminations,
   focusByTab,
-  removeWorkspace,
   recordWorkerMessages,
   sqliteAssetRequests,
   tabTo,
   workerMessages,
   workerTerminations,
-  type RunningSite,
 } from './support/browser-site.ts';
+import { useBrowser } from './support/browser.ts';
+import { useSite } from './support/markdown-browser.ts';
 import { snapshotTags } from './support/snapshot.ts';
 
 const TAG_KEY = 'gardening';
@@ -33,9 +31,6 @@ const OTHER_TAG_KEY = 'notebook';
 const EXPECTED = Array.from({ length: 21 }, (_, index) => `tag-${String(index + 1).padStart(2, '0')}`);
 const NOTEBOOK = ['tag-01', 'tag-02', 'tag-03'];
 const PAGE_SIZE = 10;
-
-let site: RunningSite;
-let browser: Browser;
 
 async function seenSlugs(page: Page): Promise<string[]> {
   return page.evaluate(() =>
@@ -110,35 +105,30 @@ interface ByTagRequest {
   cursor: string | null;
 }
 
-beforeAll(async () => {
-  const corpus: Record<string, string> = {
-    'island.md': '# Island\n\nNo tags, no links.\n',
-    'secret.md': '---\npublish: false\ntags: [withheld-only]\n---\n\n# Secret\n\nNot published.\n',
-  };
-  for (let index = 1; index <= EXPECTED.length; index += 1) {
-    const slug = `tag-${String(index).padStart(2, '0')}`;
-    const label = index % 2 === 0 ? 'gardening' : 'Gardening';
-    const tags = index <= NOTEBOOK.length ? `[${label}, notebook]` : `[${label}]`;
-    const language = index === 7 ? 'language: zh-CN\n' : '';
-    // Titles reverse slug order, so static title order differs from cursor order.
-    const title = `Title ${String(EXPECTED.length - index).padStart(2, '0')}`;
-    corpus[`${slug}.md`] =
-      `---\ntitle: "${title}"\n${language}tags: ${tags}\n---\n\n# ${title}\n\nBody for ${slug}.\n`;
-  }
+const CORPUS: Record<string, string> = {
+  'island.md': '# Island\n\nNo tags, no links.\n',
+  'secret.md': '---\npublish: false\ntags: [withheld-only]\n---\n\n# Secret\n\nNot published.\n',
+  ...Object.fromEntries(
+    EXPECTED.map((slug, offset) => {
+      const index = offset + 1;
+      const label = index % 2 === 0 ? 'gardening' : 'Gardening';
+      const tags = index <= NOTEBOOK.length ? `[${label}, notebook]` : `[${label}]`;
+      const language = index === 7 ? 'language: zh-CN\n' : '';
+      // Titles reverse slug order, so static title order differs from cursor order.
+      const title = `Title ${String(EXPECTED.length - index).padStart(2, '0')}`;
+      return [
+        `${slug}.md`,
+        `---\ntitle: "${title}"\n${language}tags: ${tags}\n---\n\n# ${title}\n\nBody for ${slug}.\n`,
+      ];
+    }),
+  ),
+};
 
-  site = await buildAndServe(corpus);
-  const { chromium } = await import('playwright');
-  browser = await chromium.launch();
-}, 180_000);
-
-afterAll(async () => {
-  await browser?.close();
-  await site?.close();
-  if (site !== undefined) removeWorkspace(site.workspace);
-}, 180_000);
+const site = useSite({ files: CORPUS });
+const chromium = useBrowser();
 
 test('the tag chooser enumerates every matching note across pages, in cursor order', async () => {
-  const page = await browser.newPage();
+  const page = await chromium.get().newPage();
   await page.goto(`${site.origin}/tags/`, { waitUntil: 'load' });
   await page.selectOption('#tag-browser-select', TAG_KEY);
   await page.waitForSelector('#tag-browser-results a');
@@ -203,7 +193,7 @@ test('the tag chooser enumerates every matching note across pages, in cursor ord
 }, 120_000);
 
 test('two Load more clicks before the first reply cannot duplicate a page', async () => {
-  const page = await browser.newPage();
+  const page = await chromium.get().newPage();
   // Count the `byTag` messages the page actually dispatches. The snapshot is
   // fetched once and reused, so a delayed `**/data/site.*` route never holds a
   // continuation open — the Worker message is the boundary that matters.
@@ -249,17 +239,29 @@ test('two Load more clicks before the first reply cannot duplicate a page', asyn
 }, 120_000);
 
 test('switching tags resets the continuation and a stale reply cannot win', async () => {
-  const page = await browser.newPage();
-  // Delay the snapshot so both selections are in flight when the data arrives.
+  const page = await chromium.get().newPage();
+  // Hold the snapshot so both selections are in flight when the data arrives.
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   await page.route('**/data/site.*', async (route) => {
-    await new Promise((resume) => setTimeout(resume, 700));
+    await held;
     await route.continue();
   });
+  await recordWorkerMessages(page, 'byTag');
   await page.goto(`${site.origin}/tags/`, { waitUntil: 'load' });
   await page.selectOption('#tag-browser-select', TAG_KEY);
   await page.selectOption('#tag-browser-select', OTHER_TAG_KEY);
-  await page.waitForSelector('#tag-browser-results a');
-  await page.waitForTimeout(1200);
+  assert.equal((await workerMessages(page)).length, 2, 'both selections were not in flight together');
+  assert.equal((await seenSlugs(page)).length, 0, 'the snapshot was not held, so no reply could be stale');
+  release();
+  // The Worker answers in request order, so once the newer tag's label is shown
+  // the older reply has already been handled.
+  await page.waitForFunction(
+    (expected) => document.querySelector('#tag-browser-current')?.textContent === expected,
+    OTHER_TAG_KEY,
+  );
 
   const collected = await seenSlugs(page);
   assert.deepEqual(collected, NOTEBOOK, 'a stale tag reply replaced the newer selection');
@@ -268,7 +270,7 @@ test('switching tags resets the continuation and a stale reply cannot win', asyn
 }, 120_000);
 
 test('the static tag route is complete and usable with scripting disabled', async () => {
-  const context = await browser.newContext({ javaScriptEnabled: false });
+  const context = await chromium.get().newContext({ javaScriptEnabled: false });
   const page = await context.newPage();
   await page.goto(`${site.origin}/tags/${TAG_KEY}/`, { waitUntil: 'load' });
   assert.equal(await page.locator('#tag-browser').isVisible(), false, 'the enhanced region is visible without scripting');
@@ -279,14 +281,27 @@ test('the static tag route is complete and usable with scripting disabled', asyn
   await context.close();
 }, 120_000);
 
-test('a preview and a tag query share one Worker, one snapshot, and one WASM body', async () => {
-  const page = await browser.newPage();
+test('the shared runtime is fetched only on intent, once, for a preview and every tag page', async () => {
+  const page = await chromium.get().newPage();
   const requests = sqliteAssetRequests(page);
   await countWorkerTerminations(page);
   await page.goto(`${site.origin}/tags/${TAG_KEY}/`, { waitUntil: 'load' });
-  const panel = page.locator('#link-preview');
+  // The enhanced region unhides when the script runs, and the static list must
+  // make the page genuinely scrollable: otherwise "scrolling does not prefetch"
+  // would pass without a scroll having happened.
+  await page.waitForFunction(() => document.querySelector<HTMLElement>('#tag-browser')?.hidden === false);
+  assert.equal(
+    await page.evaluate(() => document.documentElement.scrollHeight > window.innerHeight),
+    true,
+    'the tag page does not scroll, so the zero-request probe measured nothing',
+  );
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await page.waitForTimeout(300);
+  assert.equal(requests.length, 0, 'loading and scrolling the tag page fetched the SQLite runtime');
+
   // A static card link on this very page is previewable, so the preview starts
   // the shared runtime before the tag query asks for its first page.
+  const panel = page.locator('#link-preview');
   await page.locator('#tag-static-list a[href^="/notes/"]').first().hover();
   await panel.waitFor({ state: 'visible', timeout: 10_000 });
   await page.mouse.move(0, 0);
@@ -307,7 +322,7 @@ test('a tag used only by a withheld note reaches neither the snapshot nor the ch
   const keys = snapshotTags(site.dist).map((tag) => tag.key);
   assert.deepEqual(keys, [TAG_KEY, OTHER_TAG_KEY], 'the snapshot carries a tag no published note uses');
 
-  const page = await browser.newPage();
+  const page = await chromium.get().newPage();
   await page.goto(`${site.origin}/tags/`, { waitUntil: 'load' });
   const options = await page
     .locator('#tag-browser-select option')
@@ -323,37 +338,8 @@ test('a tag used only by a withheld note reaches neither the snapshot nor the ch
   await page.close();
 }, 120_000);
 
-test('tag browsing downloads the shared runtime once, and not before intent', async () => {
-  const page = await browser.newPage();
-  const requests = sqliteAssetRequests(page);
-  await page.goto(`${site.origin}/tags/${TAG_KEY}/`, { waitUntil: 'load' });
-  // The enhanced region unhides when the script runs, and the static list must
-  // make the page genuinely scrollable: otherwise "scrolling does not prefetch"
-  // would pass without a scroll having happened.
-  await page.waitForFunction(() => document.querySelector<HTMLElement>('#tag-browser')?.hidden === false);
-  const scrollable = await page.evaluate(
-    () => document.documentElement.scrollHeight > window.innerHeight,
-  );
-  assert.equal(scrollable, true, 'the tag page does not scroll, so the zero-request probe measured nothing');
-  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-  await page.waitForTimeout(300);
-  // `requests.length` rather than `assert.deepEqual(requests, [])`: the
-  // assertion's `asserts actual is T` signature would narrow the array to
-  // `never[]` and make the later `.filter` calls type errors.
-  assert.equal(requests.length, 0, 'loading and scrolling the tag page fetched the SQLite runtime');
-
-  await page.click('#tag-browse-start');
-  await page.waitForSelector('#tag-browser-results a');
-  await loadSecondPage(page);
-  // 21 members at 10 a page: the second page is another Worker request over the
-  // same document. The snapshot, the WASM body, and the Worker chunk are each
-  // downloaded exactly once, and the continuation must not re-download any.
-  assertRuntimeFetchedOnce(requests);
-  await page.close();
-}, 120_000);
-
 test('a failed snapshot leaves the complete static route on screen', async () => {
-  const page = await browser.newPage();
+  const page = await chromium.get().newPage();
   const errors = collectPageErrors(page);
   await page.route('**/data/site.*', (route) => route.abort());
   await page.goto(`${site.origin}/tags/${TAG_KEY}/`, { waitUntil: 'load' });
@@ -376,7 +362,7 @@ test('a failed snapshot leaves the complete static route on screen', async () =>
 }, 120_000);
 
 test('a keyboard reader can choose a tag and open a result', async () => {
-  const page = await browser.newPage();
+  const page = await chromium.get().newPage();
   await page.goto(`${site.origin}/tags/`, { waitUntil: 'load' });
   assert.equal(await tabTo(page, '#tag-browser-select'), true, 'the chooser was not reachable by Tab');
   // The chooser's first real option is the first facet in key order.
@@ -394,11 +380,15 @@ test('a keyboard reader can choose a tag and open a result', async () => {
 }, 120_000);
 
 test('the first and next pages are operable from the keyboard alone', async () => {
-  const page = await browser.newPage();
+  const page = await chromium.get().newPage();
   await page.goto(`${site.origin}/tags/${TAG_KEY}/`, { waitUntil: 'load' });
   assert.equal(await tabTo(page, '#tag-browse-start'), true, 'the start button was not reachable by Tab');
   await page.keyboard.press('Enter');
   await page.waitForSelector('#tag-browser-results a');
+  // The static list is the no-JS route and the failure fallback; once page one
+  // has rendered, keeping its rows costs page-side work on every continuation,
+  // so the enhanced path detaches it.
+  assert.equal(await page.locator('#tag-static-list').count(), 0, 'the static route remained under the enhanced list');
   assert.equal(await tabTo(page, '#tag-browse-more'), true, 'Load more was not reachable by Tab');
   await page.keyboard.press('Enter');
   await page.waitForFunction(
@@ -428,30 +418,8 @@ test('the first and next pages are operable from the keyboard alone', async () =
   await page.close();
 }, 120_000);
 
-test('the enhanced list carries the complete membership and releases the static route', async () => {
-  const page = await browser.newPage();
-  await page.goto(`${site.origin}/tags/${TAG_KEY}/`, { waitUntil: 'load' });
-  await page.click('#tag-browse-start');
-  await page.waitForSelector('#tag-browser-results a');
-  // The static list is the no-JS route and the failure fallback; once page one
-  // has rendered, keeping its rows in the document costs page-side work on
-  // every continuation (measured with 10,000 hidden cards), so the enhanced
-  // path detaches it. The scripting-disabled test above still reads it whole.
-  assert.equal(
-    await page.locator('#tag-static-list').count(),
-    0,
-    'the static route remained in the document under the enhanced list',
-  );
-  let collected = await seenSlugs(page);
-  while (await page.locator('#tag-browse-more').isVisible()) {
-    collected = await loadMore(page);
-  }
-  assert.deepEqual([...collected].sort(), [...EXPECTED].sort());
-  await page.close();
-}, 120_000);
-
 test('switching tags after a continuation starts the new tag at its first page', async () => {
-  const page = await browser.newPage();
+  const page = await chromium.get().newPage();
   await recordWorkerMessages(page, 'byTag');
   // The raw message carries an id, the operation, and the page size; the two
   // fields this test is about are normalized out of it.

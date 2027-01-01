@@ -155,21 +155,11 @@ test('inline marks and external links survive', () => {
   }
 });
 
-test('a Mermaid fence emits a build-time rendered figure', () => {
-  assert.equal(kitchenSink.hasMermaid, true);
-  assert.match(kitchenSink.html, /<figure class="diagram" data-diagram="mermaid">/);
-  assert.match(kitchenSink.html, /<svg\b[^>]*aria-label="Flowchart diagram"/);
-  assert.doesNotMatch(kitchenSink.html, /<script|<style|\sstyle="/i);
-});
-
 test('math emits build-time MathML and leaves single dollars literal', () => {
   assert.equal(kitchenSink.hasMath, true);
   assert.match(kitchenSink.html, /\$5 to \$10/);
-  assert.match(kitchenSink.html, /<span class="math-display" tabindex="0"><math\b/);
   assert.match(kitchenSink.html, /<math[^>]*\sdisplay="block"/);
   assert.match(kitchenSink.html, /<mi>m<\/mi>/);
-  assert.match(kitchenSink.html, /<math\b[^>]*data-pagefind-ignore/);
-  assert.doesNotMatch(kitchenSink.html, /<code\b[^>]*class="language-math"|data-code-language="math"/);
 });
 
 test('math inside a heading or task item leaves no TeX in derived text', async () => {
@@ -395,20 +385,25 @@ test('content flags reflect what the page actually contains', async () => {
   const displayMath = await renderMarkdown('$$\na + b\n$$\n');
   assert.equal(displayMath.hasMath, true);
   assert.equal(displayMath.hasCode, false);
+
+  const diagramOnly = await renderMarkdown('```mermaid\ngraph TD; A-->B;\n```\n');
+  assert.equal(diagramOnly.hasMermaid, true);
+  assert.equal(diagramOnly.hasCode, false, 'a Mermaid-only page claimed to contain code');
 });
 
-test('a Mermaid-only page does not claim to contain code', async () => {
-  const rendered = await renderMarkdown('```mermaid\ngraph TD; A-->B;\n```\n');
-  assert.equal(rendered.hasMermaid, true);
-  assert.equal(rendered.hasCode, false);
-});
-
-test('rendering the same fixture twice yields byte-identical output', async () => {
-  for (const name of ['kitchen-sink.md', 'hostile.md']) {
-    const source = fixture(name);
-    const opts = { routeForSlug, publishedAssets: new Set([DECORATIVE]) };
-    const first = await renderMarkdown(source, opts);
-    const second = await renderMarkdown(source, opts);
+test('rendering the same source twice yields byte-identical output', async () => {
+  const figures = 'https://example.test/wide.png';
+  for (const [source, options] of [
+    [fixture('kitchen-sink.md'), { routeForSlug, publishedAssets: new Set([DECORATIVE]) }],
+    [fixture('hostile.md'), { routeForSlug, publishedAssets: new Set([DECORATIVE]) }],
+    // A captioned figure beside a dimensioned one.
+    [
+      `![alt](${figures} "A stable caption")\n\n![second](${figures})\n`,
+      { publishedAssets: new Set([figures]), assetDimensions: new Map([[figures, { width: 480, height: 120 }]]) },
+    ],
+  ] as const) {
+    const first = await renderMarkdown(source, options);
+    const second = await renderMarkdown(source, options);
     assert.equal(second.html, first.html);
     assert.deepEqual(second.headings, first.headings);
     assert.deepEqual(second.toc, first.toc);

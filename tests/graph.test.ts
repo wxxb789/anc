@@ -37,45 +37,9 @@ import {
   truncateLabel,
   type Graph,
 } from '../src/lib/graph.ts';
-
-/** A minimal valid entry; every field the graph model reads is overridable. */
-function entry(slug: string, overrides: Partial<ContentEntry> = {}): ContentEntry {
-  return {
-    slug,
-    title: slug,
-    excerpt: '',
-    markdown: `# ${slug}\n`,
-    outgoing: [],
-    backlinks: [],
-    ...overrides,
-  };
-}
-
-function lookupIn(entries: readonly ContentEntry[]): (slug: string) => ContentEntry | undefined {
-  const bySlug = new Map(entries.map((item) => [item.slug, item]));
-  return (slug) => bySlug.get(slug);
-}
+import { contentEntry as entry, lookupIn, withBacklinks } from './support/entry.ts';
 
 const slugsOf = (graph: Graph): string[] => graph.nodes.map((node) => node.entry.slug);
-
-/**
- * Complete both halves of every edge, the way the exporter does.
- *
- * `checkCorpus` proves `backlinks` is the exact inverse of `outgoing` across the
- * corpus, so a fixture that sets only `outgoing` is a shape the validated loader
- * can never produce — and a graph tested against it would be tested against
- * data the site does not have. Deriving the inverse here means a fixture states
- * its edges once and still exercises the real contract.
- */
-function withBacklinks(entries: readonly ContentEntry[]): ContentEntry[] {
-  return entries.map((item) => ({
-    ...item,
-    backlinks: entries
-      .filter((other) => other.outgoing.includes(item.slug))
-      .map((other) => other.slug)
-      .sort(),
-  }));
-}
 
 /**
  * A hub, its four neighbours, and chords between the neighbours.
@@ -100,47 +64,13 @@ function neighbourhoodCorpus(): ContentEntry[] {
 // --- The drawn nodes and edges ----------------------------------------------
 
 /**
- * The drawn node set is the one-hop neighbourhood, and the drawn edge set is
- * exactly the artifact's edges over it.
- *
- * The acceptance criterion, stated over content rather than over a count: a
- * cardinality check passes for a graph that drew the right *number* of wrong
- * edges, and the failure it would miss — one chord silently dropped — is the
- * one this whole module could get wrong without anybody noticing. The membership
- * half is the same claim from the other side: one hop, and an unresolvable
- * target is skipped rather than thrown on.
+ * `checkCorpus` proves a dangling target cannot reach a page through the
+ * validated loader. The module is pure and must not depend on a caller having
+ * validated first. Membership and induced edges are gated by
+ * `graph-selection.test.ts`'s chord test.
  */
-test('the drawn graph is exactly the one-hop neighbourhood over the artifact edges', () => {
-  const corpus = neighbourhoodCorpus();
-  const graph = localGraph(corpus[0]!, lookupIn(corpus));
-  const drawn = new Set(slugsOf(graph));
-
-  assert.deepEqual([...drawn].sort(), ['alpha', 'beta', 'delta', 'gamma', 'hub'], 'the drawn set is not the one-hop neighbourhood');
-  assert.ok(!drawn.has('outside'), 'a two-hop note was drawn in a one-hop graph');
-
-  /** Every authored edge with both ends drawn, as one unordered pair each. */
-  const expected = new Set<string>();
-  for (const item of corpus) {
-    if (!drawn.has(item.slug)) continue;
-    for (const target of item.outgoing) {
-      if (!drawn.has(target)) continue;
-      expected.add([item.slug, target].sort().join(' '));
-    }
-  }
-  const actual = new Set(graph.edges.map((edge) => [edge.from, edge.to].sort().join(' ')));
-
-  assert.deepEqual([...actual].sort(), [...expected].sort());
-  // The premise: this fixture really does have edges between neighbours, so the
-  // comparison above is not two empty sets agreeing.
-  assert.ok(
-    [...expected].some((pair) => !pair.includes('hub')),
-    'the fixture has no edge between two neighbours — it cannot tell a star from a subgraph',
-  );
-
-  // `checkCorpus` proves a dangling target cannot reach a page through the
-  // validated loader. The module is pure and must not depend on a caller having
-  // validated first.
-  const dangling = [entry('subject', { outgoing: ['absent'], backlinks: [] })];
+test('an edge naming no published entry is skipped, not thrown on', () => {
+  const dangling = [entry('subject', { outgoing: ['absent'] })];
   assert.deepEqual(slugsOf(localGraph(dangling[0]!, lookupIn(dangling))), ['subject']);
 });
 

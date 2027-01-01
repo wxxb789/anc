@@ -24,9 +24,10 @@ import { markdownToMdast, type MdastNode } from 'satteri';
 
 import { indexCorpus, type CorpusFile } from '../src/lib/link-resolution.ts';
 import { WITHHELD_ROUTE } from '../src/lib/route-path.ts';
-import { classifyImageSource, resolveImageTarget, type ImagePublisher } from '../src/lib/media.ts';
+import { classifyImageSource } from '../src/lib/media.ts';
 import { resolveLinksIn } from '../scripts/resolve-links.ts';
 import { renderMarkdown } from '../src/lib/markdown.ts';
+import { virtualAssetUrl, virtualPublisher } from './support/graph-publisher.ts';
 
 const CORPUS: readonly CorpusFile[] = [
   { path: 'src.md', slug: 'src' },
@@ -36,17 +37,10 @@ const CORPUS: readonly CorpusFile[] = [
 ];
 
 /** The URL `assets/chart.png` publishes as; the walk itself never hashes it. */
-const CHART_URL = `/_assets/${'b'.repeat(64)}-chart.png`;
+const CHART_URL = virtualAssetUrl('b', 'chart.png');
 
 /** The corpus's one media file, resolved the way the producer resolves it. */
-const publisher: ImagePublisher = {
-  async publish({ notePath, target, isWikilink }) {
-    const resolved = resolveImageTarget(target, notePath, (path) => (path === 'assets/chart.png' ? path : undefined), isWikilink);
-    if (resolved.kind === 'external') return { kind: 'external' };
-    if (resolved.kind !== 'local') return { kind: 'failed', reason: resolved.kind };
-    return { kind: 'published', url: CHART_URL };
-  },
-};
+const publisher = virtualPublisher(new Map([['assets/chart.png', CHART_URL]]));
 
 /** Resolve one body written as `src.md`, then render what it became. */
 async function run(body: string) {
@@ -287,116 +281,76 @@ function backslashSource(run: number, follower: string): string {
   return `${pairs}${follower === 'x' || follower === ' ' ? '' : '\\'}${follower}`;
 }
 
-test('every emitted inline image label round-trips to the alt it started from', async () => {
-  for (const { source, alt } of LABEL_ROWS) {
-    // The fixture is the ground truth: if this row's source no longer parses to
-    // the recorded alt, the row is stale and the rest of its assertions would
-    // measure something else.
-    const authored = images(source);
-    assert.equal(authored.length, 1, `${JSON.stringify(source)}: the fixture is not one image`);
-    assert.equal(authored[0]!.alt, alt, `${JSON.stringify(source)}: the source no longer decodes to the recorded alt`);
-    assert.equal(authored[0]!.title, null, `${JSON.stringify(source)}: the fixture grew a title`);
+type Shape = 'inline' | 'reference';
+type Field = 'alt' | 'title';
+const SHAPES: readonly Shape[] = ['inline', 'reference'];
 
-    const result = await run(`${source}\n`);
-    const parsed = images(result.markdown);
-    assert.equal(parsed.length, 1, `${JSON.stringify(source)}: not one image after rewrite: ${result.markdown}`);
-    assert.equal(parsed[0]!.alt, alt, `${JSON.stringify(source)}: the rewritten alt changed: ${result.markdown}`);
-    assert.equal(parsed[0]!.title, authored[0]!.title, `${JSON.stringify(source)}: the rewritten title changed: ${result.markdown}`);
-    assert.equal(parsed[0]!.url, CHART_URL, `${JSON.stringify(source)}: wrong destination`);
-    assert.deepEqual(
-      renderedImages(result.html),
-      [{ alt, title: authored[0]!.title, caption: null }],
-      `${JSON.stringify(source)}: the rendered attributes changed: ${result.html}`,
-    );
-    assert.ok(!result.html.includes('!['), `${JSON.stringify(source)}: literal Markdown reached the page: ${result.html}`);
-  }
-});
+/**
+ * The one round-trip property, over both image shapes and both serialised
+ * fields. `spelling` is the authored source of the field under test; `value` is
+ * what the parser says it means, checked before the rewrite runs so a stale row
+ * cannot measure something else. The other field is `x` (alt) or absent (title).
+ */
+async function assertRoundTrip(shape: Shape, field: Field, spelling: string, value: string): Promise<void> {
+  const what = `${shape} ${field} ${JSON.stringify(spelling)}`;
+  const alt = field === 'alt' ? value : 'x';
+  const title = field === 'title' ? value : null;
+  const label = field === 'alt' ? spelling : 'x';
+  const quoted = field === 'title' ? ` "${spelling}"` : '';
+  const source =
+    shape === 'inline'
+      ? `![${label}](assets/chart.png${quoted})\n`
+      : `See ![${label}][c] here.\n\n[c]: assets/chart.png${quoted}\n`;
 
-test('every emitted reference-style image label round-trips and its definition label survives', async () => {
-  for (const { source, alt } of LABEL_ROWS) {
-    const reference = source.replace('](assets/chart.png)', '][c]');
-    const authored = images(`See ${reference} here.\n\n[c]: assets/chart.png\n`);
-    assert.equal(authored.length, 1, `${JSON.stringify(reference)}: the fixture is not one image`);
-    assert.equal(authored[0]!.type, 'imageReference', `${JSON.stringify(reference)}: not a reference`);
-    assert.equal(authored[0]!.alt, alt, `${JSON.stringify(reference)}: the source no longer decodes to the recorded alt`);
-
-    const result = await run(`See ${reference} here.\n\n[c]: assets/chart.png\n`);
-    const parsed = images(result.markdown);
-    assert.equal(parsed.length, 1, `${JSON.stringify(reference)}: not one image after rewrite: ${result.markdown}`);
-    assert.equal(parsed[0]!.alt, alt, `${JSON.stringify(reference)}: the rewritten alt changed: ${result.markdown}`);
-    assert.equal(parsed[0]!.title, authored[0]!.title, `${JSON.stringify(reference)}: the rewritten title changed: ${result.markdown}`);
-    assert.equal(parsed[0]!.url, CHART_URL, `${JSON.stringify(reference)}: wrong destination`);
-    assert.deepEqual(
-      renderedImages(result.html),
-      [{ alt, title: authored[0]!.title, caption: null }],
-      `${JSON.stringify(reference)}: the rendered attributes changed: ${result.html}`,
-    );
-    // The reference is rewritten inline and only the definition's destination
-    // moves: the `[c]` label is byte-untouched and still parses as identifier
-    // `c`, so a later reference to it would bind to the asset. The definition
-    // is unused after the inline rewrite, so its title is dropped with the old
-    // destination; the title that renders is the one on the inline image.
-    assert.deepEqual(
-      definitions(result.markdown),
-      [{ identifier: 'c', url: CHART_URL, title: null }],
-      `${JSON.stringify(reference)}: the definition label or destination changed: ${result.markdown}`,
-    );
-    assert.ok(result.markdown.includes(`[c]: ${CHART_URL}`), `${JSON.stringify(reference)}: ${result.markdown}`);
-    assert.ok(!result.markdown.includes('assets/chart'), `${JSON.stringify(reference)}: the source path survived`);
-    assert.ok(!result.html.includes('!['), `${JSON.stringify(reference)}: literal Markdown reached the page: ${result.html}`);
-  }
-});
-
-test('every emitted inline image title round-trips to the title it started from', async () => {
-  for (const { titleSource, title } of TITLE_ROWS) {
-    const source = `![x](assets/chart.png "${titleSource}")`;
-    const authored = images(source);
-    assert.equal(authored.length, 1, `${JSON.stringify(source)}: the fixture is not one image`);
-    assert.equal(authored[0]!.title, title, `${JSON.stringify(source)}: the source no longer decodes to the recorded title`);
-
-    const result = await run(`${source}\n`);
-    const parsed = images(result.markdown);
-    assert.equal(parsed.length, 1, `${JSON.stringify(source)}: not one image after rewrite: ${result.markdown}`);
-    assert.equal(parsed[0]!.alt, 'x', `${JSON.stringify(source)}: the alt changed: ${result.markdown}`);
-    assert.equal(parsed[0]!.title, title, `${JSON.stringify(source)}: the rewritten title changed: ${result.markdown}`);
-    assert.equal(parsed[0]!.url, CHART_URL, `${JSON.stringify(source)}: wrong destination`);
-    assert.deepEqual(
-      renderedImages(result.html),
-      [{ alt: 'x', title: null, caption: title }],
-      `${JSON.stringify(source)}: the rendered title changed: ${result.html}`,
-    );
-  }
-});
-
-test('every emitted reference-style image title round-trips and the definition label survives', async () => {
-  for (const { titleSource, title } of TITLE_ROWS) {
-    const source = `See ![x][c] here.\n\n[c]: assets/chart.png "${titleSource}"\n`;
+  const authored = images(source);
+  assert.equal(authored.length, 1, `${what}: the fixture is not one image`);
+  assert.equal(authored[0]!.type, shape === 'inline' ? 'image' : 'imageReference', `${what}: fixture shape`);
+  assert.equal(authored[0]!.alt, alt, `${what}: the source no longer decodes to the recorded alt`);
+  // A reference's title lives on its definition, not on the node.
+  if (shape === 'inline') assert.equal(authored[0]!.title, title, `${what}: the source title is not the recorded one`);
+  else {
     assert.deepEqual(
       definitions(source),
       [{ identifier: 'c', url: 'assets/chart.png', title }],
-      `${JSON.stringify(titleSource)}: the fixture definition no longer decodes to the recorded title`,
+      `${what}: the fixture definition no longer decodes as recorded`,
     );
-
-    const result = await run(source);
-    const parsed = images(result.markdown);
-    assert.equal(parsed.length, 1, `${JSON.stringify(titleSource)}: not one image after rewrite: ${result.markdown}`);
-    assert.equal(parsed[0]!.alt, 'x', `${JSON.stringify(titleSource)}: the alt changed: ${result.markdown}`);
-    assert.equal(parsed[0]!.title, title, `${JSON.stringify(titleSource)}: the rewritten title changed: ${result.markdown}`);
-    assert.equal(parsed[0]!.url, CHART_URL, `${JSON.stringify(titleSource)}: wrong destination`);
-    assert.deepEqual(
-      renderedImages(result.html),
-      [{ alt: 'x', title, caption: null }],
-      `${JSON.stringify(titleSource)}: the rendered title changed: ${result.html}`,
-    );
-    // The definition label is untouched; its old destination and title are
-    // replaced because the reference is now inline and the definition is unused.
-    assert.deepEqual(
-      definitions(result.markdown),
-      [{ identifier: 'c', url: CHART_URL, title: null }],
-      `${JSON.stringify(titleSource)}: the definition changed: ${result.markdown}`,
-    );
-    assert.ok(!result.markdown.includes('assets/chart'), `${JSON.stringify(titleSource)}: the source path survived`);
   }
+
+  const result = await run(source);
+  const parsed = images(result.markdown);
+  assert.equal(parsed.length, 1, `${what}: not one image after rewrite: ${result.markdown}`);
+  assert.equal(parsed[0]!.alt, alt, `${what}: the rewritten alt changed: ${result.markdown}`);
+  assert.equal(parsed[0]!.title, title, `${what}: the rewritten title changed: ${result.markdown}`);
+  assert.equal(parsed[0]!.url, CHART_URL, `${what}: wrong destination`);
+  // The inline shape stands alone in its paragraph, so its title becomes a figure
+  // caption; the reference shape sits mid-sentence and keeps the attribute.
+  assert.deepEqual(
+    renderedImages(result.html),
+    [shape === 'inline' ? { alt, title: null, caption: title } : { alt, title, caption: null }],
+    `${what}: the rendered attributes changed: ${result.html}`,
+  );
+  assert.ok(!result.html.includes('!['), `${what}: literal Markdown reached the page: ${result.html}`);
+  if (shape === 'reference') {
+    // The reference is rewritten inline and only the definition's destination
+    // moves: the `[c]` label stays, so a later reference would bind to the asset.
+    // The unused definition's title goes with the old destination.
+    assert.deepEqual(definitions(result.markdown), [{ identifier: 'c', url: CHART_URL, title: null }], result.markdown);
+    assert.ok(result.markdown.includes(`[c]: ${CHART_URL}`), `${what}: ${result.markdown}`);
+    assert.ok(!result.markdown.includes('assets/chart'), `${what}: the source path survived`);
+  }
+}
+
+test.each(SHAPES)('every emitted %s image label round-trips to the alt it started from', async (shape) => {
+  assert.ok(LABEL_ROWS.length > 0, 'no label row was driven');
+  for (const { source, alt } of LABEL_ROWS) {
+    const spelling = source.slice('!['.length, -'](assets/chart.png)'.length);
+    await assertRoundTrip(shape, 'alt', spelling, alt);
+  }
+});
+
+test.each(SHAPES)('every emitted %s image title round-trips to the title it started from', async (shape) => {
+  assert.ok(TITLE_ROWS.length > 0, 'no title row was driven');
+  for (const { titleSource, title } of TITLE_ROWS) await assertRoundTrip(shape, 'title', titleSource, title);
 });
 
 /**
@@ -409,114 +363,44 @@ test('every emitted reference-style image title round-trips and the definition l
 const MATRIX_FOLLOWERS = ['x', ' ', '.', '[', ']', '*', ''] as const;
 
 test('a generated 1–5 backslash matrix round-trips in both fields and both shapes', async () => {
+  assert.ok(MATRIX_FOLLOWERS.length > 0, 'no follower was driven');
   for (let slashes = 1; slashes <= 5; slashes += 1) {
     for (const follower of MATRIX_FOLLOWERS) {
-      const text = '\\'.repeat(slashes) + follower;
-      const spelling = backslashSource(slashes, follower);
-      const what = `${slashes} backslash(es), follower ${JSON.stringify(follower)}`;
-
-      // Label, inline.
-      const inlineLabel = `![${spelling}](assets/chart.png)`;
-      let authored = images(inlineLabel);
-      assert.equal(authored.length, 1, `${what}: inline label fixture is not one image: ${inlineLabel}`);
-      assert.equal(authored[0]!.alt, text, `${what}: inline label fixture alt: ${inlineLabel}`);
-      let result = await run(`${inlineLabel}\n`);
-      let parsed = images(result.markdown);
-      assert.equal(parsed.length, 1, `${what}: inline label: ${result.markdown}`);
-      assert.equal(parsed[0]!.alt, text, `${what}: inline label: ${result.markdown}`);
-      assert.equal(parsed[0]!.title, null, `${what}: inline label grew a title`);
-      assert.deepEqual(
-        renderedImages(result.html),
-        [{ alt: text, title: null, caption: null }],
-        `${what}: inline label rendered: ${result.html}`,
-      );
-
-      // Label, reference-style.
-      const referenceLabel = `![${spelling}][c]\n\n[c]: assets/chart.png\n`;
-      authored = images(referenceLabel);
-      assert.equal(authored.length, 1, `${what}: reference label fixture is not one image: ${referenceLabel}`);
-      assert.equal(authored[0]!.type, 'imageReference', `${what}: reference label fixture is not a reference`);
-      assert.equal(authored[0]!.alt, text, `${what}: reference label fixture alt: ${referenceLabel}`);
-      result = await run(referenceLabel);
-      parsed = images(result.markdown);
-      assert.equal(parsed.length, 1, `${what}: reference label: ${result.markdown}`);
-      assert.equal(parsed[0]!.alt, text, `${what}: reference label: ${result.markdown}`);
-      assert.equal(parsed[0]!.title, null, `${what}: reference label grew a title`);
-      assert.deepEqual(
-        renderedImages(result.html),
-        [{ alt: text, title: null, caption: null }],
-        `${what}: reference label rendered: ${result.html}`,
-      );
-
-      // Title, inline.
-      const inlineTitleSource = `![x](assets/chart.png "${spelling}")`;
-      authored = images(inlineTitleSource);
-      assert.equal(authored.length, 1, `${what}: inline title fixture is not one image: ${inlineTitleSource}`);
-      assert.equal(authored[0]!.title, text, `${what}: inline title fixture: ${inlineTitleSource}`);
-      result = await run(`${inlineTitleSource}\n`);
-      parsed = images(result.markdown);
-      assert.equal(parsed.length, 1, `${what}: inline title: ${result.markdown}`);
-      assert.equal(parsed[0]!.alt, 'x', `${what}: inline title alt: ${result.markdown}`);
-      assert.equal(parsed[0]!.title, text, `${what}: inline title: ${result.markdown}`);
-      assert.deepEqual(
-        renderedImages(result.html),
-        [{ alt: 'x', title: null, caption: text }],
-        `${what}: inline title rendered: ${result.html}`,
-      );
-
-      // Title, reference-style.
-      const referenceTitle = `![x][c]\n\n[c]: assets/chart.png "${spelling}"\n`;
-      assert.deepEqual(
-        definitions(referenceTitle),
-        [{ identifier: 'c', url: 'assets/chart.png', title: text }],
-        `${what}: reference title fixture: ${referenceTitle}`,
-      );
-      result = await run(referenceTitle);
-      parsed = images(result.markdown);
-      assert.equal(parsed.length, 1, `${what}: reference title: ${result.markdown}`);
-      assert.equal(parsed[0]!.alt, 'x', `${what}: reference title alt: ${result.markdown}`);
-      assert.equal(parsed[0]!.title, text, `${what}: reference title: ${result.markdown}`);
-      assert.deepEqual(
-        renderedImages(result.html),
-        [{ alt: 'x', title: null, caption: text }],
-        `${what}: reference title rendered: ${result.html}`,
-      );
+      for (const shape of SHAPES) {
+        for (const field of ['alt', 'title'] as const) {
+          await assertRoundTrip(shape, field, backslashSource(slashes, follower), '\\'.repeat(slashes) + follower);
+        }
+      }
     }
   }
 });
 
-test('an honest image label emits readable source and the same rendered alt', async () => {
-  // No visual regression: the serialiser is allowed to add backslashes to the
-  // *source* only where a construct would otherwise consume the character, and
-  // a reader must never see one in the alt text.
-  for (const [label, emitted] of [
-    ['A & B', 'A \\& B'],
-    ['C++', 'C++'],
-    ['50%', '50%'],
-    ['图 1', '图 1'],
+/**
+ * No visual regression: the serialiser may add backslashes to the *source* only
+ * where a construct would otherwise consume the character — `&` can begin a
+ * character reference — and a reader must never see one.
+ */
+test('an honest image label or title emits readable source and renders unchanged', async () => {
+  for (const [field, authored, emitted] of [
+    ['alt', 'A & B', 'A \\& B'],
+    ['alt', 'C++', 'C++'],
+    ['alt', '50%', '50%'],
+    ['alt', '图 1', '图 1'],
+    ['title', 'Figure 1: overview', 'Figure 1: overview'],
+    ['title', 'A & B', 'A \\& B'],
+    ['title', 'C++', 'C++'],
+    ['title', '50%', '50%'],
+    ['title', '图 1', '图 1'],
   ] as const) {
-    const result = await run(`![${label}](assets/chart.png)\n`);
-    assert.ok(result.markdown.includes(`![${emitted}](${CHART_URL})`), `${label}: emitted ${result.markdown}`);
-    assert.deepEqual(renderedImages(result.html), [{ alt: label, title: null, caption: null }], `${label}: ${result.html}`);
-    assert.ok(!renderedImages(result.html)[0]!.alt.includes('\\'), `${label}: a backslash reached the reader`);
-  }
-});
-
-test('an honest image title emits readable source and the same rendered title', async () => {
-  // Same no-visual-regression rule for the title path. `&` is the one honest
-  // character the shared rule escapes (it can begin a character reference);
-  // everything else here is emitted unchanged.
-  for (const [title, emitted] of [
-    ['Figure 1: overview', 'Figure 1: overview'],
-    ['A & B', 'A \\& B'],
-    ['C++', 'C++'],
-    ['50%', '50%'],
-    ['图 1', '图 1'],
-  ] as const) {
-    const result = await run(`![x](assets/chart.png "${title}")\n`);
-    assert.ok(result.markdown.includes(`"${emitted}"`), `${title}: emitted ${result.markdown}`);
-    assert.deepEqual(renderedImages(result.html), [{ alt: 'x', title: null, caption: title }], `${title}: ${result.html}`);
-    assert.ok(!renderedImages(result.html)[0]!.caption!.includes('\\'), `${title}: a backslash reached the reader`);
+    const isAlt = field === 'alt';
+    const result = await run(isAlt ? `![${authored}](assets/chart.png)\n` : `![x](assets/chart.png "${authored}")\n`);
+    const expected = isAlt ? `![${emitted}](${CHART_URL})` : `"${emitted}"`;
+    assert.ok(result.markdown.includes(expected), `${authored}: emitted ${result.markdown}`);
+    assert.deepEqual(
+      renderedImages(result.html),
+      [{ alt: isAlt ? authored : 'x', title: null, caption: isAlt ? null : authored }],
+      `${authored}: ${result.html}`,
+    );
   }
 });
 

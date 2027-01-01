@@ -14,17 +14,15 @@
  * while measuring nothing.
  */
 
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 
-import { CHECKS, DEFAULT_GROUP, GROUPS } from '../.harness/check.ts';
-import { scanResidue } from '../scripts/scan-residue.ts';
+import { CHECKS, checksForShard, DEFAULT_GROUP, GROUPS } from '../.harness/check.ts';
+import { DIST_TESTS } from '../.harness/lib/dist-tests.ts';
 import { createTimeoutBudgetScanner } from './support/timeout-budget.ts';
-import { parseWorkflow, validateVerifyWorkflow } from './support/workflow-parity.ts';
+import { parseWorkflow, shardCommand, validateVerifyWorkflow } from './support/workflow-parity.ts';
 
 const ROOT = new URL('../', import.meta.url);
 const WORKFLOW_PATH = '.github/workflows/verify.yml';
@@ -43,88 +41,108 @@ const VERIFY_OPTIONS = { alias: ALIAS, scripts: SCRIPTS, checkIds: CHECK_IDS } a
 const WORKFLOW_DOCUMENT = parseWorkflow(WORKFLOW, WORKFLOW_PATH);
 const COMMANDS = WORKFLOW_DOCUMENT.steps.flatMap((step) => step.commands);
 
-test('the workflow parses, and runs the alias exactly once', () => {
+const SHARD_COMMAND = shardCommand(ALIAS);
+
+test('the workflow parses, and each shard runs the alias exactly once', () => {
   const proof = validateVerifyWorkflow(WORKFLOW, WORKFLOW_PATH, VERIFY_OPTIONS);
-  assert.deepEqual(proof.aliasCommands, [ALIAS], `${WORKFLOW_PATH}: the alias is not the only gate step`);
+  assert.deepEqual(proof.aliasCommands, [SHARD_COMMAND], `${WORKFLOW_PATH}: the alias is not the only gate step`);
   // Non-vacuity: a workflow the parser read as empty would satisfy every rule.
-  assert.ok(proof.commands >= 4, `only ${proof.commands} run commands were parsed, so the workflow was under-read`);
+  assert.ok(proof.commands >= 5, `only ${proof.commands} run commands were parsed, so the workflow was under-read`);
   assert.ok(COMMANDS.includes('pnpm install --frozen-lockfile'), 'the install command was not parsed out of the workflow');
+});
+
+test('the matrix the workflow declares runs every check', () => {
+  const { shards } = validateVerifyWorkflow(WORKFLOW, WORKFLOW_PATH, VERIFY_OPTIONS);
+  const runs = shards.flatMap((index) => checksForShard(CHECK_IDS, { index, count: shards.length }));
+  for (const check of CHECKS) {
+    const times = runs.filter((id) => id === check.id).length;
+    assert.equal(times, check.sharding === undefined ? 1 : shards.length, `${check.id} runs on ${times} shard(s)`);
+  }
 });
 
 /**
  * Mutations of the real workflow, each proving one rule catches the shape of
  * the mistake. A rule without a mutation here is a rule nobody has seen fail.
  */
+const INSTALL = 'run: pnpm install --frozen-lockfile';
+const ALIAS_LINE = `      - run: ${SHARD_COMMAND}\n`;
+const AGGREGATE_RUN = `run: '[ "$SHARDS" = success ]'`;
+/** Add one extra step to the shard job. */
+const addStep = (step: string) => (text: string) => text.replace(ALIAS_LINE, () => `${ALIAS_LINE}      - ${step}\n`);
+/** Add one extra step carrying `key`, running an otherwise harmless command. */
+const withStep = (name: string, key: string) => addStep(`name: ${name}\n        ${key}\n        ${INSTALL}`);
+/** Add one extra `run:` step. */
+const withRun = (run: string) => addStep(`run: ${run}`);
+/** Add `key` to one job. */
+const onJob = (job: string, key: string) => (text: string) => text.replace(`  ${job}:\n`, `  ${job}:\n    ${key}\n`);
+const replace = (from: string, to: string) => (text: string) => text.replace(from, () => to);
+
 const MUTATIONS: readonly [string, (text: string) => string, RegExp][] = [
-  [
-    'a step disabled with if: false',
-    (text) => `${text}\n      - name: skipped\n        if: false\n        run: pnpm install --frozen-lockfile`,
-    /disabled/,
-  ],
-  [
-    'a step disabled with if: ${{ false }}',
-    (text) => `${text}\n      - name: skipped\n        if: \${{ false }}\n        run: pnpm install --frozen-lockfile`,
-    /disabled/,
-  ],
-  [
-    'a step disabled with a quoted uppercase FALSE',
-    (text) => `${text}\n      - name: skipped\n        if: "FALSE"\n        run: pnpm install --frozen-lockfile`,
-    /disabled/,
-  ],
-  [
-    'a step disabled with if: 0',
-    (text) => `${text}\n      - name: skipped\n        if: 0\n        run: pnpm install --frozen-lockfile`,
-    /disabled/,
-  ],
-  [
-    'a step disabled with a case-shifted expression',
-    (text) => `${text}\n      - name: skipped\n        if: \${{ False }}\n        run: pnpm install --frozen-lockfile`,
-    /disabled/,
-  ],
-  ['a job disabled with if: ${{ false }}', (text) => text.replace('  verify:\n', '  verify:\n    if: ${{ false }}\n'), /disabled/],
-  ['a job that continues on error', (text) => text.replace('  verify:\n', '  verify:\n    continue-on-error: true\n'), /continue-on-error/],
+  ['a step disabled with if: false', withStep('skipped', 'if: false'), /disabled/],
+  ['a step disabled with a case-shifted expression', withStep('skipped', 'if: ${{ False }}'), /disabled/],
+  ['a step disabled with a quoted uppercase FALSE', withStep('skipped', 'if: "FALSE"'), /disabled/],
+  ['a step disabled with if: 0', withStep('skipped', 'if: 0'), /disabled/],
+  ['a step disabled with if: ${{ false }}', withStep('skipped', 'if: ${{ false }}'), /disabled/],
+  ['a step that continues on error with 1', withStep('tolerated', 'continue-on-error: 1'), /continue-on-error/],
   [
     'a step that continues on error through a case-shifted expression',
-    (text) => `${text}\n      - name: tolerated\n        continue-on-error: '\${{ TRUE }}'\n        run: pnpm install --frozen-lockfile`,
+    withStep('tolerated', "continue-on-error: '${{ TRUE }}'"),
     /continue-on-error/,
   ],
+  ['a step skipped on one shard', withStep('skipped', 'if: matrix.shard != 3'), /disabled/],
+  ['the alias step skipped on one shard', replace(ALIAS_LINE, `${ALIAS_LINE}        if: matrix.shard != 3\n`), /disabled/],
+  ['a shard job disabled with if: ${{ false }}', onJob('verify-shard', 'if: ${{ false }}'), /disabled/],
+  ['a shard job skipped on one shard', onJob('verify-shard', 'if: matrix.shard != 3'), /disabled/],
+  ['a shard job that continues on error', onJob('verify-shard', 'continue-on-error: true'), /continue-on-error/],
+  ['an aggregate that continues on error', onJob('verify', 'continue-on-error: true'), /continue-on-error/],
+  ['a step that continues on error', withStep('tolerated', 'continue-on-error: true'), /continue-on-error/],
   [
-    'a step that continues on error with 1',
-    (text) => `${text}\n      - name: tolerated\n        continue-on-error: 1\n        run: pnpm install --frozen-lockfile`,
+    'a step that continues on error on one shard',
+    withStep('tolerated', 'continue-on-error: ${{ matrix.shard == 8 }}'),
     /continue-on-error/,
   ],
-  [
-    'a step that continues on error',
-    (text) => `${text}\n      - name: tolerated\n        continue-on-error: true\n        run: pnpm install --frozen-lockfile`,
-    /continue-on-error/,
-  ],
-  ['a lint gate spelled out', (text) => `${text}\n      - run: pnpm run lint`, /restates a gate/],
-  ['a type check spelled out through the toolchain', (text) => `${text}\n      - run: pnpm exec astro check`, /restates a gate/],
-  ['a test gate spelled out through the toolchain', (text) => `${text}\n      - run: pnpm exec vitest run`, /restates a gate/],
-  ['the runner invoked directly', (text) => `${text}\n      - run: node .harness/check.ts --group ci`, /restates a gate/],
-  ['the Bun runner invoked directly', (text) => `${text}\n      - run: bun run .harness/check.ts --group ci`, /restates a gate/],
-  ['the Bun self-tests spelled out', (text) => `${text}\n      - run: bun test ./.harness/tests`, /restates a gate/],
-  ['a gate run through the Bun script runner', (text) => `${text}\n      - run: bun run lint`, /restates a gate/],
-  ['the build and secret scan restated', (text) => `${text}\n      - run: node scripts/build-site.ts --scan-secrets`, /restates a gate/],
-  ['a gate hidden in a block scalar', (text) => `${text}\n      - run: |\n          pnpm run check`, /restates a gate/],
-  ['a second alias step', (text) => `${text}\n      - run: pnpm run verify`, /not exactly once/],
-  [
-    'no alias step at all',
-    (text) => text.replace('      - run: pnpm run verify', '      - run: pnpm install --frozen-lockfile'),
-    /not exactly once/,
-  ],
+  ['a job that replaces the shell', onJob('verify-shard', 'defaults: { run: { shell: "true {0}" } }'), /defaults/],
+  ['a workflow that replaces the shell', replace('jobs:\n', 'defaults: { run: { shell: "true {0}" } }\njobs:\n'), /defaults/],
+  ['an alias step with its own shell', replace(ALIAS_LINE, `${ALIAS_LINE}        shell: true {0}\n`), /bare run/],
+  ['a shard missing from the matrix', replace('[1, 2, 3, 4, 5, 6, 7, 8]', '[1, 2, 4, 5, 6, 7, 8]'), /1\.\.n/],
+  ['a shard run twice', replace('[1, 2, 3, 4, 5, 6, 7, 8]', '[1, 2, 2, 4, 5, 6, 7, 8]'), /1\.\.n/],
+  ['a shard excluded from the matrix', replace('      matrix:\n', '      matrix:\n        exclude: [{ shard: 3 }]\n'), /only `shard`/],
+  ['a second matrix axis', replace('      matrix:\n', '      matrix:\n        os: [a, b]\n'), /only `shard`/],
+  ['shards that cancel each other', replace('fail-fast: false', 'fail-fast: true'), /fail-fast/],
+  ['shards sharing a concurrency group', replace('-${{ matrix.shard }}\n', '\n'), /cancel each other/],
+  ['a shard job gated on another job', onJob('verify-shard', 'needs: [verify]'), /skip every shard/],
+  ['a hard-coded shard total', replace('${{ strategy.job-total }}', '9'), /restates a gate/],
+  ['an extra unsharded run of the whole gate', withRun(ALIAS), /restates a gate/],
+  ['the alias run without `run`', withRun('pnpm verify'), /restates a gate/],
+  ['a shard step that runs the whole gate', replace(SHARD_COMMAND, ALIAS), /restates a gate/],
+  ['a second alias step', withRun(SHARD_COMMAND), /not exactly once/],
+  ['no alias step at all', replace(SHARD_COMMAND, 'pnpm install --frozen-lockfile'), /not exactly once/],
+  ['an aggregate that a failed shard would skip', replace('    if: ${{ always() }}\n', ''), /skipped check passes/],
+  ['an aggregate that only runs on success', replace('${{ always() }}', '${{ success() }}'), /disabled/],
+  ['an aggregate that does not need the shards', replace('    needs: [verify-shard]\n', ''), /must need exactly/],
+  ['an aggregate that ignores the shard results', replace(AGGREGATE_RUN, 'run: exit 0'), /every shard succeeded/],
+  ['an aggregate that reads another result', replace('needs.verify-shard.result', 'job.status'), /every shard succeeded/],
+  ['an aggregate renamed out from under branch protection', onJob('verify', 'name: gate'), /check name/],
+  ['a third job', (text) => `${text}  extra:\n    runs-on: ubuntu-latest\n    steps:\n      - run: exit 0\n`, /exactly the jobs/],
+  ['a lint gate spelled out', withRun('pnpm run lint'), /restates a gate/],
+  ['a type check spelled out through the toolchain', withRun('pnpm exec astro check'), /restates a gate/],
+  ['a test gate spelled out through the toolchain', withRun('pnpm exec vitest run'), /restates a gate/],
+  ['the runner invoked directly', withRun('node .harness/check.ts --group ci'), /restates a gate/],
+  ['the Bun runner invoked directly', withRun('bun run .harness/check.ts --group ci'), /restates a gate/],
+  ['the Bun self-tests spelled out', withRun('bun test ./.harness/tests'), /restates a gate/],
+  ['a gate run through the Bun script runner', withRun('bun run lint'), /restates a gate/],
+  ['the build and secret scan restated', withRun('node scripts/build-site.ts --scan-secrets'), /restates a gate/],
+  ['a gate hidden in a block scalar', withRun('|\n          pnpm run check'), /restates a gate/],
 ];
 
-test('every way of disabling or restating a gate is rejected', () => {
-  for (const [what, mutate, expected] of MUTATIONS) {
-    const mutated = mutate(WORKFLOW);
-    assert.notEqual(mutated, WORKFLOW, `${what}: the mutation did not change the workflow, so it proves nothing`);
-    assert.throws(
-      () => validateVerifyWorkflow(mutated, WORKFLOW_PATH, VERIFY_OPTIONS),
-      expected,
-      `${what} was accepted; the parity proof has a hole`,
-    );
-  }
+test.each(MUTATIONS)('the parity proof rejects %s', (what, mutate, expected) => {
+  const mutated = mutate(WORKFLOW);
+  assert.notEqual(mutated, WORKFLOW, `${what}: the mutation did not change the workflow, so it proves nothing`);
+  assert.throws(
+    () => validateVerifyWorkflow(mutated, WORKFLOW_PATH, VERIFY_OPTIONS),
+    expected,
+    `${what} was accepted; the parity proof has a hole`,
+  );
 });
 
 test('the workflow deploys nothing and needs no secret', () => {
@@ -187,7 +205,7 @@ test('CI runs the browser gates rather than letting them skip', () => {
   );
 });
 
-test('verify runs every gate, and the build it measures happens before the tests', () => {
+test('verify runs every gate, and no test reads the build before it has passed', () => {
   // One pointer, never an `&&` chain: a second spelling of the check list is
   // the drift this file exists to prevent.
   assert.equal(
@@ -205,19 +223,28 @@ test('verify runs every gate, and the build it measures happens before the tests
     'the harness registry lost, renamed, or reordered a gate',
   );
 
-  // Ordering is a real defect class here, not pedantry. Half the suite reads
+  // Ordering is a real defect class here, not pedantry. Part of the suite reads
   // `dist/` — the CSP gates, the residue-adjacent page scans, the byte budget —
-  // and a suite that runs before the build measures the *previous* build, so a
-  // change that breaks the output would pass on stale files.
+  // and a file that runs before the build measures the *previous* build, so a
+  // change that breaks the output would pass on stale files. The suite starts
+  // beside the build, so the order is per file: the registry gates `test` on the
+  // build, and the setup file holds each dist reader until the gate answers
+  // (`tests/dist-overlap.test.ts` drives that wiring).
   const scan = CHECKS.find((check) => check.id === 'scan-secrets');
   assert.deepEqual(
     scan?.command,
     ['node', 'scripts/build-site.ts', '--scan-secrets'],
     'the build and secret scan is not the command the release path runs',
   );
+  const suite = CHECKS.find((check) => check.id === 'test');
+  assert.deepEqual(
+    suite?.gatedBy,
+    ['scan-secrets'],
+    'the tests are no longer gated on the build, so they would measure the previous build',
+  );
   assert.ok(
-    CHECK_IDS.indexOf('scan-secrets') < CHECK_IDS.indexOf('test'),
-    'the harness runs the tests before the build, so they would measure the previous build',
+    suite?.holds !== undefined && suite.holds === scan?.holds,
+    'the suite and the build no longer hold one dist/ lock, so another build could empty it between them',
   );
 
   // The default group is the set CI gets by calling the alias with no
@@ -266,292 +293,34 @@ test('the residue scan is a blocking link of the build, not an advisory step', (
   assert.ok(SCRIPTS['scan:residue'], 'package.json declares no `scan:residue` script');
 });
 
-test('a scan of nothing throws rather than reporting clean or reporting a finding', () => {
-  // **Both wrong answers are refused, and they are different wrong answers.**
-  // Returning `{findings: []}` says "I looked and it was clean" about a
-  // directory that does not exist. Returning a *finding* — which is what this
-  // did until now — says "I looked and found residue", so every caller that
-  // counts findings, tests `length`, or filters by rule name treats an unbuilt
-  // directory as a dirty one. Neither is true; nothing was scanned.
-  //
-  // **Mutation watched fail:** restoring the old branch in
-  // `scripts/scan-residue.ts` — `report(...)` then
-  // `return { findings, detailed, scannedCount: 0, rowCount: 0 }` — turns this
-  // red on the throw assertion, and the message check below is what stops a
-  // future version from throwing something that reads like residue.
-  const root = mkdtempSync(join(tmpdir(), 'vacuity-'));
-  try {
-    const missing = join(root, 'never-built');
+/**
+ * What makes a test file's verdict depend on `dist/` or the corpus behind it:
+ * a dist-reading support helper, the default artifact, or the repository's `dist/`.
+ */
+const DIST_DEPENDENCIES: readonly RegExp[] = [
+  /from '\.\/support\/(built-routes|dist-browser|search)\.ts'/,
+  /from '\.\.\/src\/lib\/(content|artifact-source)\.ts'/,
+  /'\.\.\/dist\/|new URL\('dist\/', ROOT\)|join\(ROOT, 'dist'[,)]/,
+];
 
-    // Caught once and asserted outside, rather than asserting inside a `catch`
-    // — `tests/preview-server.test.ts:374` uses the same shape. The obvious
-    // version puts `assert.fail('did not throw')` in the `try` and the
-    // assertions in the `catch`, where the `catch` swallows its own
-    // `AssertionError`: still red, but red saying "the private half does not
-    // name the directory" when the real regression is that nothing threw.
-    let thrown: (Error & { detail?: string }) | undefined;
-    try {
-      scanResidue(missing);
-    } catch (error) {
-      thrown = error as Error & { detail?: string };
-    }
-
-    assert.ok(thrown, 'scanning a missing directory did not throw');
-    assert.match(thrown.message, /missing or unreadable/, 'the refusal does not say what was wrong');
-    // The public half carries no host path: this reaches a workflow log on a
-    // public repository, which is the disclosure this module exists to prevent.
-    assert.doesNotMatch(
-      thrown.message,
-      /(?<![A-Za-z0-9])[A-Za-z]:[\\/]/,
-      `the public message names an absolute path: ${thrown.message}`,
-    );
-    // And the *detail* does carry it, or the report a maintainer reads cannot
-    // say which directory was missing.
-    assert.ok(
-      thrown.detail?.includes(missing),
-      'the private half does not name the directory, so the report cannot say which one',
-    );
-
-    // Non-vacuity: the same call against a directory that *does* exist returns
-    // normally. Without this every assertion above passes on a `scanResidue`
-    // that throws unconditionally.
-    writeFileSync(join(root, 'index.html'), '<!doctype html><p>ordinary</p>', 'utf8');
-    const clean = scanResidue(root);
-    assert.deepEqual(clean.findings, [], 'a clean directory reported findings');
-    assert.ok(clean.scannedCount > 0, 'the control scanned nothing, so it is not a control');
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('the residue scan reads the built site and finds nothing in it', () => {
-  const { findings, scannedCount } = scanResidue();
-  assert.deepEqual(findings, [], 'the residue scan found something in dist/');
-  // Non-vacuity: a scan that read no files reports no findings, and the two are
-  // indistinguishable from the outside.
-  assert.ok(scannedCount > 0, 'the residue scan read no files, so its clean result proves nothing');
-});
-
-test('the third-party exclusion covers the bundle and nothing that merely looks like it', () => {
-  // Pagefind's own bundle is excluded because it is third-party code containing
-  // `javascript:void(0)` in its markup and `[[` inside compiled WebAssembly.
-  // The exclusion must be anchored at the root of the built site: a published
-  // note slugged `pagefind` builds to `dist/notes/pagefind/index.html`, and an
-  // exclusion matching the word anywhere in the path would drop that page from
-  // the scan. That is a false pass on a real published page, which is the one
-  // failure mode this gate cannot have.
-  const scratch = mkdtempSync(join(tmpdir(), 'tk14-thirdparty-'));
-  try {
-    // Shaped like a real built site, so the entry-point guard is satisfied and
-    // the only finding left is the one under test.
-    writeFileSync(join(scratch, 'index.html'), '<h1>home</h1>', 'utf8');
-    mkdirSync(join(scratch, 'notes', 'pagefind'), { recursive: true });
-    writeFileSync(join(scratch, 'notes', 'pagefind', 'index.html'), 'leaked /home/someone/private', 'utf8');
-    mkdirSync(join(scratch, 'pagefind'), { recursive: true });
-    writeFileSync(join(scratch, 'pagefind', 'pagefind-ui.js'), 'action:"javascript:void(0)"', 'utf8');
-
-    const { findings } = scanResidue(scratch);
-    assert.equal(findings.length, 1, `expected exactly the note's finding, got: ${findings.join('; ')}`);
-    assert.match(findings[0]!, /notes.pagefind.index\.html/, 'a note slugged `pagefind` was excluded from the scan');
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
-});
-
-test('a documented wikilink publishes, and a stray one is still residue', () => {
-  // The one rule that does not apply inside a code region, and both halves of
-  // why. `[[` is not a privacy marker — it discloses nothing — it is a producer
-  // self-check: TK-27 resolves every wikilink *node*, so a `[[` reaching output
-  // from prose means the degradation failed. The artifact-level version of this
-  // rule was deleted for the same reason, because a note documenting Obsidian
-  // syntax is content and its fence renders as
-  // `<code class="language-text">[[not a link]]</code>` — measured through the
-  // shipped renderer, brackets intact and unescaped.
-  //
-  // Narrowing a rule is exactly where a coverage illusion gets in, so this
-  // asserts three things rather than one: the exempt case passes, the
-  // non-exempt case still fails, and **every other rule still fires inside a
-  // code region**. A stripper that blanked too much would satisfy the first and
-  // quietly break the other two.
-  const scratch = mkdtempSync(join(tmpdir(), 'tk27-coderegion-'));
-  try {
-    const page = (body: string) => `<html><body>${body}</body></html>`;
-
-    // Exempt: the two shapes this pipeline emits for authored code.
-    for (const documented of [
-      '<pre tabindex="0"><code class="language-text">[[not a link]]</code></pre>',
-      '<p>See <code>[[inline]]</code> for the syntax.</p>',
-    ]) {
-      writeFileSync(join(scratch, 'index.html'), page(documented), 'utf8');
-      assert.deepEqual(
-        scanResidue(scratch).findings,
-        [],
-        `a documented wikilink in ${documented} was reported as residue, so a note about ` +
-          'Obsidian syntax cannot publish',
-      );
-    }
-
-    // Not exempt, and this is the half that keeps the rule worth having: a `[[`
-    // in prose means the traversal failed to degrade a link, which is a
-    // producer defect the user cannot see any other way.
-    writeFileSync(join(scratch, 'index.html'), page('<p>A stray [[wikilink]] escaped.</p>'), 'utf8');
-    assert.ok(
-      scanResidue(scratch).findings.some((finding) => finding.includes('wikilink')),
-      'a stray wikilink in prose was not reported, so the narrowed rule catches nothing',
-    );
-
-    // And the same page with both: the exemption must not swallow the prose
-    // occurrence merely because a code region exists elsewhere in the file.
-    writeFileSync(
-      join(scratch, 'index.html'),
-      page('<code>[[documented]]</code><p>and a stray [[one]] too</p>'),
-      'utf8',
-    );
-    assert.ok(
-      scanResidue(scratch).findings.some((finding) => finding.includes('wikilink')),
-      'a stray wikilink went unreported because the same file also had a code region',
-    );
-
-    // **The exemption is the tag, and the reason it is safe is not that a body
-    // cannot write the tag.** `sanitize-html` allows `code` as a raw tag, so a
-    // note body *can* wrap its own prose in one — and requiring
-    // `class="language-…"` to exclude that was tried and is measurably worse:
-    // inline code renders as a bare `<code>[[syntax]]</code>` with no class, so
-    // the stricter rule fails the build on ``Inline `[[syntax]]` here``, which
-    // is exactly as legitimate as a fence.
-    //
-    // What makes the loose exemption safe is that a body cannot produce the
-    // *marker*: the traversal parses every `[[…]]` in prose as a link node and
-    // degrades it, so there is nothing for a self-claimed exemption to hide.
-    // That property is asserted in `tests/link-traversal.test.ts`, over the
-    // producer, which is where it lives — this file scans built output and
-    // cannot see the producer. Named here so the two halves are findable from
-    // each other.
-
-    // **Every other rule still applies inside code.** An absolute path or a
-    // `javascript:` URL in a fence is as much of a disclosure as one in a
-    // paragraph — more, since a reader is likelier to copy it. This is the
-    // assertion that a too-greedy stripper fails.
-    for (const [planted, expected] of [
-      ['<pre><code>built from C:\\Users\\someone\\vault</code></pre>', 'absolute local path'],
-      ['<code>see javascript:alert(1)</code>', 'javascript'],
-      ['<pre><code>/home/someone/vault/note.md</code></pre>', 'home-directory'],
-    ] as const) {
-      writeFileSync(join(scratch, 'index.html'), page(planted), 'utf8');
-      assert.ok(
-        scanResidue(scratch).findings.some((finding) =>
-          finding.toLowerCase().includes(expected.toLowerCase()),
-        ),
-        `${expected} inside a code region was not reported: the exemption is too wide`,
-      );
-    }
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
-});
-
-test('the residue scan fails on each marker it exists to catch', () => {
-  // A gate that has never failed is not evidence. Each marker is planted in a
-  // scratch directory shaped like `dist/` and the scan is required to name it.
-  const scratch = mkdtempSync(join(tmpdir(), 'tk14-residue-'));
-  try {
-    for (const [planted, expected] of [
-      ['an unresolved [[wikilink]]', 'wikilink'],
-      ['built from C:\\Users\\someone\\vault', 'absolute local path'],
-      ['built from /home/someone/vault/note.md', 'home-directory'],
-      ['<a href="javascript:alert(1)">x</a>', 'javascript'],
-      ['<a href="file:///etc/passwd">x</a>', 'file://'],
-      ['//# sourceMappingURL=app.js.map', 'source map'],
-      // The encoded forms. These are the cases the first version of this scan
-      // missed: it matched raw bytes only, on the mistaken argument that the
-      // content schema had already rejected them — which it cannot do for a
-      // file copied verbatim out of `public/`, the very kind this scan exists
-      // to read.
-      ['<p>&#x2F;home&#x2F;someone&#x2F;private</p>', 'home-directory'],
-      // Without the trailing semicolon too. HTML5 treats that as a parse error
-      // and decodes the character anyway, so this renders as the marker. The
-      // scan required the semicolon until review caught that `decodeEntities`
-      // in `src/lib/schema.ts` had always accepted it optional \u2014 the two
-      // decoders differed by one character and this was the weaker one.
-      ['<p>&#x2F;home&#x2F;someone&#x2F private</p>', 'home-directory'],
-      ['<p>/hom\u200de/someone/private</p>', 'home-directory'],
-      ['<a href="data:text/html;base64,PHNjcmlwdD4=">x</a>', 'data:'],
-      ['<a href="data:image/svg+xml;base64,PHN2Zz4=">x</a>', 'data:'],
-      ['<a href="data:image/png,not-base64">x</a>', 'data:'],
-    ] as const) {
-      writeFileSync(join(scratch, 'index.html'), planted, 'utf8');
-      const { findings } = scanResidue(scratch);
-      assert.ok(
-        findings.some((finding) => finding.toLowerCase().includes(expected.toLowerCase())),
-        `the scan passed ${JSON.stringify(planted)}, or failed without naming ${expected}: ${findings.join('; ')}`,
-      );
-    }
-
-    // Raster data is the one allowed data: form. The second control is a
-    // first-party source line carrying the same escaped-slash spelling a
-    // JavaScript regex writes: `SAFE_IMAGE_DATA_URI` in `src/lib/markdown-sanitize.ts`
-    // escapes its slash as `\/`, which must not turn the same allowlist into a
-    // false positive. (The line this control read before P3 —
-    // `src/scripts/diagram.ts`'s `isInlineRaster` — was deleted with the client
-    // diagram runtime.) Read the actual line so this cannot pass on a fixture
-    // that drifted away from the source.
-    const rasterSource = readFileSync(new URL('src/lib/markdown-sanitize.ts', ROOT), 'utf8');
-    const rasterGuard = rasterSource.split('\n').find((line) => line.includes('SAFE_IMAGE_DATA_URI = '));
-    assert.ok(rasterGuard !== undefined, 'the source no longer carries the raster guard under test');
-    assert.ok(rasterGuard.includes('data:image\\/'), 'the raster guard no longer escapes its slash');
-    for (const allowed of ['data:image/png;base64,AA==', rasterGuard]) {
-      writeFileSync(join(scratch, 'index.html'), allowed, 'utf8');
-      assert.deepEqual(
-        scanResidue(scratch).findings,
-        [],
-        `an allowed raster spelling was reported as residue: ${allowed}`,
-      );
-    }
-
-    // Double encoding must NOT fire: `&amp;#x2F;` renders as the literal text
-    // `&#x2F;` in a browser, so treating it as a marker would invent one the
-    // reader never sees. This pins the decoder's depth at exactly one pass.
-    writeFileSync(
-      join(scratch, 'index.html'),
-      '<p>&#x2F;home&amp;#x2F;someone&#x2F;private</p>',
-      'utf8',
-    );
-    assert.deepEqual(
-      scanResidue(scratch).findings,
-      [],
-      'a double-encoded entity was decoded twice and reported as a marker it never renders as',
-    );
-
-    // An unrecognised file kind must fail rather than ship unscanned. This is
-    // the property that keeps the scan honest as the build grows: a future step
-    // emitting a new format cannot quietly opt out of being read.
-    rmSync(join(scratch, 'index.html'));
-    writeFileSync(join(scratch, 'artifact.bin'), '/home/someone/private', 'utf8');
-    const unclassified = scanResidue(scratch).findings;
-    assert.ok(
-      unclassified.some((finding) => finding.includes('unscanned')),
-      `an undeclared file kind did not fail the scan: ${unclassified.join('; ')}`,
-    );
-
-    // And an empty artifact must fail rather than report a clean scan.
-    rmSync(join(scratch, 'artifact.bin'));
-    assert.ok(
-      scanResidue(scratch).findings.some((finding) => finding.includes('proved nothing')),
-      'an empty dist/ passed the scan',
-    );
-
-    // A `dist/` with files but no entry point is a partial build, and a partial
-    // build must not produce a clean scan. The count alone cannot see this: one
-    // stray file satisfies it.
-    mkdirSync(join(scratch, 'notes'), { recursive: true });
-    writeFileSync(join(scratch, 'notes', 'index.html'), '<h1>a note</h1>', 'utf8');
-    assert.ok(
-      scanResidue(scratch).findings.some((finding) => finding.includes('index.html')),
-      'a dist/ with no entry point passed the scan',
-    );
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
+// The list also decides which files wait for the build, so a missing name is a
+// file that may read a half-written or previous `dist/`.
+test('the dist list names every test file that reads dist/ or its corpus', () => {
+  const tests = new URL('tests/', ROOT);
+  const readers = readdirSync(tests)
+    .filter((name) => name.endsWith('.test.ts') && name !== 'verify.test.ts')
+    .filter((name) => {
+      const source = readFileSync(new URL(name, tests), 'utf8');
+      return DIST_DEPENDENCIES.some((dependency) => dependency.test(source));
+    })
+    .map((name) => `tests/${name}`);
+  assert.ok(readers.length >= 10, `only ${readers.length} dist readers were detected, so the patterns are stale`);
+  assert.deepEqual(
+    readers.filter((file) => !DIST_TESTS.includes(file)),
+    [],
+    'these files read dist/ or its corpus but would not wait for the build, and `build:fixture` would skip them (.harness/lib/dist-tests.ts)',
+  );
+  for (const file of DIST_TESTS) assert.ok(existsSync(new URL(file, ROOT)), `${file} is listed but does not exist`);
 });
 
 /**
@@ -644,7 +413,10 @@ test('no gate budgets an inner wait longer than its own', () => {
   // broken extractor cannot satisfy one.
   assert.ok(scan.parsed > 500, `only ${scan.parsed} tests were parsed at all, so the window never closed properly`);
   assert.ok(scan.examined.option >= 20, `only ${scan.examined.option} \`timeout:\` options were read`);
-  assert.ok(scan.examined.setTimeout >= 2, `only ${scan.examined.setTimeout} \`setTimeout\` bounds were read`);
+  // The tree holds few \`setTimeout\` bounds after the suite was consolidated, so
+  // this floor only proves the extractor ran; the planted probes below prove it
+  // can flag an oversized bound.
+  assert.ok(scan.examined.setTimeout >= 1, `only ${scan.examined.setTimeout} \`setTimeout\` bounds were read`);
   assert.ok(scan.examined.supportHelper >= 20, `only ${scan.examined.supportHelper} support-helper timeout calls were read`);
   assert.ok(
     scan.examined.callSiteOverride >= 7,
@@ -653,86 +425,66 @@ test('no gate budgets an inner wait longer than its own', () => {
   assert.deepEqual(scan.offenders, [], `a gate cannot fail with its own message:\n${scan.offenders.join('\n')}`);
 });
 
-test('a support-helper call-site timeout override larger than its test budget is rejected', () => {
-  // Depends on `waitForStatus(page, expected, timeout = 20_000)` in
-  // `tests/support/graph-runtime.ts` accepting its override at index 2.
-  const probe = (override: number): string[] => {
-    const scanner = createTimeoutBudgetScanner();
-    scanner.addFile(
-      'tests/__timeout_override_probe__.test.ts',
-      [
-        "import { waitForStatus } from './support/graph-runtime.ts';",
-        '',
-        "test('override wait', async ({ page }) => {",
-        `  await waitForStatus(page, 'loading', ${override});`,
-        '}, 120_000);',
-      ].join('\n'),
-    );
-    return scanner.finish().offenders;
-  };
-
-  // Negative control: one millisecond under the outer budget passes.
-  assert.deepEqual(probe(119_999), [], 'an override strictly under the test budget should pass');
-
-  // Boundary and oversized overrides fail (`largest.value >= outerBudget`).
-  for (const override of [120_000, 200_000]) {
-    const offenders = probe(override);
-    assert.equal(offenders.length, 1, `expected ${override} ms under a 120_000 ms budget to fail`);
-    assert.match(offenders[0]!, /^tests\/__timeout_override_probe__\.test\.ts:4\b/);
-    assert.match(offenders[0]!, /waitForStatus/);
-    assert.match(offenders[0]!, new RegExp(`waits ${override} ms inside a 120000 ms budget`));
-  }
-});
-
-test('a template-literal-named test with an oversized call-site timeout override is rejected', () => {
-  // Depends on `waitForStatus(page, expected, timeout = 20_000)` in
-  // `tests/support/graph-runtime.ts` accepting its override at index 2.
+/**
+ * Scan one synthetic test file calling `waitForStatus(page, expected, timeout = 20_000)`
+ * from `tests/support/graph-runtime.ts`, whose override sits at index 2.
+ */
+function probeOverride(name: string, override: number) {
   const scanner = createTimeoutBudgetScanner();
   scanner.addFile(
-    'tests/__template_name_probe__.test.ts',
+    'tests/__timeout_probe__.test.ts',
     [
       "import { waitForStatus } from './support/graph-runtime.ts';",
       "const variant = 'slow';",
       '',
-      'test(`oversized wait for ${variant}`, async ({ page }) => {',
-      "  await waitForStatus(page, 'loading', 200_000);",
+      `test(${name}, async ({ page }) => {`,
+      `  await waitForStatus(page, 'loading', ${override});`,
       '}, 120_000);',
     ].join('\n'),
   );
-  const scan = scanner.finish();
-  assert.equal(scan.parsed, 1, 'template-literal-named test was not parsed');
+  return scanner.finish();
+}
+
+/** Scan one synthetic test whose body holds a single `setTimeout(…, bound)` under a 120 s budget. */
+function probeSetTimeout(bound: number) {
+  const scanner = createTimeoutBudgetScanner();
+  scanner.addFile(
+    'tests/__timeout_probe__.test.ts',
+    [
+      "test('timer wait', async () => {",
+      `  await new Promise((resolve) => setTimeout(resolve, ${bound}));`,
+      '}, 120_000);',
+    ].join('\n'),
+  );
+  return scanner.finish();
+}
+
+test.each([
+  [119_999, false],
+  [120_000, true],
+  [200_000, true],
+])('a setTimeout bound of %i ms inside a 120 s test is rejected: %s', (bound, rejected) => {
+  const scan = probeSetTimeout(bound);
+  assert.equal(scan.examined.setTimeout, 1, 'the planted setTimeout bound was not read');
+  if (!rejected) return assert.deepEqual(scan.offenders, []);
   assert.equal(scan.offenders.length, 1);
-  assert.match(scan.offenders[0]!, /^tests\/__template_name_probe__\.test\.ts:5\b/);
-  assert.match(scan.offenders[0]!, /oversized wait for \$\{variant\}/);
-  assert.match(scan.offenders[0]!, /waitForStatus/);
-  assert.match(scan.offenders[0]!, /waits 200000 ms inside a 120000 ms budget/);
+  assert.match(scan.offenders[0]!, new RegExp(`waits ${bound} ms inside a 120000 ms budget`));
 });
 
-/**
- * The one code-region exemption, and the limit it must not grow past.
- *
- * `CODE_EXEMPT` drops only the unresolved-wikilink rule, because a note may
- * document Obsidian syntax inside a fence. Adding `absolute local path` there
- * was measured taking a real host path in a pasted shell transcript with it.
- * Math no longer needs its own exemption: every expression is MathML at build
- * time, so no TeX source and no path-shaped backslash reaches the page.
- */
-test('the code exemption does not grow the absolute-path rule', () => {
-  const source = readFileSync(new URL('scripts/scan-residue.ts', ROOT), 'utf8');
-  const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-
-  // `CODE_EXEMPT` must not have grown the path rule, which is the wider fix that
-  // was measured taking a real bash-fence path with it.
-  const codeExempt = /CODE_EXEMPT\b[^=]*=\s*new Set\(\[([\s\S]*?)\]\)/.exec(code)?.[1] ?? '';
-  assert.ok(
-    codeExempt.includes("'unresolved [[wikilink]]'"),
-    'the CODE_EXEMPT extraction matched no set, so its forbidden-member assertion would pass vacuously',
-  );
-  assert.ok(
-    !codeExempt.includes('absolute local path'),
-    'CODE_EXEMPT now exempts absolute paths in every code region — a pasted shell transcript ' +
-      'carrying a real host path would stop being reported',
-  );
+test.each([
+  ['a string-named test, one millisecond under its budget', "'override wait'", 119_999, false],
+  ['a string-named test, exactly at its budget', "'override wait'", 120_000, true],
+  ['a string-named test, over its budget', "'override wait'", 200_000, true],
+  ['a template-literal-named test, over its budget', '`oversized wait for ${variant}`', 200_000, true],
+])('a support-helper call-site override is judged in %s', (_, name, override, rejected) => {
+  const scan = probeOverride(name, override);
+  assert.equal(scan.parsed, 1, 'the probe test was not parsed');
+  if (!rejected) return assert.deepEqual(scan.offenders, []);
+  assert.equal(scan.offenders.length, 1);
+  assert.match(scan.offenders[0]!, /^tests\/__timeout_probe__\.test\.ts:5\b/);
+  assert.ok(scan.offenders[0]!.includes(name.slice(1, -1)), `the offender does not name the test: ${scan.offenders[0]}`);
+  assert.match(scan.offenders[0]!, /waitForStatus/);
+  assert.match(scan.offenders[0]!, new RegExp(`waits ${override} ms inside a 120000 ms budget`));
 });
 
 test('every workflow job is bounded, deduplicated, and calls third-party actions by commit SHA', () => {

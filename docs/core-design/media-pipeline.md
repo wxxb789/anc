@@ -576,7 +576,7 @@ referenced from more than one note. `tests/svg-raster.test.ts` checks the emitte
 bytes, format, 2× pixel size, logical layout size, aspect ratio, one-sided
 `width` plus `viewBox` inference, and duplicate/rebind behavior; `tests/svg-policy-budgets.test.ts`
 proves the `<use>` expansion budget refuses a 33-declaration chain before
-rendering. `tests/svg-display.test.ts` decodes the corpus in Chromium
+rendering. `tests/media-browser.test.ts` decodes the corpus in Chromium
 at 1×/2× and measures a real screenshot for strong edge transitions.
 
 Negative fixtures, each failing the build with the reason named above:

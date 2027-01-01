@@ -15,6 +15,7 @@ import { test, vi } from 'vitest';
 import type * as PeleAdapter from '../src/lib/pele-render.ts';
 
 import { parse as parsePele, render as renderPele } from 'pele';
+import { useBrowser } from './support/browser.ts';
 import { DiagramError } from '../src/lib/diagram-error.ts';
 import { renderMarkdown } from '../src/lib/markdown.ts';
 import {
@@ -33,6 +34,8 @@ import {
 // Deferred imports below intentionally exercise the adapter's loading boundary.
 
 const DIAGRAM_CSS = readFileSync(new URL('../src/styles/diagram.css', import.meta.url), 'utf8');
+
+const chromium = useBrowser();
 
 function ruleBody(selector: string): string {
   const start = DIAGRAM_CSS.indexOf(`\n${selector} {`);
@@ -83,6 +86,7 @@ test('the Markdown seam renders a Mermaid fence through the adapter', async () =
   assert.match(document.text, /Consumer start/);
   assert.match(document.text, /Consumer end/);
   assert.ok(document.root['aria-label']);
+  assert.match(html, /<figure class="diagram" data-diagram="mermaid">/);
   assert.doesNotMatch(svg, /<style\b|\sstyle\s*=|<script\b/i);
   assert.match(html, /class="pele pele-flowchart"/);
 });
@@ -111,12 +115,16 @@ test('Pele namespaces gradients and accessible titles without render-order state
 });
 
 test('Pele is byte-deterministic across fresh Node processes', () => {
+  // The property a content hash depends on. `gitGraph` and `sankey` are the two
+  // layouts that generate ids, over the shipped adapter.
   const adapter = new URL('../src/lib/pele-render.ts', import.meta.url).href;
-  const source = DIAGRAMS['sankey']!;
+  const sources = [DIAGRAMS['sankey']!, 'gitGraph\n  commit\n  branch dev\n  commit\n  checkout main\n  merge dev'];
   const script = `import { createHash } from 'node:crypto';
     import { renderDiagram } from ${JSON.stringify(adapter)};
-    const svg = await renderDiagram(${JSON.stringify(source)}, 'fresh-process', 'Process diagram');
-    process.stdout.write(createHash('sha256').update(svg).digest('hex'));`;
+    for (const source of ${JSON.stringify(sources)}) {
+      const svg = await renderDiagram(source, 'fresh-process', 'Process diagram');
+      console.log(createHash('sha256').update(svg).digest('hex'));
+    }`;
   const run = () =>
     execFileSync(process.execPath, ['--input-type=module', '-e', script], {
       cwd: fileURLToPath(new URL('../', import.meta.url)),
@@ -124,7 +132,7 @@ test('Pele is byte-deterministic across fresh Node processes', () => {
       timeout: 30_000,
     });
   const first = run();
-  assert.match(first, /^[a-f0-9]{64}$/);
+  assert.match(first, /^(?:[a-f0-9]{64}\r?\n){2}$/);
   assert.equal(run(), first);
 }, 75_000);
 
@@ -334,7 +342,7 @@ test('Pele preserves subscript, superscript and bold labels under external CSS',
   const svg = html.match(/<svg\b[\s\S]*?<\/svg>/)?.[0];
   assert.ok(svg);
   assertCleanDiagramSvg(svg);
-  await withDiagramPage(html, async (page) => {
+  await withDiagramPage(chromium.get(), html, async (page) => {
     const formatting = await page.locator('svg tspan').evaluateAll((spans) =>
       spans.map((span) => {
         const style = getComputedStyle(span);
@@ -364,7 +372,7 @@ test('diagram.css resolves Pele’s title weight, rounding, paint and mono label
   const { html } = await renderMarkdown(
     `\`\`\`mermaid\n${DIAGRAMS['gantt']!}\n\`\`\`\n\n\`\`\`mermaid\nflowchart TD\n A["run <code>pnpm build</code> now"] --> B[Site]\n\`\`\`\n`,
   );
-  await withDiagramPage(html, async (page) => {
+  await withDiagramPage(chromium.get(), html, async (page) => {
     const measured = await page.evaluate(() => {
       const svg = document.querySelector('svg.pele')!;
       const title = document.querySelector('svg.pele .pele-title')!;
@@ -412,7 +420,7 @@ test('the clamp and member-underline carriers resolve under the build-time polic
   const { html } = await renderMarkdown(
     `\`\`\`mermaid\n${BRANCH_FIXTURES['classStaticMember']!}\n\`\`\`\n\n\`\`\`mermaid\n${BRANCH_FIXTURES['treemapClampVisible']!}\n\`\`\`\n`,
   );
-  await withDiagramPage(html, async (page) => {
+  await withDiagramPage(chromium.get(), html, async (page) => {
     const measured = await page.evaluate(() => {
       const svg = document.querySelector('svg.pele')!;
       const member = document.querySelector('svg.pele .pele-static')!;
@@ -453,7 +461,7 @@ test('the clamp and member-underline carriers resolve under the build-time polic
 
 test('a rendered diagram follows the theme change', async () => {
   const { html } = await renderMarkdown(`\`\`\`mermaid\n${DIAGRAMS['flowchart']!}\n\`\`\`\n`);
-  await withDiagramPage(html, async (page) => {
+  await withDiagramPage(chromium.get(), html, async (page) => {
     await page.emulateMedia({ colorScheme: 'light' });
     const measure = () =>
       page.evaluate(() => {
@@ -489,7 +497,7 @@ test('a critical-path Gantt task paints with the site token, not Pele’s own re
   const svg = await renderDiagram(CRIT_GANTT, 'critical', 'Critical path');
   assertCleanDiagramSvg(svg);
   assert.ok(inspectSvgMarkup(svg).elements.some(({ attributes }) => attributes['fill']?.startsWith('var(--pele-critical,')));
-  await withDiagramPage(`<figure class="diagram">${svg}</figure>`, async (page) => {
+  await withDiagramPage(chromium.get(), `<figure class="diagram">${svg}</figure>`, async (page) => {
     const { painted, token } = await page.evaluate(() => {
       const element = document.querySelector('svg.pele .pele-crit rect')!;
       const probe = document.createElement('span');

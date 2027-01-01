@@ -1,139 +1,62 @@
 /**
  * The reading components in a real Chromium under the shipped CSP.
  *
- * One generated site carries every new construct, and one note carries none.
- * The gates cover: native disclosure without script, the image dialog and its
- * exclusions, the table reader moving the real node and restoring it, sort and
- * filter, the timeline across all seven themes, formula cards and the copy
- * control, the script-disabled reading path, zero CSP violations, and zero
- * feature requests on a page that uses none of them.
+ * One generated site carries every new construct, one note carries none, and one
+ * long note carries a code fence and headings. The gates cover: native
+ * disclosure without script, the image dialog and its exclusions, the table
+ * reader moving the real node and restoring it, sort and filter, the timeline
+ * and formula cards across every theme preset, code copy, TOC tracking, the
+ * script-disabled reading path, zero CSP violations, and zero feature requests
+ * on a page that uses none of them.
  */
 
-import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { basename, join } from 'node:path';
-import { gzipSync } from 'node:zlib';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { afterAll, beforeAll, test } from 'vitest';
-import type { Browser, BrowserContext, Page } from 'playwright';
+import type { BrowserContext, Page } from 'playwright';
 
-import { buildSiteWithMedia, removeWorkspace, serveDist, type BuiltSite, type ServedSite } from './support/browser-site.ts';
-import { PNG_UNICODE } from './support/media.ts';
+import { THEME_PRESETS } from '../src/lib/themes.ts';
+import { useBrowser } from './support/browser.ts';
+import { cspViolations as violations, recordCspViolations, requestedPaths, useSite } from './support/markdown-browser.ts';
+import { COMPONENTS_SITE } from './support/markdown-corpus.ts';
 
-const COMPONENTS = [
-  '# Components',
-  '',
-  '> [!note]- Collapsed note',
-  '> Hidden body text.',
-  '>',
-  '> - nested item',
-  '',
-  '> [!tip]+ Expanded tip',
-  '> Visible body text.',
-  '',
-  '![A local diagram](assets/diagram.png "Diagram caption")',
-  '',
-  '![Hosted image](https://cdn.example.test/_assets/cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd-pic.webp "Hosted caption")',
-  '',
-  'Inline ![inline](assets/diagram.png) image.',
-  '',
-  '[![linked](assets/diagram.png)](https://example.test/)',
-  '',
-  '![](assets/diagram.png)',
-  '',
-  '```csv',
-  'name,qty,note',
-  'Beta,10,second',
-  'Alpha,2,first',
-  'Gamma,30,third',
-  '```',
-  '',
-  '```timeline',
-  '- date: 2024-01-01',
-  '  title: Founded',
-  '  description: The first note.',
-  '  tag: milestone',
-  '- 2024-02: Launched',
-  '```',
-  '',
-  '```math title="Euler" label="(1)"',
-  'e^{i\\pi}+1=0',
-  '```',
-  '',
-  '```chem',
-  '2H2 + O2 -> 2H2O',
-  '```',
-  '',
-].join('\n');
+const LOCAL_ASSET = /^\/_assets\/[0-9a-f]{64}-diagram\.(?:png|webp)$/;
 
-const CORPUS = {
-  'components.md': COMPONENTS,
-  'plain.md': '# Plain\n\nOnly prose here, no components.\n',
-  'gfm-table.md': '# GFM table\n\n| **key** | `value` |\n| :--- | ---: |\n| b | 2 |\n| a | 1 |\n',
-  'header-only.md': '# Header only\n\n| key | value |\n| --- | --- |\n',
-  'zh.md': [
-    '---',
-    'language: zh-CN',
-    '---',
-    '',
-    '# 中文组件',
-    '',
-    '> [!warning]-',
-    '> 正文。',
-    '',
-    '```csv',
-    'name,qty',
-    '甲,1',
-    '乙,2',
-    '```',
-    '',
-    '```math title="欧拉" label="(1)"',
-    'e^{i\\pi}+1=0',
-    '```',
-    '',
-    '![本地图](assets/diagram.png "图注")',
-    '',
-  ].join('\n'),
-};
-
-let built: BuiltSite;
-let server: ServedSite;
-let browser: Browser;
+const site = useSite(COMPONENTS_SITE);
+const chromium = useBrowser();
 let context: BrowserContext;
-
-function violations(page: Page): Promise<string[]> {
-  return page.evaluate(
-    () => (window as unknown as { __violations: string[] }).__violations ?? [],
-  );
-}
 
 async function componentPage(): Promise<Page> {
   const page = await context.newPage();
-  await page.addInitScript(() => {
-    const state = window as unknown as { __violations: string[] };
-    state.__violations = [];
-    document.addEventListener('securitypolicyviolation', (event) => {
-      state.__violations.push(`${event.effectiveDirective} ${event.blockedURI}`);
-    });
-  });
+  await recordCspViolations(page);
   await page.route('https://cdn.example.test/**', (route) => route.abort());
-  await page.goto(`${server.origin}/notes/components/`, { waitUntil: 'load' });
+  await page.goto(`${site.origin}/notes/components/`, { waitUntil: 'load' });
   return page;
 }
 
+/** One computed colour of `selector` under every theme preset. */
+function colorAcrossThemes(page: Page, selector: string, property: 'borderLeftColor' | 'borderTopColor'): Promise<string[]> {
+  return page.evaluate(
+    ({ themes, query, side }) => {
+      const element = document.querySelector(query);
+      if (element === null) return [];
+      return themes.map((theme) => {
+        document.documentElement.dataset['theme'] = theme;
+        return getComputedStyle(element)[side];
+      });
+    },
+    { themes: [...THEME_PRESETS], query: selector, side: property },
+  );
+}
+
 beforeAll(async () => {
-  built = buildSiteWithMedia(CORPUS, { 'assets/diagram.png': PNG_UNICODE });
-  server = await serveDist(built.dist);
-  const { chromium } = await import('playwright');
-  browser = await chromium.launch();
-  context = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
-}, 240_000);
+  context = await chromium.get().newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
+});
 
 afterAll(async () => {
   await context?.close();
-  await browser?.close();
-  await server?.close();
-  if (built !== undefined) removeWorkspace(built.workspace);
-}, 240_000);
+});
 
 test('the component page runs with zero CSP violations and no inline style attribute', async () => {
   const page = await componentPage();
@@ -148,7 +71,7 @@ test('the component page runs with zero CSP violations and no inline style attri
   );
   assert.equal(await page.evaluate(() => document.documentElement.dataset['js']), 'on');
 
-  const html = readFileSync(join(built.dist, 'notes', 'components', 'index.html'), 'utf8');
+  const html = readFileSync(join(site.dist, 'notes', 'components', 'index.html'), 'utf8');
   assert.doesNotMatch(html, /\sstyle\s*=/, 'the built HTML carries a style attribute');
   await page.close();
 });
@@ -192,7 +115,18 @@ test('only standalone described images zoom, in a native dialog, with keyboard a
   const inline = page.locator('p').filter({ hasText: 'Inline' }).locator('img[data-zoomable]');
   assert.equal(await inline.count(), 0, 'an inline image became a zoom trigger');
 
+  const captions = await page.locator('figure.image-figure figcaption').allTextContents();
+  assert.ok(captions.includes('Diagram caption') && captions.includes('Hosted caption'), captions.join(' | '));
+  const figureImage = (alt: string) => page.locator(`figure.image-figure img[alt="${alt}"]`);
+  assert.equal(await figureImage('A local diagram').count(), 1, 'the local Model B image is not a figure');
+  assert.equal(await figureImage('Hosted image').count(), 1, 'the hosted Model A image is not a figure');
+  assert.equal(
+    await figureImage('Hosted image').getAttribute('src'),
+    'https://cdn.example.test/_assets/cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd-pic.webp',
+  );
+
   const local = marked.first();
+  assert.match((await local.getAttribute('src')) ?? '', LOCAL_ASSET);
   await local.click();
   const dialog = page.locator('dialog.image-zoom-dialog');
   assert.equal(await dialog.count(), 1);
@@ -203,7 +137,7 @@ test('only standalone described images zoom, in a native dialog, with keyboard a
   );
   assert.equal(await dialog.locator('.image-zoom-caption').textContent(), 'Diagram caption');
   const source = new URL((await dialog.locator('img').getAttribute('src')) ?? 'http://invalid/').pathname;
-  assert.match(source, /^\/_assets\/[0-9a-f]{64}-diagram\.(?:png|webp)$/);
+  assert.match(source, LOCAL_ASSET);
 
   await page.keyboard.press('Escape');
   assert.equal(await dialog.evaluate((node) => (node as HTMLDialogElement).open), false);
@@ -244,39 +178,6 @@ test('only standalone described images zoom, in a native dialog, with keyboard a
   );
   await page.mouse.click(2, 2);
   assert.equal(await dialog.evaluate((node) => (node as HTMLDialogElement).open), false, 'a backdrop click left the viewer open');
-  assert.deepEqual(await violations(page), []);
-  await page.close();
-});
-
-test('a note mixes a local Model B image and a hosted Model A image as zoomable figures', async () => {
-  const page = await componentPage();
-  await page.waitForSelector('img[data-zoomable]');
-  const captions = await page.locator('figure.image-figure figcaption').allTextContents();
-  assert.ok(captions.includes('Diagram caption'), captions.join(' | '));
-  assert.ok(captions.includes('Hosted caption'), captions.join(' | '));
-
-  const local = page.locator('figure.image-figure img[alt="A local diagram"]');
-  const remote = page.locator('figure.image-figure img[alt="Hosted image"]');
-  assert.equal(await local.count(), 1, 'the local Model B image is not a figure');
-  assert.equal(await remote.count(), 1, 'the hosted Model A image is not a figure');
-  assert.match((await local.getAttribute('src')) ?? '', /^\/_assets\/[0-9a-f]{64}-diagram\.(?:png|webp)$/);
-  assert.equal(
-    await remote.getAttribute('src'),
-    'https://cdn.example.test/_assets/cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd-pic.webp',
-  );
-
-  const dialog = page.locator('dialog.image-zoom-dialog');
-  await remote.click();
-  assert.equal(await dialog.evaluate((node) => (node as HTMLDialogElement).open), true);
-  assert.equal(await dialog.locator('.image-zoom-caption').textContent(), 'Hosted caption');
-  await page.keyboard.press('Escape');
-  assert.equal(await dialog.evaluate((node) => (node as HTMLDialogElement).open), false);
-
-  await local.focus();
-  await page.keyboard.press('Enter');
-  assert.equal(await dialog.evaluate((node) => (node as HTMLDialogElement).open), true);
-  assert.equal(await dialog.locator('.image-zoom-caption').textContent(), 'Diagram caption');
-  await page.keyboard.press('Escape');
   assert.deepEqual(await violations(page), []);
   await page.close();
 });
@@ -392,19 +293,8 @@ test('the timeline is a readable ordered list in every theme', async () => {
   assert.equal(await page.locator('.vertical-timeline-date[datetime="2024-01-01"]').count(), 1);
   assert.match((await page.locator('.vertical-timeline-tag').textContent()) ?? '', /milestone/);
 
-  const borders = await page.evaluate(() => {
-    const list = document.querySelector('.vertical-timeline');
-    if (list === null) return [];
-    const themes = ['garden', 'songban', 'cyanotype', 'zettel', 'marginalia', 'instrument', 'interchange'];
-    const colors: string[] = [];
-    for (const theme of themes) {
-      document.documentElement.dataset['theme'] = theme;
-      colors.push(getComputedStyle(list).borderLeftColor);
-    }
-    document.documentElement.dataset['theme'] = 'garden';
-    return colors;
-  });
-  assert.equal(borders.length, 7);
+  const borders = await colorAcrossThemes(page, '.vertical-timeline', 'borderLeftColor');
+  assert.equal(borders.length, THEME_PRESETS.length);
   for (const color of borders) assert.notEqual(color, 'rgba(0, 0, 0, 0)', 'a theme renders no timeline rule');
   assert.ok(new Set(borders).size > 1, 'the timeline ignores the theme tokens');
   assert.deepEqual(await violations(page), []);
@@ -425,28 +315,17 @@ test('formula cards carry build-time MathML and copy their TeX', async () => {
   await page.waitForFunction(() => document.querySelector('.formula-copy')?.textContent === 'Copied');
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), tex);
 
-  const borders = await page.evaluate(() => {
-    const card = document.querySelector('.formula-card');
-    if (card === null) return [];
-    const themes = ['garden', 'songban', 'cyanotype', 'zettel', 'marginalia', 'instrument', 'interchange'];
-    const colors: string[] = [];
-    for (const theme of themes) {
-      document.documentElement.dataset['theme'] = theme;
-      colors.push(getComputedStyle(card).borderTopColor);
-    }
-    document.documentElement.dataset['theme'] = 'garden';
-    return colors;
-  });
-  assert.equal(borders.length, 7);
+  const borders = await colorAcrossThemes(page, '.formula-card', 'borderTopColor');
+  assert.equal(borders.length, THEME_PRESETS.length);
   assert.ok(new Set(borders).size > 1, 'the formula card ignores the theme tokens');
   assert.deepEqual(await violations(page), []);
   await page.close();
 });
 
 test('with scripting disabled the components stay readable and no dead control appears', async () => {
-  const noScript = await browser.newContext({ javaScriptEnabled: false });
+  const noScript = await chromium.get().newContext({ javaScriptEnabled: false });
   const page = await noScript.newPage();
-  await page.goto(`${server.origin}/notes/components/`, { waitUntil: 'load' });
+  await page.goto(`${site.origin}/notes/components/`, { waitUntil: 'load' });
 
   assert.equal(await page.locator('details.callout').count(), 2);
   assert.match((await page.locator('details.callout-note').textContent()) ?? '', /Hidden body text\./);
@@ -463,16 +342,17 @@ test('with scripting disabled the components stay readable and no dead control a
 
 test('a note with no components requests no feature script or stylesheet', async () => {
   const page = await context.newPage();
+  await recordCspViolations(page);
   const requested: string[] = [];
   page.on('request', (request) => requested.push(new URL(request.url()).pathname));
-  await page.goto(`${server.origin}/notes/plain/`, { waitUntil: 'load' });
+  await page.goto(`${site.origin}/notes/plain/`, { waitUntil: 'load' });
   await page.waitForLoadState('networkidle');
 
   const features = requested.filter((path) =>
-    /(?:zoom|image-zoom|table|timeline|formula)/.test(path),
+    /(?:zoom|image-zoom|table|timeline|formula|code-copy|toc-active)/.test(path),
   );
   assert.deepEqual(features, [], `a plain note requested feature assets: ${features.join(', ')}`);
-  const html = readFileSync(join(built.dist, 'notes', 'plain', 'index.html'), 'utf8');
+  const html = readFileSync(join(site.dist, 'notes', 'plain', 'index.html'), 'utf8');
   for (const attribute of ['data-image-zoom', 'data-table-enhance', 'data-formula-copy']) {
     assert.ok(!html.includes(attribute), `a plain note carries ${attribute}`);
   }
@@ -481,10 +361,10 @@ test('a note with no components requests no feature script or stylesheet', async
 });
 
 test('a component page requests its exact feature assets and GFM tables are enhanced too', async () => {
-  const page = await componentPage();
-  const requested: string[] = [];
-  page.on('request', (request) => requested.push(new URL(request.url()).pathname));
-  await page.reload({ waitUntil: 'load' });
+  const page = await context.newPage();
+  const requested = requestedPaths(page);
+  await page.route('https://cdn.example.test/**', (route) => route.abort());
+  await page.goto(`${site.origin}/notes/components/`, { waitUntil: 'load' });
   await page.waitForSelector('.table-toolbar');
   await page.waitForSelector('.formula-copy');
   await page.waitForSelector('img[data-zoomable]');
@@ -505,7 +385,7 @@ test('a component page requests its exact feature assets and GFM tables are enha
   const gfm = await context.newPage();
   const gfmRequests: string[] = [];
   gfm.on('request', (request) => gfmRequests.push(new URL(request.url()).pathname));
-  await gfm.goto(`${server.origin}/notes/gfm-table/`, { waitUntil: 'load' });
+  await gfm.goto(`${site.origin}/notes/gfm-table/`, { waitUntil: 'load' });
   await gfm.waitForSelector('.table-toolbar');
   assert.equal(await gfm.locator('.table-scroll > table').count(), 1);
 
@@ -534,7 +414,7 @@ test('a table with no body rows keeps the plain readable surface', async () => {
   const page = await context.newPage();
   const requested: string[] = [];
   page.on('request', (request) => requested.push(new URL(request.url()).pathname));
-  await page.goto(`${server.origin}/notes/header-only/`, { waitUntil: 'networkidle' });
+  await page.goto(`${site.origin}/notes/header-only/`, { waitUntil: 'networkidle' });
   assert.ok(
     requested.some((path) => path.includes('/table-enhance.')),
     'the page never requested the table module, so the absence below would prove nothing',
@@ -550,7 +430,8 @@ test('a table with no body rows keeps the plain readable surface', async () => {
 
 test('a zh-CN note carries its own control labels', async () => {
   const page = await context.newPage();
-  await page.goto(`${server.origin}/notes/zh/`, { waitUntil: 'load' });
+  await recordCspViolations(page);
+  await page.goto(`${site.origin}/notes/zh/`, { waitUntil: 'load' });
   await page.waitForSelector('img[data-zoomable]');
   await page.waitForSelector('.table-toolbar');
   await page.waitForSelector('.formula-copy');
@@ -573,24 +454,87 @@ test('a zh-CN note carries its own control labels', async () => {
   await page.close();
 });
 
-test('non-Pagefind CSS stays inside the 40 KB gzip budget and each feature sheet is separate', () => {
-  const stylesheets: string[] = [];
-  const walk = (directory: string): void => {
-    for (const name of readdirSync(directory)) {
-      const path = join(directory, name);
-      if (statSync(path).isDirectory()) walk(path);
-      else if (name.endsWith('.css') && !name.includes('pagefind')) stylesheets.push(path);
-    }
+test('a code fence gains a working copy control only with scripting', async () => {
+  const page = await context.newPage();
+  await page.addInitScript(() => {
+    const state = window as typeof window & { __copiedCode?: string; __copyFails?: boolean };
+    state.__copyFails = true;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          if (state.__copyFails) {
+            state.__copyFails = false;
+            throw new Error('simulated clipboard denial');
+          }
+          state.__copiedCode = text;
+        },
+      },
+    });
+  });
+  const requested = requestedPaths(page);
+  await page.goto(`${site.origin}/notes/guide/`, { waitUntil: 'load' });
+  const button = page.locator('.code-copy');
+  await button.waitFor();
+  assert.equal(await button.count(), 1);
+  assert.ok(requested.some((path) => path.includes('/code-copy.')), 'the module name no longer identifies the request');
+  assert.notEqual(
+    await button.evaluate((node) => getComputedStyle(node).borderTopStyle + getComputedStyle(node).display),
+    'outsetinline-block',
+    'the inserted control carries no site styling',
+  );
+  const expected = await page.locator('.code-block > pre > code').textContent();
+  const labels = {
+    copied: await page.getAttribute('.prose', 'data-code-copied'),
+    failed: await page.getAttribute('.prose', 'data-code-copy-failed'),
   };
-  walk(join(built.dist, '_astro'));
-
-  const sizes = stylesheets.map((file) => [file, gzipSync(readFileSync(file)).length] as const);
-  const total = sizes.reduce((sum, [, bytes]) => sum + bytes, 0);
-  assert.ok(total < 40 * 1024, `built CSS is ${total} bytes gzipped, over the 40 KB budget`);
-  for (const name of ['zoom', 'table', 'timeline', 'formula']) {
-    assert.ok(
-      sizes.some(([file]) => new RegExp(`^${name}\\.[\\w-]+\\.css$`).test(basename(file))),
-      `${name}.css is not a separate emitted sheet`,
-    );
+  for (const outcome of ['failed', 'copied'] as const) {
+    const label = labels[outcome];
+    assert.ok(label !== null && label !== '');
+    await button.click();
+    await page.waitForFunction((text) => document.querySelector('.code-copy')?.textContent === text, label);
+    assert.equal(await page.textContent('.code-block [role="status"]'), label);
   }
+  assert.equal(
+    await page.evaluate(() => (window as typeof window & { __copiedCode?: string }).__copiedCode),
+    expected,
+  );
+  await page.close();
+
+  const noScript = await chromium.get().newContext({ javaScriptEnabled: false });
+  const staticPage = await noScript.newPage();
+  await staticPage.goto(`${site.origin}/notes/guide/`, { waitUntil: 'load' });
+  assert.equal(await staticPage.locator('.code-block').count(), 1);
+  assert.equal(await staticPage.locator('.code-copy').count(), 0);
+  await noScript.close();
+});
+
+test('the TOC marks exactly the section crossing the reading offset, and moves with it', async () => {
+  const page = await context.newPage();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto(`${site.origin}/notes/guide/`, { waitUntil: 'load' });
+  const links = page.locator('.toc a[href^="#"]');
+  assert.ok((await links.count()) > 2, 'the fixture page has too few TOC entries to track scrolling');
+  const current = page.locator('.toc a[aria-current="location"]');
+  await current.waitFor({ state: 'attached' });
+  const idle = await links.nth(2).evaluate((node) => getComputedStyle(node).fontWeight);
+  // Two targets in turn: the second proves the marker is removed from the first.
+  for (const index of [2, 3]) {
+    const target = links.nth(index);
+    const hash = (await target.getAttribute('href'))!;
+    await target.click();
+    await page.waitForFunction(
+      (href) => document.querySelector(`.toc a[href="${href}"]`)?.getAttribute('aria-current') === 'location',
+      hash,
+    );
+    assert.equal(await current.count(), 1);
+    const position = await page.evaluate((id) => {
+      const heading = document.getElementById(id)!;
+      const padding = Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop);
+      return { top: heading.getBoundingClientRect().top, padding };
+    }, decodeURIComponent(hash.slice(1)));
+    assert.ok(Math.abs(position.top - position.padding) <= 2);
+    assert.notEqual(await target.evaluate((node) => getComputedStyle(node).fontWeight), idle, 'the current entry is not styled');
+  }
+  await page.close();
 });

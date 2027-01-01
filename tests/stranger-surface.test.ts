@@ -15,19 +15,22 @@
  *    unconfigured build is English with `lang="en"`, and `zh-CN` serves Chinese
  *    with `lang="zh-CN"`.
  *
- * The build is a release build because that is the gate that runs the residue
- * and secret scanners; an ordinary build would prove less.
+ * The content build is a release build because that is the gate that runs the
+ * residue and secret scanners. The localized routes are read from the shared
+ * `unicodeSite` build: their prose follows the language alone.
  */
 
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
+import { buildContent } from './support/build-cache.ts';
+import { runAncAsync } from './support/cli.ts';
+import { commitReviewedPublishSet, gitEnv, initRepo } from './support/git.ts';
+import { withScratch, writeTree } from './support/scratch.ts';
+import { unicodeSite } from './support/snapshot-corpus.ts';
 import {
   EXIF_MARKER,
   XMP_MARKER,
@@ -36,55 +39,13 @@ import {
   taggedPassthroughPng,
 } from './support/metadata.ts';
 
-const ROOT = fileURLToPath(new URL('../', import.meta.url));
-const BINARY = join(ROOT, 'bin', 'anc.mjs');
-
 const CONFIG = 'title: Stranger Notes\norigin: https://notes.example.org/\n';
 
-/** A scratch repository removed however its callback returns. */
-async function scratch<T>(prefix: string, body: (root: string) => Promise<T>): Promise<T> {
-  const root = mkdtempSync(join(tmpdir(), prefix));
-  try {
-    return await body(root);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-}
-
-function git(cwd: string, args: string[]): void {
-  const result = spawnSync('git', ['-c', 'core.excludesFile=', ...args], {
-    cwd,
-    encoding: 'utf8',
-    env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' },
-  });
-  assert.equal(result.status, 0, `git ${args.join(' ')} failed:\n${result.stdout}\n${result.stderr}`);
-}
-
-function put(root: string, relativePath: string, body: string | Uint8Array): void {
-  const path = join(root, relativePath);
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, body);
-}
-
-function cli(cwd: string, args: string[]): { status: number | null; output: string } {
-  const result = spawnSync(process.execPath, [BINARY, ...args], { cwd, encoding: 'utf8' });
-  return { status: result.status, output: `${result.stdout}${result.stderr}` };
-}
-
-/** A committed notes repository whose publish-set review is current. */
-function repository(root: string, files: Record<string, string | Uint8Array>, config = CONFIG): void {
-  for (const [relativePath, body] of Object.entries(files)) put(root, relativePath, body);
-  put(root, 'publish.config.yaml', config);
-  git(root, ['init', '--quiet']);
-  git(root, ['config', 'user.email', 'test@example.invalid']);
-  git(root, ['config', 'user.name', 'Test']);
-  git(root, ['add', '-A']);
-  git(root, ['commit', '--quiet', '-m', 'notes']);
-  const review = cli(root, ['review']);
-  assert.equal(review.status, 0, `review failed:\n${review.output}`);
-  git(root, ['add', '.publish-set.json']);
-  git(root, ['commit', '--quiet', '-m', 'publish set']);
-}
+// What tells the two languages of each fixed route apart.
+const FIXED_ROUTES = [
+  { route: 'about', chinese: '页面如何来到这里', english: 'How pages get here' },
+  { route: 'privacy', chinese: '这个站点不做什么', english: 'What this site does not do' },
+] as const;
 
 const MSW_NOTE = [
   '# Mocking the Network',
@@ -101,32 +62,29 @@ const MSW_NOTE = [
 ].join('\n');
 
 test('a stranger\'s msw content and metadata-bearing images survive a release build clean', async () => {
-  await scratch('goal-0014-stranger-', async (root) => {
+  await withScratch('goal-0014-stranger-', async (root) => {
     const sources = {
       'photo.jpg': await taggedLargerCandidateJpeg(),
       'station.png': await taggedPassthroughPng(),
       'logo.webp': await taggedFixture('webp'),
       'shot.avif': await taggedFixture('avif'),
     };
+    const pictures = Object.keys(sources).map((name) => `![${name.split('.')[0]}](${name})`);
 
-    repository(root, {
+    initRepo(root);
+    writeTree(root, {
       'msw.md': MSW_NOTE,
-      'images.md': [
-        '# Pictures',
-        '',
-        '![photo](photo.jpg)',
-        '',
-        '![station](station.png)',
-        '',
-        '![logo](logo.webp)',
-        '',
-        '![shot](shot.avif)',
-        '',
-      ].join('\n'),
+      'images.md': `# Pictures\n\n${pictures.join('\n\n')}\n`,
+      'publish.config.yaml': CONFIG,
       ...sources,
     });
+    commitReviewedPublishSet(root);
 
-    const release = cli(root, ['build', '--release']);
+    const [release, localized] = await Promise.all([
+      runAncAsync(root, ['build', '--release'], { env: gitEnv() }),
+      // Configured as `language: zh-CN`. Fixed prose follows that alone, so any such corpus serves.
+      unicodeSite(),
+    ]);
     assert.equal(release.status, 0, `release build failed:\n${release.output}`);
     assert.match(release.output, /residue scan ok/, 'the build did not report a residue scan');
     assert.match(release.output, /secret scan ok/, 'the build did not report a secret scan');
@@ -141,7 +99,7 @@ test('a stranger\'s msw content and metadata-bearing images survive a release bu
     // English is the default for an unconfigured build.
     const englishAbout = readFileSync(join(root, 'dist', 'about', 'index.html'), 'utf8');
     assert.match(englishAbout, /<html[^>]*lang="en"/);
-    assert.ok(englishAbout.includes('How pages get here'), 'the default about page is not English');
+    assert.ok(englishAbout.includes(FIXED_ROUTES[0].english), 'the default about page is not English');
 
     // Every declared asset exists, is content-addressed, and carries neither
     // marker. The source check is the positive control.
@@ -158,12 +116,16 @@ test('a stranger\'s msw content and metadata-bearing images survive a release bu
       assert.ok(!bytes.includes(Buffer.from(XMP_MARKER)), `${name} still contains the XMP marker`);
     }
 
-    assert.ok(sources['photo.jpg'].includes(Buffer.from(EXIF_MARKER)), 'the JPEG fixture lost its marker');
-    assert.ok(sources['photo.jpg'].includes(Buffer.from(XMP_MARKER)), 'the JPEG fixture lost its XMP marker');
-    assert.ok(sources['station.png'].includes(Buffer.from(EXIF_MARKER)), 'the PNG fixture lost its marker');
-    assert.ok(sources['station.png'].includes(Buffer.from(XMP_MARKER)), 'the PNG fixture lost its XMP marker');
-    assert.ok(sources['logo.webp'].includes(Buffer.from(EXIF_MARKER)), 'the WebP fixture lost its marker');
-    assert.ok(sources['shot.avif'].includes(Buffer.from(EXIF_MARKER)), 'the AVIF fixture lost its marker');
+    for (const [name, markers] of [
+      ['photo.jpg', [EXIF_MARKER, XMP_MARKER]],
+      ['station.png', [EXIF_MARKER, XMP_MARKER]],
+      ['logo.webp', [EXIF_MARKER]],
+      ['shot.avif', [EXIF_MARKER]],
+    ] as const) {
+      for (const marker of markers) {
+        assert.ok(sources[name].includes(Buffer.from(marker)), `the ${name} fixture lost its ${marker} marker`);
+      }
+    }
 
     // The build did not mutate the author's files.
     assert.ok(
@@ -171,18 +133,30 @@ test('a stranger\'s msw content and metadata-bearing images survive a release bu
       'the build rewrote the source JPEG instead of the emitted copy',
     );
 
-    // `language: zh-CN` localizes both fixed routes. The publish set is
-    // unaffected by configuration, so no second review is required.
-    put(root, 'publish.config.yaml', `${CONFIG}language: zh-CN\n`);
-    const localized = cli(root, ['build', '--release']);
-    assert.equal(localized.status, 0, `localized release build failed:\n${localized.output}`);
-    const chineseAbout = readFileSync(join(root, 'dist', 'about', 'index.html'), 'utf8');
-    const chinesePrivacy = readFileSync(join(root, 'dist', 'privacy', 'index.html'), 'utf8');
-    assert.match(chineseAbout, /<html[^>]*lang="zh-CN"/);
-    assert.match(chinesePrivacy, /<html[^>]*lang="zh-CN"/);
-    assert.ok(chineseAbout.includes('页面如何来到这里'), 'the about page did not localize');
-    assert.ok(chinesePrivacy.includes('这个站点不做什么'), 'the privacy page did not localize');
-    assert.ok(!chineseAbout.includes('How pages get here'), 'the about page kept its English prose');
-    assert.ok(!chinesePrivacy.includes('What this site does not do'), 'the privacy page kept its English prose');
+    // Configuration does not enter the publish set, so no second review is due.
+    const ledger = readFileSync(join(root, '.publish-set.json'), 'utf8');
+    writeTree(root, { 'publish.config.yaml': `${CONFIG}language: zh-CN\n` });
+    const reviewed = await runAncAsync(root, ['review'], { env: gitEnv() });
+    assert.equal(reviewed.status, 0, reviewed.output);
+    assert.equal(readFileSync(join(root, '.publish-set.json'), 'utf8'), ledger);
+
+    // The shared corpus is other tests' to grow. A note quoting either language's
+    // marker could answer for the fixed prose below.
+    const notes = buildContent(localized);
+    const quoted = readdirSync(notes, { recursive: true, encoding: 'utf8' })
+      .filter((name) => name.endsWith('.md'))
+      .map((name) => readFileSync(join(notes, name), 'utf8'));
+    assert.ok(quoted.length > 0, 'the shared corpus has no notes to check');
+    for (const marker of FIXED_ROUTES.flatMap(({ chinese, english }) => [chinese, english])) {
+      assert.ok(!quoted.some((note) => note.includes(marker)), `a shared note quotes "${marker}"`);
+    }
+
+    // `language: zh-CN` localizes both fixed routes.
+    for (const { route, chinese, english } of FIXED_ROUTES) {
+      const html = readFileSync(join(localized, route, 'index.html'), 'utf8');
+      assert.match(html, /<html[^>]*lang="zh-CN"/, `the ${route} page is not marked zh-CN`);
+      assert.ok(html.includes(chinese), `the ${route} page did not localize`);
+      assert.ok(!html.includes(english), `the ${route} page kept its English prose`);
+    }
   });
 }, 300_000);

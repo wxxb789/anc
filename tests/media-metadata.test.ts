@@ -98,32 +98,6 @@ test('an unoriented animated WebP keeps every frame and timing while its EXIF is
 
 
 /**
- * A JPEG may carry metadata segments after its first scan.
- *
- * The first SOS does not make everything to EOI entropy-coded data: progressive
- * files have more scans, and any file may place an APPn/COM segment between one
- * scan and the next. Returning at the first SOS was measured to publish an
- * injected APP13 unchanged.
- */
-test('a JPEG metadata segment after a scan is removed, not copied through', () => {
-  const source = Buffer.from(JPEG);
-  const payload = Buffer.concat([Buffer.from('Photoshop 3.0\0', 'latin1'), Buffer.from(XMP_MARKER)]);
-  const segment = Buffer.alloc(4);
-  segment[0] = 0xff;
-  segment[1] = 0xed;
-  segment.writeUInt16BE(payload.length + 2, 2);
-  const injected = Buffer.concat([source.subarray(0, source.length - 2), segment, payload, source.subarray(source.length - 2)]);
-
-  assert.ok(injected.includes(Buffer.from(XMP_MARKER)), 'the fixture did not plant the marker');
-  assert.doesNotThrow(() => assertCompleteContainer('jpeg', injected), 'the fixture is not a complete JPEG');
-
-  const stripped = stripContainerMetadata(injected, 'jpeg');
-  assert.ok(stripped !== undefined, 'the stripper refused a valid JPEG');
-  assert.ok(!stripped.bytes.includes(Buffer.from(XMP_MARKER)), 'an APP13 after SOS survived the strip');
-  assert.doesNotThrow(() => assertCompleteContainer('jpeg', stripped.bytes));
-});
-
-/**
  * Rewrite a version-0 AVIF's `iloc` to version 1 with method 0.
  *
  * Version 1/2 entries carry a construction-method field *and* the
@@ -247,31 +221,25 @@ test('an indexed PNG keeps its tRNS transparency through the strip', async () =>
   assert.deepEqual(after, before, 'transparency values changed');
 });
 
-test('a JPEG keeps its Adobe APP14 colour transform and drops APP13/COM', () => {
+/** One JPEG marker segment. */
+function jpegSegment(marker: number, payload: Buffer): Buffer {
+  const header = Buffer.from([0xff, marker, 0, 0]);
+  header.writeUInt16BE(payload.length + 2, 2);
+  return Buffer.concat([header, payload]);
+}
+
+/**
+ * The first SOS does not make everything to EOI entropy-coded data: any file may
+ * place an APPn/COM segment after a scan, and returning at the first SOS was
+ * measured to publish an injected APP13 unchanged.
+ */
+test('a JPEG keeps its Adobe APP14 colour transform and drops APP13/COM placed after the scan', () => {
   const source = Buffer.from(JPEG);
-  const adobePayload = Buffer.concat([Buffer.from('Adobe', 'latin1'), Buffer.alloc(7)]);
-  const app14 = Buffer.alloc(4);
-  app14[0] = 0xff;
-  app14[1] = 0xee;
-  app14.writeUInt16BE(adobePayload.length + 2, 2);
-  const iptcPayload = Buffer.concat([Buffer.from('Photoshop 3.0\0', 'latin1'), Buffer.from(XMP_MARKER)]);
-  const app13 = Buffer.alloc(4);
-  app13[0] = 0xff;
-  app13[1] = 0xed;
-  app13.writeUInt16BE(iptcPayload.length + 2, 2);
-  const comPayload = Buffer.from(XMP_MARKER);
-  const com = Buffer.alloc(4);
-  com[0] = 0xff;
-  com[1] = 0xfe;
-  com.writeUInt16BE(comPayload.length + 2, 2);
   const injected = Buffer.concat([
     source.subarray(0, source.length - 2),
-    app14,
-    adobePayload,
-    app13,
-    iptcPayload,
-    com,
-    comPayload,
+    jpegSegment(0xee, Buffer.concat([Buffer.from('Adobe', 'latin1'), Buffer.alloc(7)])),
+    jpegSegment(0xed, Buffer.concat([Buffer.from('Photoshop 3.0\0', 'latin1'), Buffer.from(XMP_MARKER)])),
+    jpegSegment(0xfe, Buffer.from(XMP_MARKER)),
     source.subarray(source.length - 2),
   ]);
   assert.doesNotThrow(() => assertCompleteContainer('jpeg', injected));
@@ -279,6 +247,7 @@ test('a JPEG keeps its Adobe APP14 colour transform and drops APP13/COM', () => 
   assert.ok(stripped !== undefined);
   assert.ok(!stripped.bytes.includes(Buffer.from(XMP_MARKER)), 'APP13 or COM survived');
   assert.ok(stripped.bytes.includes(Buffer.from('Adobe')), 'the APP14 Adobe colour marker was removed');
+  assert.doesNotThrow(() => assertCompleteContainer('jpeg', stripped.bytes));
 });
 
 test('a passthrough JPEG keeps its ICC profile', async () => {
@@ -317,28 +286,18 @@ test('a GIF comment extension is removed without touching the frames', async () 
   assert.ok(!fromPadded.bytes.includes(Buffer.from(XMP_MARKER)));
 });
 
-test('an oriented 16-bit PNG is rotated upright and stays 16-bit', async () => {
-  const source = await orientedSixteenBitPng(6);
-  assert.equal((await sharp(source).metadata()).depth, 'ushort', 'the fixture is not 16-bit');
+test.for([false, true])('an oriented 16-bit PNG (alpha: %s) is rotated upright and stays 16-bit', async (alpha) => {
+  const source = await orientedSixteenBitPng(6, alpha);
+  const before = await sharp(source).metadata();
+  assert.deepEqual([before.depth, before.hasAlpha], ['ushort', alpha], 'the fixture lost its shape');
   const result = await prepareImage(source, 'png');
   assert.ok(result.ok, `an oriented 16-bit PNG was refused: ${result.ok ? '' : result.reason}`);
   assert.equal(result.image.format, 'png');
   const metadata = await sharp(result.image.bytes).metadata();
   assert.equal(metadata.depth, 'ushort', 'the re-encode reduced the image to 8-bit');
+  assert.equal(metadata.hasAlpha, alpha, 'the re-encode changed the alpha channel');
   assert.deepEqual(result.image.dimensions, { width: 8, height: 16 });
   assert.ok(!result.image.bytes.includes(Buffer.from(EXIF_MARKER)), 'the text marker survived');
-});
-
-test('an oriented 16-bit PNG with alpha keeps its alpha channel', async () => {
-  const source = await orientedSixteenBitPng(6, true);
-  const sourceMetadata = await sharp(source).metadata();
-  assert.equal(sourceMetadata.depth, 'ushort', 'the fixture is not 16-bit');
-  assert.equal(sourceMetadata.hasAlpha, true, 'the fixture has no alpha channel');
-  const result = await prepareImage(source, 'png');
-  assert.ok(result.ok, `an oriented 16-bit alpha PNG was refused: ${result.ok ? '' : result.reason}`);
-  const metadata = await sharp(result.image.bytes).metadata();
-  assert.equal(metadata.depth, 'ushort', 'the re-encode reduced the image to 8-bit');
-  assert.equal(metadata.hasAlpha, true, 'the re-encode dropped the alpha channel');
 });
 
 test('a PNG eXIf chunk is read and removed, not only tEXt', async () => {

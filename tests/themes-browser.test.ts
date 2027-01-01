@@ -5,126 +5,34 @@
  * shortcut, and transient surface coordination.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
-import { spawnSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
-import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AddressInfo } from 'node:net';
 import assert from 'node:assert/strict';
-import { afterAll, beforeAll, test, type TestContext } from 'vitest';
-import type { Browser, ConsoleMessage, Page } from 'playwright';
+import { afterAll, beforeAll, test } from 'vitest';
+import type { ConsoleMessage, Page } from 'playwright';
 
 import { THEME_PRESETS } from '../src/lib/themes.ts';
 import { entries } from '../src/lib/content.ts';
 import { isSearchShortcut, isTypingTarget } from '../src/scripts/search-dialog.ts';
+import { serveDist, type ServedSite } from './support/browser-site.ts';
+import { useBrowser } from './support/browser.ts';
+import { useSite } from './support/markdown-browser.ts';
+import { COMPONENTS_SITE } from './support/markdown-corpus.ts';
 
-const ROOT = new URL('../', import.meta.url);
-const ROOT_PATH = fileURLToPath(ROOT);
-const DIST = fileURLToPath(new URL('dist/', ROOT));
+const DIST = fileURLToPath(new URL('../dist/', import.meta.url));
 
-const TYPE_BY_EXTENSION: Readonly<Record<string, string>> = {
-  '.html': 'text/html; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.wasm': 'application/wasm',
-  '.sqlite': 'application/vnd.sqlite3',
-  '.woff2': 'font/woff2',
-  '.webp': 'image/webp',
-  '.txt': 'text/plain; charset=utf-8',
-};
-
-function shippedHeaders(): Record<string, string> {
-  const text = readFileSync(new URL('public/_headers', ROOT), 'utf8');
-  const headers: Record<string, string> = {};
-  let seenPattern = false;
-  for (const line of text.split(/\r?\n/)) {
-    if (line.trim() === '' || line.trimStart().startsWith('#')) continue;
-    if (!/^\s/.test(line)) {
-      if (seenPattern) break;
-      seenPattern = true;
-      continue;
-    }
-    const separator = line.indexOf(':');
-    if (separator > 0) headers[line.slice(0, separator).trim()] = line.slice(separator + 1).trim();
-  }
-  return headers;
-}
-
-function serveDirectory(rootDirectory: string): Promise<Server> {
-  const headers = shippedHeaders();
-  const server = createServer((request, response) => {
-    let path: string;
-    try {
-      path = decodeURIComponent(new URL(request.url ?? '/', 'http://localhost').pathname);
-    } catch {
-      response.writeHead(400, headers);
-      response.end('bad request');
-      return;
-    }
-    let file = join(rootDirectory, normalize(path));
-    if (file !== rootDirectory.replace(/[/\\]$/, '') && !file.startsWith(rootDirectory)) {
-      response.writeHead(403, headers);
-      response.end('forbidden');
-      return;
-    }
-    try {
-      if (statSync(file).isDirectory()) file = join(file, 'index.html');
-      const body = readFileSync(file);
-      response.writeHead(200, {
-        ...headers,
-        'Content-Type': TYPE_BY_EXTENSION[extname(file)] ?? 'application/octet-stream',
-      });
-      response.end(body);
-    } catch {
-      response.writeHead(404, headers);
-      response.end('not found');
-    }
-  });
-  const { promise, resolve } = Promise.withResolvers<Server>();
-  server.listen(0, '127.0.0.1', () => resolve(server));
-  return promise;
-}
-
-async function launch(): Promise<{ browser: Browser } | { unavailable: string }> {
-  // Dynamic import matches tests/rendered-page.test.ts so Playwright loads only when browser tests run.
-  const { chromium } = await import('playwright');
-  let executable: string;
-  try {
-    executable = chromium.executablePath();
-  } catch (error) {
-    return { unavailable: `no Playwright Chromium installed (${String(error)})` };
-  }
-  if (!existsSync(executable)) {
-    return { unavailable: `no Playwright Chromium binary at ${executable}` };
-  }
-  return { browser: await chromium.launch() };
-}
-
-let server: Server | undefined;
+const chromium = useBrowser();
+const published = useSite(COMPONENTS_SITE);
+let served: ServedSite;
 let origin = '';
-let launched: { browser: Browser } | { unavailable: string } | undefined;
 
 beforeAll(async () => {
-  launched = await launch();
-  if ('unavailable' in launched) return;
-  server = await serveDirectory(DIST);
-  origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-}, 120_000);
+  served = await serveDist(DIST);
+  origin = served.origin;
+});
 
 afterAll(async () => {
-  if (launched !== undefined && 'browser' in launched) await launched.browser.close();
-  server?.close();
-}, 180_000);
-
-function requireBrowser(context: TestContext): Browser {
-  assert.ok(launched !== undefined);
-  if ('unavailable' in launched) return context.skip(launched.unavailable);
-  return launched.browser;
-}
+  await served?.close();
+});
 
 function attachErrorCollector(page: Page): string[] {
   const errors: string[] = [];
@@ -151,8 +59,7 @@ test('search shortcut recognises ASCII /, full-width ／, and IME Process/Uniden
 });
 
 test('all 7 theme presets and orthogonal light/dark schemes render cleanly with persistence and default cleanup', async (context) => {
-  const browser = requireBrowser(context);
-  const browserContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const browserContext = await chromium.get(context).newContext({ viewport: { width: 1280, height: 800 } });
   const page = await browserContext.newPage();
   const errors = attachErrorCollector(page);
 
@@ -491,31 +398,9 @@ test('all 7 theme presets and orthogonal light/dark schemes render cleanly with 
 }, 180_000);
 
 test('publisher theme: in publish.config.yaml applies statically with JavaScript disabled', async (context) => {
-  const browser = requireBrowser(context);
-  const work = mkdtempSync(join(tmpdir(), 'anc-theme-default-'));
-  const content = join(work, 'notes');
-  const out = join(work, 'dist');
-  mkdirSync(content, { recursive: true });
-  writeFileSync(join(content, 'publish.config.yaml'), 'title: Theme Probe\ntheme: songban\n', 'utf8');
-  writeFileSync(join(content, 'hello.md'), '# Hello\n\nA note built with the songban publisher default.\n', 'utf8');
-
-  let probeServer: Server | undefined;
-  try {
-    const built = spawnSync(process.execPath, [join(ROOT_PATH, 'bin/anc.mjs'), 'build', '--content', content, '--out', out], {
-      cwd: work,
-      encoding: 'utf8',
-    });
-    assert.equal(built.status, 0, `build failed:\n${built.stdout}\n${built.stderr}`);
-
-    probeServer = await serveDirectory(out);
-    const probeOrigin = `http://127.0.0.1:${(probeServer.address() as AddressInfo).port}`;
-    const noJsContext = await browser.newContext({
-      javaScriptEnabled: false,
-      viewport: { width: 1280, height: 800 },
-    });
-    try {
-      const page = await noJsContext.newPage();
-      await page.goto(`${probeOrigin}/notes/hello/`, { waitUntil: 'load' });
+  await chromium.withPage(
+    async (page) => {
+      await page.goto(`${published.origin}/notes/plain/`, { waitUntil: 'load' });
       const state = await page.evaluate(() => ({
         theme: document.documentElement.getAttribute('data-theme'),
         siteTheme: document.documentElement.getAttribute('data-site-theme'),
@@ -532,11 +417,8 @@ test('publisher theme: in publish.config.yaml applies statically with JavaScript
       assert.match(state.proseFont, /Georgia|Palatino|Iowan|Songti|serif/i);
       assert.equal(state.selectDisplay, 'none', '#theme-select must stay hidden without JavaScript');
       assert.equal(state.schemeDisplay, 'none', '#scheme-toggle must stay hidden without JavaScript');
-    } finally {
-      await noJsContext.close();
-    }
-  } finally {
-    probeServer?.close();
-    rmSync(work, { recursive: true, force: true });
-  }
+    },
+    { javaScriptEnabled: false, viewport: { width: 1280, height: 800 } },
+    context,
+  );
 }, 180_000);

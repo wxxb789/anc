@@ -24,16 +24,11 @@ import {
   asInAttribute,
   asRendered,
   declaredLanguage,
+  graphSection,
   notePages,
   readNoteHtml,
   readRouteHtml,
 } from './support/built-routes.ts';
-
-function graphSection(html: string, region: string): string | undefined {
-  return new RegExp(
-    `<section class="graph-region"[^>]*aria-labelledby="${region}-title"[^>]*>[\\s\\S]*?</section>`,
-  ).exec(html)?.[0];
-}
 
 function relationWord(node: GraphNode, t: Translation): string {
   if (node.isSubject) return t.graphSubjectRelation;
@@ -98,12 +93,10 @@ function assertGraphAccessibility(
   t: Translation,
   contextLabel: string,
   wordFor: (node: GraphNode) => string,
-): number {
-  let count = 0;
+): void {
   for (const node of graph.nodes) {
     const expected = asInAttribute(t.graphNodeLabel(node.entry.title, wordFor(node), node.degree));
     assert.ok(section.includes(`aria-label="${expected}"`), `${contextLabel}: no node named "${expected}"`);
-    count += 1;
   }
   for (const [tag] of section.matchAll(/<circle class="graph-dot"[^>]*>/g)) {
     assert.match(tag, /aria-hidden="true"/, `${contextLabel}: a node circle is exposed to assistive technology`);
@@ -120,7 +113,6 @@ function assertGraphAccessibility(
   for (const label of labels) {
     assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(label), `${contextLabel}: lone surrogate in "${label}"`);
   }
-  return count;
 }
 
 /** Assert the `<details class="graph-table">` equivalent representation against `graph`. */
@@ -129,14 +121,13 @@ function assertGraphTable(
   graph: Graph,
   contextLabel: string,
   wordFor: (node: GraphNode) => string,
-): number {
+): void {
   const table = /<details class="graph-table">[\s\S]*?<\/details>/.exec(section);
   assert.ok(table, `${contextLabel}: the graph has no equivalent table`);
   const joined = drawnNeighbours(graph);
   const rows = [...table[0].matchAll(/<tr><th scope="row">[\s\S]*?<\/tr>/g)].map((m) => m[0]);
   assert.equal(rows.length, graph.nodes.length, `${contextLabel}: table row count != drawn nodes`);
 
-  let count = 0;
   for (const node of graph.nodes) {
     const row = rows.find((candidate) =>
       new RegExp(`^<tr><th scope="row"><a href="/notes/${node.entry.slug}/"`).test(candidate),
@@ -152,9 +143,26 @@ function assertGraphTable(
       (joined.get(node.entry.slug) ?? []).map((other) => other.slug),
       `${contextLabel}: linked-to column mismatch for ${node.entry.slug}`,
     );
-    count += 1;
   }
-  return count;
+}
+
+const graphs = new Map<string, Graph>();
+
+/** The model's local graph for one note, computed once. */
+function graphOf(slug: string): Graph {
+  let graph = graphs.get(slug);
+  if (graph === undefined) graphs.set(slug, (graph = localGraph(getEntry(slug)!, getEntry)));
+  return graph;
+}
+
+const edgeFree = (): boolean => entries.every((entry) => graphOf(entry.slug).edges.length === 0);
+
+/** Every note page whose neighbourhood is drawn. */
+function drawnPages(): { slug: string; html: string; graph: Graph; section: string }[] {
+  return notePages()
+    .map((page) => ({ ...page, graph: graphOf(page.slug) }))
+    .filter(({ graph }) => graph.edges.length > 0)
+    .map((page) => ({ ...page, section: graphSection(page.html, 'note-graph')! }));
 }
 
 test('the rendered neighbourhood draws exactly the artifact s edges over its nodes', () => {
@@ -199,11 +207,9 @@ test('the rendered neighbourhood draws exactly the artifact s edges over its nod
 });
 
 test('every drawn node sits where the layout put it', () => {
-  let inspected = 0;
-  for (const { slug, html } of notePages()) {
-    const graph = localGraph(getEntry(slug)!, getEntry);
-    if (graph.edges.length === 0) continue;
-    const section = graphSection(html, 'note-graph')!;
+  const pages = drawnPages();
+  assert.ok(pages.length > 0 || edgeFree(), 'no note graph was inspected and the corpus is not edge-free');
+  for (const { slug, graph, section } of pages) {
     assert.ok(section.includes(`viewBox="${graph.viewBox}"`), `${slug}: viewBox mismatch`);
     for (const node of graph.nodes) {
       assert.ok(section.includes(`cx="${node.x}" cy="${node.y}"`), `${slug}: wrong circle for ${node.entry.slug}`);
@@ -214,17 +220,12 @@ test('every drawn node sits where the layout put it', () => {
         `${slug}: missing edge line`,
       );
     }
-    inspected += 1;
   }
-  assert.ok(
-    inspected > 0 || entries.every((entry) => localGraph(entry, getEntry).edges.length === 0),
-    'no laid-out graph was inspected and the corpus is not edge-free',
-  );
 });
 
 test('an incoming edge is drawn as a different shape, not a different colour', (context) => {
   const withBoth = entries.filter((entry) => {
-    const dirs = new Set(localGraph(entry, getEntry).edges.map((edge) => edge.direction));
+    const dirs = new Set(graphOf(entry.slug).edges.map((edge) => edge.direction));
     return dirs.has('incoming') && dirs.has('outgoing');
   });
   context.skip(
@@ -234,7 +235,7 @@ test('an incoming edge is drawn as a different shape, not a different colour', (
 
   for (const entry of withBoth) {
     const section = graphSection(readNoteHtml(entry.slug), 'note-graph')!;
-    const graph = localGraph(entry, getEntry);
+    const graph = graphOf(entry.slug);
     const dashed = [...section.matchAll(/<line class="([^"]*)"/g)].filter(([, name]) =>
       name!.includes('graph-edge-incoming'),
     ).length;
@@ -244,31 +245,21 @@ test('an incoming edge is drawn as a different shape, not a different colour', (
 });
 
 test('every graph node is a link whose accessible name states its relationship', () => {
-  let inspected = 0;
-  for (const { slug, html } of notePages()) {
-    const graph = localGraph(getEntry(slug)!, getEntry);
-    if (graph.edges.length === 0) continue;
+  const pages = drawnPages();
+  assert.ok(pages.length > 0 || edgeFree(), 'no note graph was inspected and the corpus is not edge-free');
+  for (const { slug, html, graph, section } of pages) {
     const t = translate(declaredLanguage(html));
-    inspected += assertGraphAccessibility(graphSection(html, 'note-graph')!, graph, t, slug, (n) => relationWord(n, t));
+    assertGraphAccessibility(section, graph, t, slug, (n) => relationWord(n, t));
   }
-  assert.ok(
-    inspected > 0 || entries.every((entry) => localGraph(entry, getEntry).edges.length === 0),
-    'no graph node name was inspected and the corpus is not edge-free',
-  );
 });
 
 test('the graph table is the equivalent representation, not a summary', () => {
-  let inspected = 0;
-  for (const { slug, html } of notePages()) {
-    const graph = localGraph(getEntry(slug)!, getEntry);
-    if (graph.edges.length === 0) continue;
+  const pages = drawnPages();
+  assert.ok(pages.length > 0 || edgeFree(), 'no note graph was inspected and the corpus is not edge-free');
+  for (const { slug, html, graph, section } of pages) {
     const t = translate(declaredLanguage(html));
-    inspected += assertGraphTable(graphSection(html, 'note-graph')!, graph, slug, (n) => relationWord(n, t));
+    assertGraphTable(section, graph, slug, (n) => relationWord(n, t));
   }
-  assert.ok(
-    inspected > 0 || entries.every((entry) => localGraph(entry, getEntry).edges.length === 0),
-    'no graph table row was inspected and the corpus is not edge-free',
-  );
 });
 
 test('the site graph route renders the corpus graph with real links', () => {
@@ -298,13 +289,10 @@ test('the site graph route renders the corpus graph with real links', () => {
 });
 
 test('a truncated graph says so, and every graph offers the way to the rest', () => {
-  let complete = 0;
-  let truncated = 0;
-  for (const { slug, html } of notePages()) {
+  const pages = drawnPages();
+  assert.ok(pages.length > 0 || edgeFree(), 'no note graph was inspected and the corpus is not edge-free');
+  for (const { slug, html, graph, section } of pages) {
     const entry = getEntry(slug)!;
-    const graph = localGraph(entry, getEntry);
-    if (graph.edges.length === 0) continue;
-    const section = graphSection(html, 'note-graph')!;
     const t = translate(declaredLanguage(html));
 
     assert.ok(section.includes(`href="/${GRAPH_SEGMENT}/"`), `${slug}: no route to /graph/`);
@@ -319,20 +307,14 @@ test('a truncated graph says so, and every graph offers the way to the rest', ()
 
     if (graph.omitted > 0) {
       assert.ok(bound[1]!.includes(sentence), `${slug}: drops ${graph.omitted} notes without saying so`);
-      truncated += 1;
     } else {
       assert.ok(!bound[1]!.includes(sentence), `${slug}: draws every neighbour and still states a bound`);
       // Ablation guard: when nothing is omitted the bound sentence is absent,
       // so asserting the `<p class="graph-bound">` carries only the expansion
       // link catches a mutation deleting the `{omitted > 0 && …}` branch.
       assert.match(bound[1]!, /^\s*<a href=/, `${slug}: bound line carries extra text`);
-      complete += 1;
     }
   }
-  assert.ok(
-    complete + truncated > 0 || entries.every((entry) => localGraph(entry, getEntry).edges.length === 0),
-    'no graph bound line was inspected and the corpus is not edge-free',
-  );
 });
 
 test('the graph SVG is a group rather than a leaf image role', () => {
@@ -346,7 +328,7 @@ test('the graph SVG is a group rather than a leaf image role', () => {
     }
   }
   assert.ok(
-    inspected > 0 || entries.every((entry) => localGraph(entry, getEntry).edges.length === 0),
+    inspected > 0 || edgeFree(),
     'no graph SVG was inspected and the corpus is not edge-free',
   );
 });

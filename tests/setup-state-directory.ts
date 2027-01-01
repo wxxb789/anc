@@ -1,5 +1,6 @@
 /**
- * Point every test's state directory at a scratch path, once, for the whole run.
+ * Point every test file's state directory at a scratch path under the run root
+ * that `lock-dist.ts` creates and removes.
  *
  * `scripts/write-report.ts` writes `content-report.json` under the user's state
  * directory when a build has no git directory to put it in — which is every
@@ -27,17 +28,18 @@
  * it passes its own scratch path and reads back from it, which still works
  * because a per-spawn `env` wins over the inherited one.
  *
- * The directory is created under the OS temp root rather than inside the
- * repository: a state directory in the working tree is one `git add -A` from
- * being committed, and it would carry the paths of every scratch corpus the
- * suite built.
+ * The run root is under the OS temp root rather than inside the repository: a
+ * state directory in the working tree is one `git add -A` from being committed,
+ * and it would carry the paths of every scratch corpus the suite built.
  */
 
 import { mkdtempSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-const state = mkdtempSync(join(tmpdir(), 'publish-suite-state-'));
+const runRoot = process.env['ANC_SUITE_STATE_ROOT'];
+if (runRoot === undefined) throw new Error('ANC_SUITE_STATE_ROOT is unset: tests/lock-dist.ts did not run');
+const state = mkdtempSync(join(runRoot, 'file-'));
 
 // On win32 Playwright derives its browser cache from LOCALAPPDATA
 // (`%LOCALAPPDATA%\ms-playwright`), so redirecting LOCALAPPDATA below would hide

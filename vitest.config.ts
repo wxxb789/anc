@@ -9,21 +9,38 @@
  * The reference above is what teaches Vite's `UserConfig` about the `test` key.
  * Without it `astro check` rejects this file, because `getViteConfig` is typed
  * against Vite's own config rather than Vitest's extension of it.
+ *
+ * `.harness/lib/test-selection.ts` caches passes per test file and names this
+ * file's `setupFiles`/`globalSetup` in `SUITE_ENTRIES`; keep the two in step.
  */
 
+import { availableParallelism } from 'node:os';
+
 import { getViteConfig } from 'astro/config';
+
+import { WeightedSequencer } from './tests/support/shard-sequencer.ts';
 
 export default getViteConfig({
   test: {
     include: ['tests/**/*.test.ts'],
+    /** Leave two cores for the main process and the browsers/servers gates spawn. */
+    maxWorkers: Math.min(12, Math.max(2, availableParallelism() - 2)),
+    /**
+     * CI splits the suite with `--shard`, and vitest's own split balances file
+     * counts rather than cost. Without `--shard` this changes nothing.
+     */
+    sequence: { sequencer: WeightedSequencer },
     /**
      * Redirect the report's state directory into a scratch path for the whole
      * run. A build with no git directory would otherwise write its report under
      * the real state directory; `setup-state-directory.ts` carries the rationale.
+     * `dist-wait-setup.ts` holds dist-reading files while the runner builds.
      */
-    setupFiles: ['./tests/setup-state-directory.ts'],
+    setupFiles: ['./tests/setup-state-directory.ts', './tests/support/dist-wait-setup.ts'],
     /**
-     * Hold a lock over `dist/` for the whole run.
+     * Hold a lock over `dist/` for the whole run unless the runner already does
+     * (`lock-dist.ts` also owns the run's scratch state root), share one build cache across workers, and
+     * serve CLI runs from warm processes (`support/warm-cli.ts`).
      *
      * Test files read the published `dist/`, and `pnpm run build:fixture`
      * empties and rewrites it — `astro/dist/core/build/static-build.js:64` calls
@@ -34,7 +51,7 @@ export default getViteConfig({
      * `isolate: true` gives each test file its own — the lock would be taken
      * once per file and released when the first finished.
      */
-    globalSetup: ['./tests/lock-dist.ts'],
+    globalSetup: ['./tests/lock-dist.ts', './tests/support/build-cache-setup.ts', './tests/support/warm-cli-setup.ts'],
     /**
      * Raised from Vitest's 5 s default because a single render can lay out real
      * diagrams and gates re-render the whole fixture corpus.
@@ -94,6 +111,11 @@ export default getViteConfig({
     // one process per file. `tests/markdown.test.ts` depends on it: Prism's
     // grammar registry is a process-wide singleton, and its determinism gate
     // deliberately contaminates that registry.
+    //
+    // A second project running the files that touch no global state with
+    // `isolate: false` or `pool: 'threads'` was measured and not adopted: the
+    // same total CPU time as forked, isolated workers, so the split would buy a
+    // hand-kept file list and nothing else.
     isolate: true,
     server: {
       deps: {

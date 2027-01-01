@@ -79,19 +79,35 @@ is one deployment target among several and builds nothing this repository owns;
 see [`docs/adoption.md`](adoption.md) for hosting.
 
 `pnpm run verify` is a one-line pointer to `bun run .harness/check.ts`. The
-harness owns the check ids and order (`lint`, `check`, `harness-test`,
-`scan-secrets`, `test`, `eol`), the verdict rules, `--list`, and `--json`;
+harness owns the check ids and report order (`lint`, `check`, `harness-test`,
+`scan-secrets`, `test`, `eol`, `lockfile-hygiene`, `source-loc`, `gitleaks`),
+their ordering (`test` is gated by `scan-secrets`, which it runs beside), the verdict rules, `--list`, and `--json`;
 [`.harness/README.md`](../.harness/README.md) documents its commands and Windows
 behavior. `scripts/` remains product runtime and build code because
 `package.json:files` publishes it and `bin/anc.mjs` imports it — only repository
 harness code lives under `.harness/`.
 
+Off CI the runner answers unchanged checks, and unchanged test files, from a
+content-addressed cache under the git directory, marked `PASS (cached <key8>)`.
+CI (any non-empty `CI`) and `--full` read no cached verdict. A cached local pass
+is iteration feedback over a static dependency scan; the merge verdict is the CI
+run, or `pnpm run verify --full`. See
+[`.harness/README.md`](../.harness/README.md#local-verdict-cache).
+
 CI (`.github/workflows/verify.yml`) runs `pnpm run verify` rather than restating
-its steps so the two cannot drift; `tests/verify.test.ts` parses that workflow
-with `yaml` and mutates it to prove every rule, failing if a check is restated
-or a job/step is disabled with `if: false` or `continue-on-error`. Inspect the
-actual GitHub Actions run rather than assuming workflow presence proves CI
-passed.
+its steps so the two cannot drift. It splits the gate across a matrix: each
+`verify-shard` job runs `pnpm run verify --shard=i/n` once, and the `verify` job
+succeeds only if every shard did, so `verify` is the one check name to require.
+Every shard builds `dist/` and runs a cost-balanced slice of the test files;
+the other checks run on shard 1 ([`.harness/README.md`](../.harness/README.md)).
+`tests/verify.test.ts` parses that workflow with `yaml` and mutates it to prove
+every rule: a check restated, a shard missing from or repeated in the matrix, an
+aggregate that could pass without every shard, and any `if:` (other than the
+aggregate's `always()`), `continue-on-error`, or `defaults`. Inspect the actual
+GitHub Actions run rather than assuming workflow presence proves CI passed.
+
+The shard count trades runner minutes for wall time: every job repeats the
+install, browser, and build steps, so shards beyond the current eight save little.
 
 A second workflow, `.github/workflows/action-parity.yml`, builds a synthetic
 notes repository with the shipped composite Action on its supported runner and
@@ -99,13 +115,29 @@ re-derives the artifact from the outside. It is adoption evidence (0007), not a
 substitute for `verify`; `tests/action-parity.test.ts` holds it to the Action
 and to no secret or deployment step.
 
+### How the suite runs the CLI
+
+`runAncAsync` (`tests/support/cli.ts`) sends a run to a warm host, a process that
+has already imported Astro. Each run imports `bin/anc.mjs` and every other module
+of this package afresh, and establishes its own environment, working directory,
+and arguments; only `node_modules` stays loaded. The product has no code for
+this. `tests/warm-cli.test.ts` compares warm runs with cold spawns (exit status,
+both streams, every output byte), across consecutive runs in one host.
+
+Pass `cold: true` when the fresh process is the subject: the real binary's exit
+status, what two processes share, what a first run prints, or whether the CLI
+exits at all. A warm host cannot see a leaked handle that would keep a real
+build running for ever. `preload` and `preview` always spawn, as do the
+synchronous `runAnc` and `spawnAnc`.
+
 ### Still manual
 
 - **Deployment** (Requirements §21.1 stage 13): separately approved external
   action; CI cannot deploy and needs no secrets.
 - **Post-deploy smoke tests** (stage 14): require a deployed origin.
 - **`pnpm run build:fixture`**: 32-note corpus that un-skips multi-entry gates.
-  Excluded from `verify` because it builds the site twice; safe to run
+  It runs only the test files that read `dist/` or its corpus. Excluded from
+  `verify` because it builds a second corpus; safe to run
   concurrently with the test suite via `scripts/dist-lock.ts`.
 - **`pnpm run pack:tarball`**: compiles TypeScript to JS and packs the tarball.
   Excluded from `verify` as a release step, though compilation itself is gated

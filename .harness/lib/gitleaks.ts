@@ -21,6 +21,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { gitLsFiles } from './git.ts';
 import { MissingExecutableError, resolveExecutable, runCommand } from './process.ts';
 
 export interface GitleaksOutcome {
@@ -48,22 +49,10 @@ export async function stageRepoFilesForGitleaks(
   stageDir: string,
   options: { readonly env?: NodeJS.ProcessEnv; readonly timeoutMs?: number } = {},
 ): Promise<{ readonly stagedCount: number; readonly escapedSymlinks: readonly string[] }> {
-  const outcome = await runCommand({
-    command: ['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
-    cwd: root,
-    timeoutMs: options.timeoutMs ?? 60_000,
-    env: options.env,
-    maxOutputBytes: Number.POSITIVE_INFINITY,
-  });
-  if (outcome.timedOut) throw new Error('git ls-files timed out');
-  if (outcome.truncated) throw new Error('git ls-files output was truncated; refusing incomplete scan');
-  if (outcome.status !== 0) {
-    const reason = outcome.output.split('\n').find((line) => line.trim().length > 0) ?? 'no output';
-    throw new Error(`git ls-files exited ${outcome.status ?? 'none'}: ${reason}`);
-  }
+  const output = await gitLsFiles(root, ['-z', '--cached', '--others', '--exclude-standard'], options);
 
   const realRoot = realpathSync.native(root);
-  const paths = outcome.output.split('\0').filter((entry) => entry.length > 0);
+  const paths = output.split('\0').filter((entry) => entry.length > 0);
   const escapedSymlinks: string[] = [];
   let stagedCount = 0;
 

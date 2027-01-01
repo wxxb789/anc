@@ -63,7 +63,7 @@ env:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    # Three full gate runs plus two installs and a browser. A hung install or
+    # Two gate runs and the tarball smoke, with its installs and a browser. A hung install or
     # browser should fail in bounded time rather than hold a runner for the
     # six-hour default. `tests/verify.test.ts` requires this key on every job.
     timeout-minutes: 45
@@ -134,6 +134,16 @@ jobs:
           "
 
       - run: pnpm install --frozen-lockfile
+
+      # Keyed on the installed version: each Playwright release pins its own
+      # browser build. `--with-deps` below still installs the system libraries.
+      - id: playwright
+        run: echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
 
       # The rendered-browser gates skip when no browser is installed, which in
       # CI would be a green run that skipped them. The adoption smoke also

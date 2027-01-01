@@ -9,9 +9,8 @@ import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
-import { entries, getEntry } from '../src/lib/content.ts';
+import { entries } from '../src/lib/content.ts';
 import { readArtifact } from '../src/lib/artifact-source.ts';
-import { renderMarkdown } from '../src/lib/markdown.ts';
 import { SCHEMA_VERSION } from '../src/lib/schema.ts';
 import { NAV_LANGUAGE, translate } from '../src/lib/translations.ts';
 import { snapshotNotes } from './support/snapshot.ts';
@@ -20,7 +19,6 @@ import {
   SITE_MAP,
   collectionFacets,
   isRouteKey,
-  noteRoute,
   noteSlugFromPath,
   renderRedirects,
   tagFacets,
@@ -37,7 +35,7 @@ import {
 } from './support/built-routes.ts';
 
 function mainOf(route: string): string {
-  const html = readFileSync(new URL(route, DIST), 'utf8');
+  const html = readRouteHtml(route);
   const main = /<main\b[^>]*>([\s\S]*?)<\/main>/i.exec(html);
   assert.ok(main, `${route}: has no main landmark to read`);
   return main[1]!;
@@ -45,18 +43,6 @@ function mainOf(route: string): string {
 
 test('the build emits exactly the expected route set, with no extras', () => {
   assert.deepEqual(ROUTES, expectedRoutes());
-});
-
-test('every published note is served from its canonical route', () => {
-  for (const entry of entries) {
-    assert.ok(ROUTES.includes(noteRoute(entry.slug)), `note "${entry.slug}" is not at its canonical route`);
-  }
-});
-
-test('no note is served from a path other than its canonical route', () => {
-  for (const entry of entries) {
-    assert.ok(!ROUTES.includes(`/${entry.slug}/`), `note "${entry.slug}" is served at a second path`);
-  }
 });
 
 test('a static 404 is emitted for the host to serve', () => {
@@ -87,19 +73,10 @@ test('the served snapshot describes the corpus the site was built from', () => {
   }
 });
 
-test('no public route contains a character outside the slug vocabulary', () => {
-  const segments = new Set(
-    ROUTES.flatMap((route) => route.replace(/\.html$/, '').split('/')).filter((part) => part !== ''),
-  );
-  assert.ok(segments.size > 0, 'no route segment was inspected');
-  for (const segment of segments) {
-    assert.ok(isRouteKey(segment), `built route segment "${segment}" is not an addressable public route segment`);
-  }
-});
-
-test('no public route segment carries a character that breaks a URL', () => {
+test('every built route is URL-safe and drawn from the slug vocabulary', () => {
   // oxlint-disable-next-line no-useless-escape
   const FORBIDDEN = /[\s?#\[\]@!$&'()*+,;=%\\<>"^`{|}]/;
+  let segments = 0;
   for (const route of ROUTES) {
     assert.doesNotMatch(route, FORBIDDEN, `built route "${route}" carries a URL-unsafe character`);
     assert.equal(
@@ -107,7 +84,12 @@ test('no public route segment carries a character that breaks a URL', () => {
       encodeURI(route),
       `built route "${route}" is not stable under URL normalization`,
     );
+    for (const segment of route.replace(/\.html$/, '').split('/').filter((part) => part !== '')) {
+      assert.ok(isRouteKey(segment), `built route segment "${segment}" is not an addressable public route segment`);
+      segments += 1;
+    }
   }
+  assert.ok(segments > 0, 'no route segment was inspected');
 });
 
 test('the emitted redirect map matches the route model exactly', () => {
@@ -120,13 +102,6 @@ test('the emitted redirect map matches the route model exactly', () => {
   );
 });
 
-test('every redirect target is a route the build actually emitted', () => {
-  for (const rule of REDIRECT_RULES) {
-    assert.ok(ROUTES.includes(rule.to), `redirect ${rule.from} points at ${rule.to}, which was not built`);
-    assert.ok(!ROUTES.includes(rule.from), `redirect source ${rule.from} is also a live page`);
-  }
-});
-
 test('every internal link resolves to a built route', () => {
   const assets = new Set(['/favicon.svg', '/favicon.ico', '/robots.txt']);
   const links = internalLinks();
@@ -136,26 +111,6 @@ test('every internal link resolves to a built route', () => {
     if (path === '' || assets.has(path)) continue;
     assert.ok(ROUTES.includes(path), `${file}: link to "${href}" resolves to no built route`);
   }
-});
-
-test('no in-content link points at a bare /<slug>/ path', () => {
-  const bare = new Set(entries.map((entry) => `/${entry.slug}/`));
-  for (const { file, href } of internalLinks()) {
-    const [path] = href.split('#') as [string];
-    assert.ok(!bare.has(path), `${file}: link to "${href}" skips the /notes/ segment`);
-  }
-});
-
-test('the note page wires the renderer to the canonical route', async () => {
-  const published = entries[0];
-  assert.ok(published, 'the artifact has no entry to check the mapping against');
-  const { html } = await renderMarkdown(
-    `[a](/${published.slug}/) [b](/${published.slug}/#section) [c](/no-such-note/)\n`,
-    { routeForSlug: (slug) => (getEntry(slug) ? noteRoute(slug) : undefined) },
-  );
-  assert.ok(html.includes(`href="${noteRoute(published.slug)}"`), `not rewritten: ${html}`);
-  assert.ok(html.includes(`href="${noteRoute(published.slug)}#section"`), `fragment lost: ${html}`);
-  assert.ok(html.includes('href="/no-such-note/"'), `an unpublished slug was rewritten: ${html}`);
 });
 
 test('every page links every fixed route, so no route is an orphan', () => {
@@ -180,7 +135,7 @@ test('the tag and collection indexes render an honest empty state, never a 404',
   ] as const;
 
   for (const { route, marker, facets } of cases) {
-    const html = readFileSync(new URL(`${route}/index.html`, DIST), 'utf8');
+    const html = readRouteHtml(`/${route}/`);
     if (facets.length === 0) {
       assert.ok(html.includes(asRendered(marker)), `/${route}/ does not explain that it lists none`);
       assert.doesNotMatch(html, /class="facet-list"/, `/${route}/ rendered a list with no facets`);
@@ -194,8 +149,8 @@ test('the tag and collection indexes render an honest empty state, never a 404',
 });
 
 test('the about and privacy pages state the publication and tracking boundary', () => {
-  const about = mainOf('about/index.html').toLowerCase();
-  const privacy = mainOf('privacy/index.html').toLowerCase();
+  const about = mainOf('/about/').toLowerCase();
+  const privacy = mainOf('/privacy/').toLowerCase();
 
   for (const claim of ['publication is the default', 'explicitly excluded', 'not published', 'static file']) {
     assert.ok(about.includes(claim), `/about/ does not state "${claim}"`);

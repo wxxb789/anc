@@ -301,7 +301,11 @@ export async function serveDist(
       current = dist;
     },
     close(): Promise<void> {
-      return new Promise((done) => server.close(() => done()));
+      return new Promise((done) => {
+        server.close(() => done());
+        // A killed or slow-closing browser must not hold the server open.
+        server.closeAllConnections();
+      });
     },
   };
   return site;
@@ -321,7 +325,7 @@ export async function buildAndServe(files: Record<string, string>): Promise<Runn
 
 /** Remove a workspace after its server has closed. */
 export function removeWorkspace(workspace: string): void {
-  rmSync(workspace, { recursive: true, force: true });
+  rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 
 /**

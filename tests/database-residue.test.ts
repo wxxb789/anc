@@ -23,36 +23,52 @@
  * split-count and byte-absence checks below are for.
  */
 
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { gzipSync } from 'node:zlib';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
 import { scanResidue } from '../scripts/scan-residue.ts';
+import { useScratch } from './support/scratch.ts';
 
-/** A scratch directory removed when the callback returns, however it returns. */
-function scratch<T>(prefix: string, body: (directory: string) => T): T {
-  const directory = mkdtempSync(join(tmpdir(), prefix));
-  try {
-    return body(directory);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-}
+const scratch = useScratch('tk38-');
 
 /**
- * A scratch `dist/` with the entry point the scan's second vacuity guard wants.
- *
- * Without it every gate below fails on "no index.html at its root" rather than
- * on the property it is named for — a red result that says nothing about the
- * database.
+ * A scratch `dist/` with the entry point the scan's second vacuity guard wants,
+ * without which every gate fails on "no index.html at its root" instead.
  */
-function distWithIndex(directory: string): void {
+function dist(): string {
+  const directory = scratch();
   writeFileSync(join(directory, 'index.html'), '<h1>home</h1>', 'utf8');
+  return directory;
 }
+
+/** Write one database at `path`, closing it however `fill` ends. */
+function database(path: string, fill: (db: DatabaseSync) => void): string {
+  const db = new DatabaseSync(path);
+  try {
+    fill(db);
+  } finally {
+    db.close();
+  }
+  return path;
+}
+
+/** A `notes(markdown)` table holding these bodies. */
+const notes =
+  (...bodies: string[]) =>
+  (db: DatabaseSync): void => {
+    db.exec('CREATE TABLE notes(markdown TEXT)');
+    const insert = db.prepare('INSERT INTO notes VALUES(?)');
+    for (const body of bodies) insert.run(body);
+  };
+
+const matching = (findings: string[], starts: string, what: string): string[] =>
+  findings.filter((finding) => finding.startsWith(starts) && finding.includes(what));
+
+const HOME = 'absolute home-directory path';
 
 /**
  * A marker split across a SQLite overflow-page boundary is found.
@@ -98,7 +114,10 @@ function distWithIndex(directory: string): void {
  * changes.
  *
  * So the fixture is grown a row at a time and each row is kept only if the file
- * still contains no byte the rule can match. What it asserts about itself is
+ * still contains no byte the rule can match. The offsets are walked in the
+ * widest stride that cannot step over a split, because each probe is a write
+ * transaction (about 10 ms on Windows) and one-byte steps took hundreds of them.
+ * What it asserts about itself is
  * then a measurement rather than a belief, which is the mitigation lesson 5
  * asks for from a constructed fixture.
  *
@@ -113,63 +132,65 @@ function distWithIndex(directory: string): void {
  * red and reports the file clean.
  */
 test('a marker split across an overflow-page boundary fails the scan', () => {
-  scratch('tk38-boundary-', (directory) => {
-    distWithIndex(directory);
-    const marker = '/home/someone/private';
-    // The rule this gate is measuring, and the reason the fixture is checked
-    // against it rather than against `marker`: what has to be invisible to the
-    // byte pass is whatever the rule would match, which is shorter.
-    const rule = /(?<![A-Za-z])\/(?:Users|home)\/[A-Za-z0-9._-]+\//;
-    const path = join(directory, 'notes.sqlite3');
-    const total = 9_000;
+  const directory = dist();
+  const marker = '/home/someone/private';
+  // The rule this gate is measuring, and the reason the fixture is checked
+  // against it rather than against `marker`: what has to be invisible to the
+  // byte pass is whatever the rule would match, which is shorter.
+  const rule = /(?<![A-Za-z])\/(?:Users|home)\/[A-Za-z0-9._-]+\//;
+  const path = join(directory, 'notes.sqlite3');
+  const total = 9_000;
 
-    const database = new DatabaseSync(path);
-    database.exec('PRAGMA page_size=4096');
-    database.exec('CREATE TABLE notes(markdown TEXT)');
-    const insert = database.prepare('INSERT INTO notes VALUES(?)');
-    const bytesMatchRule = (): boolean => rule.test(readFileSync(path).toString('utf8'));
+  const database = new DatabaseSync(path);
+  database.exec('PRAGMA page_size=4096');
+  // Journal and sync do not enter the accepted bytes, asserted below, and
+  // without them the sweep is not fsync-bound.
+  database.exec('PRAGMA journal_mode=OFF');
+  database.exec('PRAGMA synchronous=OFF');
+  database.exec('CREATE TABLE notes(markdown TEXT)');
+  const insert = database.prepare('INSERT INTO notes VALUES(?)');
+  const bytesMatchRule = (): boolean => rule.test(readFileSync(path).toString('utf8'));
 
-    let kept = 0;
-    for (let at = 100; at < total - marker.length - 100 && kept < 3; at += 1) {
-      // Padded with spaces, not letters: the rule carries a `(?<![A-Za-z])`
-      // lookbehind, so `xxx/home/someone/` does not match it and a fixture
-      // built that way would measure its own padding.
-      insert.run(' '.repeat(at) + marker + ' '.repeat(total - at - marker.length));
-      if (bytesMatchRule()) {
-        database.exec('DELETE FROM notes WHERE rowid = (SELECT max(rowid) FROM notes)');
-      } else {
-        kept += 1;
-      }
+  // A page boundary splits the rule's match for every offset in a window one
+  // shorter than the match, so a stride of that width cannot skip the window.
+  const stride = rule.exec(marker)![0].length - 1;
+  let kept = 0;
+  for (let at = 100; at < total - marker.length - 100 && kept < 1; at += stride) {
+    // Padded with spaces, not letters: the rule carries a `(?<![A-Za-z])`
+    // lookbehind, so `xxx/home/someone/` does not match it and a fixture
+    // built that way would measure its own padding.
+    insert.run(' '.repeat(at) + marker + ' '.repeat(total - at - marker.length));
+    if (bytesMatchRule()) {
+      database.exec('DELETE FROM notes WHERE rowid = (SELECT max(rowid) FROM notes)');
+    } else {
+      kept += 1;
     }
-    database.close();
+  }
+  database.close();
 
-    // The fixture's own two halves, asserted rather than assumed. Rows must be
-    // reachable by query, and no byte of the file may satisfy the rule — or the
-    // byte pass finds it and this gate says nothing about reading rows.
-    const reader = new DatabaseSync(path, { readOnly: true });
-    const reachable = (
-      reader.prepare('SELECT count(*) AS found FROM notes WHERE markdown LIKE ?').get(
-        `%${marker}%`,
-      ) as { found: number }
-    ).found;
-    reader.close();
-    assert.ok(reachable > 0, 'no row carries the marker, so this fixture carries no case at all');
-    assert.ok(
-      !bytesMatchRule(),
-      `${reachable} rows carry the marker and the file's bytes still satisfy the rule, so a plain ` +
-        'byte scan would pass this fixture and the gate would prove nothing about reading rows',
-    );
+  // The fixture's own two halves, asserted rather than assumed. Rows must be
+  // reachable by query, and no byte of the file may satisfy the rule — or the
+  // byte pass finds it and this gate says nothing about reading rows.
+  const reader = new DatabaseSync(path, { readOnly: true });
+  const reachable = (
+    reader.prepare('SELECT count(*) AS found FROM notes WHERE markdown LIKE ?').get(
+      `%${marker}%`,
+    ) as { found: number }
+  ).found;
+  reader.close();
+  assert.ok(reachable > 0, 'no row carries the marker, so this fixture carries no case at all');
+  assert.ok(
+    !bytesMatchRule(),
+    `${reachable} rows carry the marker and the file's bytes still satisfy the rule, so a plain ` +
+      'byte scan would pass this fixture and the gate would prove nothing about reading rows',
+  );
 
-    const { findings } = scanResidue(directory);
-    assert.ok(
-      findings.some(
-        (finding) =>
-          finding.startsWith('notes.sqlite3') && finding.includes('absolute home-directory path'),
-      ),
-      `a marker carried by ${reachable} rows and by no byte shipped past the scan: ` +
-        findings.join('; '),
-    );
-  });
+  const { findings } = scanResidue(directory);
+  assert.notEqual(
+    matching(findings, 'notes.sqlite3', HOME).length,
+    0,
+    `a marker carried by ${reachable} rows and by no byte shipped past the scan: ` + findings.join('; '),
+  );
 });
 
 /**
@@ -193,32 +214,14 @@ test('a marker split across an overflow-page boundary fails the scan', () => {
  * gate green — the two mechanisms are independent and each needs its own gate.
  */
 test('a marker only inline markup joins fails the scan, from a database', () => {
-  scratch('tk38-joined-', (directory) => {
-    distWithIndex(directory);
-    const path = join(directory, 'notes.sqlite3');
-    const database = new DatabaseSync(path);
-    database.exec('CREATE TABLE notes(slug TEXT, markdown TEXT)');
-    const insert = database.prepare('INSERT INTO notes VALUES(?,?)');
-    insert.run('a', 'A path /home/**someone**/private here.');
-    insert.run('b', 'A path /home/*someone*/private here.');
-    insert.run('c', 'A path /home/`someone`/private here.');
-    database.close();
-
-    assert.ok(
-      !readFileSync(path).includes('/home/someone/private'),
-      'the fixture spells the marker contiguously, so a raw byte scan would catch it and this ' +
-        'gate proves nothing about the joined form',
-    );
-
-    const { findings } = scanResidue(directory);
-    assert.ok(
-      findings.some(
-        (finding) =>
-          finding.startsWith('notes.sqlite3') && finding.includes('absolute home-directory path'),
-      ),
-      `a marker split by inline markup shipped in a database past the scan: ${findings.join('; ')}`,
-    );
-  });
+  const directory = dist();
+  const path = database(
+    join(directory, 'notes.sqlite3'),
+    notes(...['**', '*', '`'].map((mark) => `A path /home/${mark}someone${mark}/private here.`)),
+  );
+  assert.ok(!readFileSync(path).includes('/home/someone/private'), 'a raw byte scan would catch this fixture');
+  const { findings } = scanResidue(directory);
+  assert.notEqual(matching(findings, 'notes.sqlite3', HOME).length, 0, `a marker split by inline markup shipped in a database: ${findings.join('; ')}`);
 });
 
 /**
@@ -242,36 +245,17 @@ test('a marker only inline markup joins fails the scan, from a database', () => 
  * unclassified branch, and is reported as shipped unscanned rather than read.
  */
 test('a gzipped database is inflated, not skipped', () => {
-  scratch('tk38-gzip-', (directory) => {
-    distWithIndex(directory);
-    const plain = join(directory, 'plain.sqlite3');
-    const database = new DatabaseSync(plain);
-    database.exec('CREATE TABLE notes(markdown TEXT)');
-    database
-      .prepare('INSERT INTO notes VALUES(?)')
-      .run('a body carrying /home/someone/private');
-    database.close();
-
-    const raw = readFileSync(plain);
-    rmSync(plain);
-    const compressed = join(directory, 'notes.sqlite3.gz');
-    writeFileSync(compressed, gzipSync(raw));
-
-    assert.ok(
-      !readFileSync(compressed).includes('/home/someone/private'),
-      'the compressed fixture still spells the marker, so the inflate is not what this gate reads',
-    );
-
-    const { findings } = scanResidue(directory);
-    assert.ok(
-      findings.some(
-        (finding) =>
-          finding.startsWith('notes.sqlite3.gz') &&
-          finding.includes('absolute home-directory path'),
-      ),
-      `a gzipped database shipped past the scan: ${findings.join('; ')}`,
-    );
-  });
+  const directory = dist();
+  const plain = database(join(directory, 'plain.sqlite3'), notes('a body carrying /home/someone/private'));
+  const compressed = join(directory, 'notes.sqlite3.gz');
+  writeFileSync(compressed, gzipSync(readFileSync(plain)));
+  rmSync(plain);
+  assert.ok(
+    !readFileSync(compressed).includes('/home/someone/private'),
+    'the compressed fixture still spells the marker, so the inflate is not what this gate reads',
+  );
+  const { findings } = scanResidue(directory);
+  assert.notEqual(matching(findings, 'notes.sqlite3.gz', HOME).length, 0, `a gzipped database shipped past the scan: ${findings.join('; ')}`);
 });
 
 /**
@@ -296,37 +280,35 @@ test('a gzipped database is inflated, not skipped', () => {
  * red, because the index yields rows and no text at all.
  */
 test('a search index the scan can neither read nor grep fails by name', () => {
-  scratch('tk38-fts-', (directory) => {
-    distWithIndex(directory);
-    const path = join(directory, 'notes.sqlite3');
-    const database = new DatabaseSync(path);
-    database.exec('CREATE TABLE notes(markdown TEXT)');
-    database.prepare('INSERT INTO notes VALUES(?)').run('ordinary prose with nothing in it');
-    database.exec(`CREATE VIRTUAL TABLE search USING fts5(body, content='')`);
-    database
-      .prepare('INSERT INTO search(rowid, body) VALUES(?,?)')
-      .run(1, 'a path /home/someone/private here');
-    database.close();
+  const directory = dist();
+  const path = join(directory, 'notes.sqlite3');
+  const database = new DatabaseSync(path);
+  database.exec('CREATE TABLE notes(markdown TEXT)');
+  database.prepare('INSERT INTO notes VALUES(?)').run('ordinary prose with nothing in it');
+  database.exec(`CREATE VIRTUAL TABLE search USING fts5(body, content='')`);
+  database
+    .prepare('INSERT INTO search(rowid, body) VALUES(?,?)')
+    .run(1, 'a path /home/someone/private here');
+  database.close();
 
-    assert.ok(
-      !readFileSync(path).includes('/home/someone/private'),
-      'the tokenizer left the marker contiguous in the file, so the byte pass would catch it and ' +
-        'this index is not the unreadable case',
-    );
-    const reader = new DatabaseSync(path, { readOnly: true });
-    assert.equal(
-      (reader.prepare('SELECT body FROM search').get() as { body: string | null }).body,
-      null,
-      'the contentless index returned its text, so it is readable and this gate names nothing',
-    );
-    reader.close();
+  assert.ok(
+    !readFileSync(path).includes('/home/someone/private'),
+    'the tokenizer left the marker contiguous in the file, so the byte pass would catch it and ' +
+      'this index is not the unreadable case',
+  );
+  const reader = new DatabaseSync(path, { readOnly: true });
+  assert.equal(
+    (reader.prepare('SELECT body FROM search').get() as { body: string | null }).body,
+    null,
+    'the contentless index returned its text, so it is readable and this gate names nothing',
+  );
+  reader.close();
 
-    const { findings } = scanResidue(directory);
-    assert.ok(
-      findings.some((finding) => finding.includes('notes.sqlite3') && finding.includes('"search"')),
-      `an unreadable search index shipped without being named: ${findings.join('; ')}`,
-    );
-  });
+  const { findings } = scanResidue(directory);
+  assert.ok(
+    findings.some((finding) => finding.includes('notes.sqlite3') && finding.includes('"search"')),
+    `an unreadable search index shipped without being named: ${findings.join('; ')}`,
+  );
 });
 
 /**
@@ -353,39 +335,37 @@ test('a search index the scan can neither read nor grep fails by name', () => {
  * prose case green, which is the check silently going away.
  */
 test('a database can document wikilink syntax, and cannot leak one from prose', () => {
-  scratch('tk38-code-', (directory) => {
-    distWithIndex(directory);
+  const directory = dist();
 
-    const documenting = join(directory, 'documenting.sqlite3');
-    const first = new DatabaseSync(documenting);
-    first.exec('CREATE TABLE notes(markdown TEXT)');
-    first
-      .prepare('INSERT INTO notes VALUES(?)')
-      .run(
-        'Obsidian writes a link as:\n\n```text\n[[not a link]]\n```\n\nAnd inline `[[syntax]]` too.\n',
-      );
-    first.close();
-
-    assert.deepEqual(
-      scanResidue(directory).findings,
-      [],
-      'a note documenting Obsidian syntax failed the scan, which is the case CODE_EXEMPT exists ' +
-        'to permit and which the author has no way to escape',
+  const documenting = join(directory, 'documenting.sqlite3');
+  const first = new DatabaseSync(documenting);
+  first.exec('CREATE TABLE notes(markdown TEXT)');
+  first
+    .prepare('INSERT INTO notes VALUES(?)')
+    .run(
+      'Obsidian writes a link as:\n\n```text\n[[not a link]]\n```\n\nAnd inline `[[syntax]]` too.\n',
     );
+  first.close();
 
-    rmSync(documenting);
-    const prose = new DatabaseSync(join(directory, 'prose.sqlite3'));
-    prose.exec('CREATE TABLE notes(markdown TEXT)');
-    prose.prepare('INSERT INTO notes VALUES(?)').run('Prose with a stray [[wikilink]] in it.');
-    prose.close();
+  assert.deepEqual(
+    scanResidue(directory).findings,
+    [],
+    'a note documenting Obsidian syntax failed the scan, which is the case CODE_EXEMPT exists ' +
+      'to permit and which the author has no way to escape',
+  );
 
-    assert.ok(
-      scanResidue(directory).findings.some((finding) =>
-        finding.includes('unresolved [[wikilink]]'),
-      ),
-      'a stray wikilink in stored prose passed the scan, so the producer self-check is gone',
-    );
-  });
+  rmSync(documenting);
+  const prose = new DatabaseSync(join(directory, 'prose.sqlite3'));
+  prose.exec('CREATE TABLE notes(markdown TEXT)');
+  prose.prepare('INSERT INTO notes VALUES(?)').run('Prose with a stray [[wikilink]] in it.');
+  prose.close();
+
+  assert.ok(
+    scanResidue(directory).findings.some((finding) =>
+      finding.includes('unresolved [[wikilink]]'),
+    ),
+    'a stray wikilink in stored prose passed the scan, so the producer self-check is gone',
+  );
 });
 
 /**
@@ -411,45 +391,43 @@ test('a database can document wikilink syntax, and cannot leak one from prose', 
  * branch turns this red, and the withheld body is reported clean.
  */
 test('a deleted row surviving in a free page fails the scan', () => {
-  scratch('tk38-freepage-', (directory) => {
-    distWithIndex(directory);
-    const path = join(directory, 'notes.sqlite3');
-    const database = new DatabaseSync(path);
-    database.exec('CREATE TABLE notes(slug TEXT, markdown TEXT)');
-    const insert = database.prepare('INSERT INTO notes VALUES(?,?)');
-    database.exec('BEGIN');
-    for (let row = 0; row < 50; row += 1) insert.run(`n${row}`, 'ordinary prose. '.repeat(200));
-    insert.run('excluded', `WITHHELD /home/someone/private ${'z'.repeat(3_000)}`);
-    database.exec('COMMIT');
-    database.exec(`DELETE FROM notes WHERE slug='excluded'`);
-    database.close();
+  const directory = dist();
+  const path = join(directory, 'notes.sqlite3');
+  const database = new DatabaseSync(path);
+  database.exec('CREATE TABLE notes(slug TEXT, markdown TEXT)');
+  const insert = database.prepare('INSERT INTO notes VALUES(?,?)');
+  database.exec('BEGIN');
+  for (let row = 0; row < 50; row += 1) insert.run(`n${row}`, 'ordinary prose. '.repeat(200));
+  insert.run('excluded', `WITHHELD /home/someone/private ${'z'.repeat(3_000)}`);
+  database.exec('COMMIT');
+  database.exec(`DELETE FROM notes WHERE slug='excluded'`);
+  database.close();
 
-    // The fixture's own shape, both halves. The marker must be gone from every
-    // live row — or a row scan would catch it and this gate would not be
-    // measuring the byte pass — and still present in the file, or there is
-    // nothing left to find.
-    const reader = new DatabaseSync(path, { readOnly: true });
-    const live = reader.prepare('SELECT markdown FROM notes').all() as { markdown: string }[];
-    reader.close();
-    assert.ok(
-      !live.some((row) => row.markdown.includes('/home/someone/')),
-      'a live row still carries the marker, so this fixture does not isolate the free-page case',
-    );
-    assert.ok(
-      readFileSync(path).includes('/home/someone/private'),
-      'the deleted body did not survive in the file, so this fixture carries no residue at all — ' +
-        'the row is too small and SQLite repacked the leaf',
-    );
+  // The fixture's own shape, both halves. The marker must be gone from every
+  // live row — or a row scan would catch it and this gate would not be
+  // measuring the byte pass — and still present in the file, or there is
+  // nothing left to find.
+  const reader = new DatabaseSync(path, { readOnly: true });
+  const live = reader.prepare('SELECT markdown FROM notes').all() as { markdown: string }[];
+  reader.close();
+  assert.ok(
+    !live.some((row) => row.markdown.includes('/home/someone/')),
+    'a live row still carries the marker, so this fixture does not isolate the free-page case',
+  );
+  assert.ok(
+    readFileSync(path).includes('/home/someone/private'),
+    'the deleted body did not survive in the file, so this fixture carries no residue at all — ' +
+      'the row is too small and SQLite repacked the leaf',
+  );
 
-    const { findings } = scanResidue(directory);
-    assert.ok(
-      findings.some(
-        (finding) =>
-          finding.startsWith('notes.sqlite3') && finding.includes('absolute home-directory path'),
-      ),
-      `a withheld note surviving in a free page shipped past the scan: ${findings.join('; ')}`,
-    );
-  });
+  const { findings } = scanResidue(directory);
+  assert.ok(
+    findings.some(
+      (finding) =>
+        finding.startsWith('notes.sqlite3') && finding.includes('absolute home-directory path'),
+    ),
+    `a withheld note surviving in a free page shipped past the scan: ${findings.join('; ')}`,
+  );
 });
 
 /**
@@ -471,24 +449,22 @@ test('a deleted row surviving in a free page fails the scan', () => {
  * 2, which is the shape of a build that shipped an empty corpus and passed.
  */
 test('a database holding no rows fails the scan rather than passing it', () => {
-  scratch('tk38-vacuity-', (directory) => {
-    distWithIndex(directory);
-    const database = new DatabaseSync(join(directory, 'notes.sqlite3'));
-    database.exec('CREATE TABLE notes(slug TEXT, markdown TEXT)');
-    database.close();
+  const directory = dist();
+  const database = new DatabaseSync(join(directory, 'notes.sqlite3'));
+  database.exec('CREATE TABLE notes(slug TEXT, markdown TEXT)');
+  database.close();
 
-    const { findings, scannedCount, rowCount } = scanResidue(directory);
-    assert.equal(rowCount, 0, 'the fixture is not the empty case it is named for');
-    assert.equal(
-      scannedCount,
-      2,
-      'the file count no longer describes this fixture, so it cannot show the older guards pass',
-    );
-    assert.ok(
-      findings.some((finding) => finding.includes('no rows')),
-      `an empty database passed the scan on a file count alone: ${findings.join('; ')}`,
-    );
-  });
+  const { findings, scannedCount, rowCount } = scanResidue(directory);
+  assert.equal(rowCount, 0, 'the fixture is not the empty case it is named for');
+  assert.equal(
+    scannedCount,
+    2,
+    'the file count no longer describes this fixture, so it cannot show the older guards pass',
+  );
+  assert.ok(
+    findings.some((finding) => finding.includes('no rows')),
+    `an empty database passed the scan on a file count alone: ${findings.join('; ')}`,
+  );
 });
 
 /**
@@ -506,21 +482,13 @@ test('a database holding no rows fails the scan rather than passing it', () => {
  * corrupt file is reported clean.
  */
 test('a database that cannot be opened is reported, not skipped', () => {
-  scratch('tk38-corrupt-', (directory) => {
-    distWithIndex(directory);
-    writeFileSync(
-      join(directory, 'notes.sqlite3'),
-      Buffer.concat([Buffer.from('SQLite format 3\0'), Buffer.from('garbage'.repeat(200))]),
-    );
-
-    const { findings } = scanResidue(directory);
-    assert.ok(
-      findings.some(
-        (finding) => finding.startsWith('notes.sqlite3') && finding.includes('could not be opened'),
-      ),
-      `an unopenable database shipped unscanned and unreported: ${findings.join('; ')}`,
-    );
-  });
+  const directory = dist();
+  writeFileSync(
+    join(directory, 'notes.sqlite3'),
+    Buffer.concat([Buffer.from('SQLite format 3\0'), Buffer.from('garbage'.repeat(200))]),
+  );
+  const { findings } = scanResidue(directory);
+  assert.notEqual(matching(findings, 'notes.sqlite3', 'could not be opened').length, 0, `an unopenable database shipped unreported: ${findings.join('; ')}`);
 });
 
 /**
@@ -549,22 +517,11 @@ test('a database that cannot be opened is reported, not skipped', () => {
  * under a reason that sends the reader to the wrong fix.
  */
 test('a file that is neither text, binary, nor a database still fails by name', () => {
-  scratch('tk38-closed-', (directory) => {
-    distWithIndex(directory);
-    // Wears the word but not the header, which is the case that separates a
-    // magic test from a substring test.
-    writeFileSync(join(directory, 'mystery.bin'), 'SQLite-ish bytes carrying nothing', 'utf8');
-
-    const { findings } = scanResidue(directory);
-    assert.ok(
-      findings.some(
-        (finding) =>
-          finding.startsWith('mystery.bin') &&
-          finding.includes('neither declared text nor declared binary'),
-      ),
-      `an unclassified file no longer fails the scan by name: ${findings.join('; ')}`,
-    );
-  });
+  const directory = dist();
+  // Wears the word but not the header: a magic test, not a substring test.
+  writeFileSync(join(directory, 'mystery.bin'), 'SQLite-ish bytes carrying nothing', 'utf8');
+  const { findings } = scanResidue(directory);
+  assert.notEqual(matching(findings, 'mystery.bin', 'neither declared text nor declared binary').length, 0, `an unclassified file passed: ${findings.join('; ')}`);
 });
 
 /**
@@ -588,32 +545,30 @@ test('a file that is neither text, binary, nor a database still fails by name', 
  * compressed half red and leaves the plain half green.
  */
 test('a BLOB body is scanned, compressed or not', () => {
-  scratch('tk38-blob-', (directory) => {
-    distWithIndex(directory);
-    const path = join(directory, 'notes.sqlite3');
-    const database = new DatabaseSync(path);
-    database.exec('CREATE TABLE notes(slug TEXT, body BLOB)');
-    const insert = database.prepare('INSERT INTO notes VALUES(?,?)');
-    insert.run('plain', Buffer.from('a scheme javascript:alert(1) here'));
-    insert.run('gzipped', gzipSync(Buffer.from('another path /home/someone/private here')));
-    database.close();
+  const directory = dist();
+  const path = join(directory, 'notes.sqlite3');
+  const database = new DatabaseSync(path);
+  database.exec('CREATE TABLE notes(slug TEXT, body BLOB)');
+  const insert = database.prepare('INSERT INTO notes VALUES(?,?)');
+  insert.run('plain', Buffer.from('a scheme javascript:alert(1) here'));
+  insert.run('gzipped', gzipSync(Buffer.from('another path /home/someone/private here')));
+  database.close();
 
-    // The compressed half's own shape: its marker is in no byte of the file.
-    assert.ok(
-      !readFileSync(path).includes('/home/someone/private'),
-      'the compressed BLOB still spells its marker, so the inflate is not what this gate reads',
-    );
+  // The compressed half's own shape: its marker is in no byte of the file.
+  assert.ok(
+    !readFileSync(path).includes('/home/someone/private'),
+    'the compressed BLOB still spells its marker, so the inflate is not what this gate reads',
+  );
 
-    const { findings } = scanResidue(directory);
-    assert.ok(
-      findings.some((finding) => finding.includes('javascript: URL')),
-      `a plain BLOB body shipped unscanned: ${findings.join('; ')}`,
-    );
-    assert.ok(
-      findings.some((finding) => finding.includes('absolute home-directory path')),
-      `a gzipped BLOB body shipped unscanned: ${findings.join('; ')}`,
-    );
-  });
+  const { findings } = scanResidue(directory);
+  assert.ok(
+    findings.some((finding) => finding.includes('javascript: URL')),
+    `a plain BLOB body shipped unscanned: ${findings.join('; ')}`,
+  );
+  assert.ok(
+    findings.some((finding) => finding.includes('absolute home-directory path')),
+    `a gzipped BLOB body shipped unscanned: ${findings.join('; ')}`,
+  );
 });
 
 /**
@@ -646,27 +601,25 @@ test('a search index matching its corpus is not reported as unreadable', () => {
       },
     ],
   ] as const) {
-    scratch('tk38-fresh-', (directory) => {
-      distWithIndex(directory);
-      const database = new DatabaseSync(join(directory, 'notes.sqlite3'));
-      database.exec('CREATE TABLE notes(markdown TEXT)');
-      database.prepare('INSERT INTO notes VALUES(?)').run('a path /home/someone/private here');
-      build(database);
-      database.exec('VACUUM');
-      database.close();
+    const directory = dist();
+    const database = new DatabaseSync(join(directory, 'notes.sqlite3'));
+    database.exec('CREATE TABLE notes(markdown TEXT)');
+    database.prepare('INSERT INTO notes VALUES(?)').run('a path /home/someone/private here');
+    build(database);
+    database.exec('VACUUM');
+    database.close();
 
-      const { findings } = scanResidue(directory);
-      assert.ok(
-        !findings.some((finding) => finding.includes('"search"')),
-        `a ${label} index that matches its corpus was reported as unreadable: ${findings.join('; ')}`,
-      );
-      // And the marker it legitimately carries is still caught, so this gate
-      // cannot pass by the scan having gone quiet altogether.
-      assert.ok(
-        findings.some((finding) => finding.includes('absolute home-directory path')),
-        `the ${label} fixture's own marker was not found, so this gate proves nothing: ${findings.join('; ')}`,
-      );
-    });
+    const { findings } = scanResidue(directory);
+    assert.ok(
+      !findings.some((finding) => finding.includes('"search"')),
+      `a ${label} index that matches its corpus was reported as unreadable: ${findings.join('; ')}`,
+    );
+    // And the marker it legitimately carries is still caught, so this gate
+    // cannot pass by the scan having gone quiet altogether.
+    assert.ok(
+      findings.some((finding) => finding.includes('absolute home-directory path')),
+      `the ${label} fixture's own marker was not found, so this gate proves nothing: ${findings.join('; ')}`,
+    );
   }
 });
 
@@ -681,29 +634,27 @@ test('a search index matching its corpus is not reported as unreadable', () => {
  * the scan reports it, and the directory membership and header are unchanged.
  */
 test('a WAL-mode database is refused without creating a sidecar', () => {
-  scratch('tk38-wal-', (directory) => {
-    distWithIndex(directory);
-    const path = join(directory, 'notes.sqlite3');
-    const database = new DatabaseSync(path);
-    database.exec('PRAGMA journal_mode=WAL');
-    database.exec('CREATE TABLE notes(markdown TEXT)');
-    database.prepare('INSERT INTO notes VALUES(?)').run('a path /home/someone/private here');
-    database.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-    database.close();
+  const directory = dist();
+  const path = join(directory, 'notes.sqlite3');
+  const database = new DatabaseSync(path);
+  database.exec('PRAGMA journal_mode=WAL');
+  database.exec('CREATE TABLE notes(markdown TEXT)');
+  database.prepare('INSERT INTO notes VALUES(?)').run('a path /home/someone/private here');
+  database.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  database.close();
 
-    assert.equal(readFileSync(path)[18], 2, 'the fixture is not in WAL mode');
-    const before = readdirSync(directory).sort();
-    assert.ok(
-      !before.some((name) => name.endsWith('-wal') || name.endsWith('-shm')),
-      'the fixture left a sidecar, so this gate would measure the fixture',
-    );
+  assert.equal(readFileSync(path)[18], 2, 'the fixture is not in WAL mode');
+  const before = readdirSync(directory).sort();
+  assert.ok(
+    !before.some((name) => name.endsWith('-wal') || name.endsWith('-shm')),
+    'the fixture left a sidecar, so this gate would measure the fixture',
+  );
 
-    const { findings } = scanResidue(directory);
-    assert.ok(
-      findings.some((finding) => finding.includes('could not be opened')),
-      `a WAL-format database was accepted: ${findings.join('; ')}`,
-    );
-    assert.deepEqual(readdirSync(directory).sort(), before, 'the scan created a sidecar');
-    assert.equal(readFileSync(path)[18], 2, 'the scan rewrote the artifact');
-  });
+  const { findings } = scanResidue(directory);
+  assert.ok(
+    findings.some((finding) => finding.includes('could not be opened')),
+    `a WAL-format database was accepted: ${findings.join('; ')}`,
+  );
+  assert.deepEqual(readdirSync(directory).sort(), before, 'the scan created a sidecar');
+  assert.equal(readFileSync(path)[18], 2, 'the scan rewrote the artifact');
 });

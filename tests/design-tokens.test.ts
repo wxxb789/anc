@@ -280,7 +280,9 @@ test('non-light-dark fallback blocks exist for every preset and match light pale
 test('component stylesheets do not bypass semantic tokens with raw hex colors outside print', () => {
   const stylesDir = new URL('../src/styles/', import.meta.url);
   const HEX = /#[0-9a-fA-F]{3,8}\b/;
-  for (const name of ['global.css', 'code.css', 'diagram.css', 'graph.css', 'math.css']) {
+  const sheets = readdirSync(stylesDir).filter((name) => name.endsWith('.css') && name !== 'tokens.css');
+  assert.ok(sheets.length > 0, 'no stylesheet was inspected');
+  for (const name of sheets) {
     const source = readFileSync(new URL(name, stylesDir), 'utf8');
     for (const rule of rules(source)) {
       if (rule.conditions.some((condition) => /^@media\s+print\b/i.test(condition.trim()))) continue;

@@ -132,16 +132,13 @@ export function declarationsOf(style: string): string[] {
 }
 
 /** Run `body` against a Chromium page serving `markup` under `tokens.css` + `diagram.css` and `style-src 'self'`. */
-export async function withDiagramPage<T>(markup: string, body: (page: Page) => Promise<T>): Promise<T> {
-  // Dynamic import keeps non-browser environments from loading Playwright unless invoked.
-  const { chromium } = await import('playwright');
+export async function withDiagramPage<T>(browser: Browser, markup: string, body: (page: Page) => Promise<T>): Promise<T> {
   const styles: Readonly<Record<string, string>> = {
     '/tokens.css': readFileSync(new URL('../../src/styles/tokens.css', import.meta.url), 'utf8'),
     '/diagram.css': readFileSync(new URL('../../src/styles/diagram.css', import.meta.url), 'utf8'),
   };
-  const browser: Browser = await chromium.launch();
+  const page = await browser.newPage();
   try {
-    const page = await browser.newPage();
     await page.route('https://diagram.test/**', async (route) => {
       const { pathname } = new URL(route.request().url());
       if (pathname === '/') {
@@ -161,6 +158,6 @@ export async function withDiagramPage<T>(markup: string, body: (page: Page) => P
     await page.goto('https://diagram.test/');
     return await body(page);
   } finally {
-    await browser.close();
+    await page.close();
   }
 }

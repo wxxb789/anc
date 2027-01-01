@@ -16,9 +16,10 @@
  * "capped while streaming" from "refused after a full download".
  *
  * The browser half of goal 0003's resource row — the abort happens before any
- * WASM import, and a misleading `Content-Length` cannot bypass the cap in
- * Chromium — is `tests/preview-limits.test.ts`. The unbounded-request-queue
- * half of the same row is `tests/snapshot-client.test.ts`.
+ * WASM import, including a body Chromium delivers whole under an understated
+ * `Content-Length` — is `tests/preview-integrity.test.ts`. The
+ * unbounded-request-queue half of the same row is
+ * `tests/snapshot-client.test.ts`.
  *
  * Two cases execute behavior the HTTP client owns rather than this module, and
  * their comments say which verdict is expected and why:
@@ -42,18 +43,14 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { beforeAll, test } from 'vitest';
 
-type FetchBounded = typeof import('../src/scripts/snapshot-worker.ts')['fetchBounded'];
+import { loadSnapshotWorker } from './support/snapshot-fixtures.ts';
+
+type FetchBounded = Awaited<ReturnType<typeof loadSnapshotWorker>>['fetchBounded'];
 
 let fetchBounded: FetchBounded;
 
 beforeAll(async () => {
-  // The Worker entry reads `self` at module scope; this stub is what lets the
-  // module load in Node. Nothing here posts to it or listens through it.
-  Object.defineProperty(globalThis, 'self', {
-    configurable: true,
-    value: { addEventListener() {}, postMessage() {} },
-  });
-  ({ fetchBounded } = await import('../src/scripts/snapshot-worker.ts'));
+  ({ fetchBounded } = await loadSnapshotWorker());
 });
 
 /**
@@ -119,6 +116,23 @@ async function serve(
   };
 }
 
+/** Run `body` against a fresh server, closing it however the body ends. */
+async function withServer(
+  handler: Parameters<typeof serve>[0],
+  body: (server: StreamServer) => Promise<void>,
+): Promise<void> {
+  const server = await serve(handler);
+  try {
+    await body(server);
+  } finally {
+    await server.close();
+  }
+}
+
+const OCTETS = { 'Content-Type': 'application/octet-stream' };
+
+const rejectsWith = (code: string | undefined) => (error: Error & { code?: string }) => error.code === code;
+
 /**
  * Stream a body slowly, stopping the moment the connection is gone.
  *
@@ -157,33 +171,25 @@ async function observed(predicate: () => boolean, timeoutMs = 2_000): Promise<bo
   return predicate();
 }
 
-test('a chunked response over the cap rejects integrity and the server sees the abort', async () => {
-  const server = await serve(async (_request, response, stats) => {
-    // No Content-Length at all: the running total is the only bound the reader
-    // has, which is the case the design's "can be absent" sentence names.
-    response.writeHead(200, { 'Content-Type': 'application/octet-stream' });
-    await trickle(response, stats, patterned(OVER_CAP_BYTES), LIMIT + CHUNK);
-  });
-  try {
-    await assert.rejects(
-      fetchBounded(server.url, LIMIT),
-      (error: Error & { code?: string }) => error.code === 'integrity',
-      'an over-cap chunked response was not rejected as an integrity failure',
-    );
-    assert.equal(
-      await observed(() => server.stats.aborted),
-      true,
-      'the server finished writing, so the cap was reported only after a full download',
-    );
-    assert.equal(
-      server.stats.written,
-      LIMIT + CHUNK,
-      `the server wrote ${server.stats.written} bytes instead of stopping at cap + one chunk`,
-    );
-  } finally {
-    await server.close();
-  }
-}, 120_000);
+test.each([
+  // No Content-Length at all: the running total is the only bound the reader has.
+  ['a chunked response', {}],
+  // The header lies and is larger than the cap: a reader that trusted it would
+  // admit up to 2048 bytes before noticing.
+  ['a lying Content-Length between the cap and the body', { 'Content-Length': String(LIMIT * 2) }],
+])('%s over the cap rejects integrity and the server sees the abort', async (_name, headers) => {
+  await withServer(
+    async (_request, response, stats) => {
+      response.writeHead(200, { ...OCTETS, ...headers });
+      await trickle(response, stats, patterned(OVER_CAP_BYTES), LIMIT + CHUNK);
+    },
+    async ({ url, stats }) => {
+      await assert.rejects(fetchBounded(url, LIMIT), rejectsWith('integrity'));
+      assert.equal(await observed(() => stats.aborted), true, 'the cap was reported only after a full download');
+      assert.equal(stats.written, LIMIT + CHUNK, 'the server did not stop at cap + one chunk');
+    },
+  );
+});
 
 test('an understated Content-Length bounds the decoded body and the server sees the abort', async () => {
   // Measured: undici frames the response by the declared length. The reader
@@ -218,112 +224,37 @@ test('an understated Content-Length bounds the decoded body and the server sees 
   } finally {
     await server.close();
   }
-}, 120_000);
-
-test('a Content-Length between the cap and the body does not hold the cap back', async () => {
-  // The header still lies (2048 declared, 4096 offered), but the declaration is
-  // larger than the cap, so the reader must trip on the running total while the
-  // real body is still arriving. This is the case a reader that trusted the
-  // header would pass through: it would admit up to 2048 bytes before noticing.
-  const declared = LIMIT * 2;
-  const server = await serve(async (_request, response, stats) => {
-    response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': String(declared) });
-    await trickle(response, stats, patterned(OVER_CAP_BYTES), LIMIT + CHUNK);
-  });
-  try {
-    await assert.rejects(
-      fetchBounded(server.url, LIMIT),
-      (error: Error & { code?: string }) => error.code === 'integrity',
-      'a stream that outran a lying Content-Length was not rejected at the cap',
-    );
-    assert.equal(await observed(() => server.stats.aborted), true, 'the server finished writing before the read stopped');
-    assert.equal(
-      server.stats.written,
-      LIMIT + CHUNK,
-      `the server wrote ${server.stats.written} bytes instead of stopping at cap + one chunk`,
-    );
-  } finally {
-    await server.close();
-  }
-}, 120_000);
-
-test('an honest Content-Length over the cap rejects integrity with a bounded read', async () => {
-  const server = await serve(async (_request, response, stats) => {
-    response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': String(OVER_CAP_BYTES) });
-    await trickle(response, stats, patterned(OVER_CAP_BYTES), LIMIT + CHUNK);
-  });
-  try {
-    await assert.rejects(
-      fetchBounded(server.url, LIMIT),
-      (error: Error & { code?: string }) => error.code === 'integrity',
-      'an over-cap response was not rejected as an integrity failure',
-    );
-    assert.equal(await observed(() => server.stats.aborted), true, 'the server finished writing before the read stopped');
-    assert.equal(
-      server.stats.written,
-      LIMIT + CHUNK,
-      `the server wrote ${server.stats.written} bytes instead of stopping at cap + one chunk`,
-    );
-  } finally {
-    await server.close();
-  }
-}, 120_000);
+});
 
 test('a body within the cap resolves byte-identical', async () => {
   const body = patterned(768);
-  const server = await serve(async (_request, response) => {
-    response.writeHead(200, {
-      'Content-Type': 'application/octet-stream',
-      'Content-Length': String(body.length),
-    });
-    response.end(body);
-  });
-  try {
-    const bytes = await fetchBounded(server.url, LIMIT);
-    assert.deepEqual(Buffer.from(bytes), body, 'a within-cap body did not round-trip byte-identically');
-  } finally {
-    await server.close();
-  }
-}, 120_000);
+  await withServer(
+    async (_request, response) => {
+      response.writeHead(200, { ...OCTETS, 'Content-Length': String(body.length) });
+      response.end(body);
+    },
+    async ({ url }) => {
+      assert.deepEqual(Buffer.from(await fetchBounded(url, LIMIT)), body);
+    },
+  );
+});
 
-test('a non-2xx response rejects as a fetch failure', async () => {
-  const server = await serve(async (_request, response) => {
-    response.writeHead(500, { 'Content-Type': 'text/plain' });
-    response.end('boom');
-  });
-  try {
-    await assert.rejects(
-      fetchBounded(server.url, LIMIT),
-      (error: Error & { code?: string }) => error.code === 'fetch',
-      'a 500 response did not reject as a fetch failure',
-    );
-  } finally {
-    await server.close();
-  }
-}, 120_000);
-
-test('a redirect rejects as a fetch failure rather than being followed', async () => {
+test.each([
+  ['a non-2xx response', 500, {}],
   // `/real` is a body a follower would accept, so removing `redirect: 'error'`
-  // makes this test resolve and fail instead of failing for an unrelated reason.
-  const server = await serve(async (request, response) => {
-    if (request.url === '/snapshot') {
-      response.writeHead(302, { Location: '/real' });
-      response.end();
-      return;
-    }
-    response.writeHead(200, { 'Content-Type': 'application/octet-stream' });
-    response.end(patterned(64));
-  });
-  try {
-    await assert.rejects(
-      fetchBounded(server.url, LIMIT),
-      (error: Error & { code?: string }) => error.code === 'fetch',
-      'a redirect was followed or rejected with the wrong code',
-    );
-  } finally {
-    await server.close();
-  }
-}, 120_000);
+  // makes the fetch resolve instead of failing for an unrelated reason.
+  ['a redirect', 302, { Location: '/real' }],
+])('%s rejects as a fetch failure', async (_name, status, headers) => {
+  await withServer(
+    async (request, response) => {
+      response.writeHead(request.url === '/snapshot' ? status : 200, headers);
+      response.end(patterned(64));
+    },
+    async ({ url }) => {
+      await assert.rejects(fetchBounded(url, LIMIT), rejectsWith('fetch'));
+    },
+  );
+});
 
 test('an over-claiming Content-Length fails closed on the truncated transport', async () => {
   // The design calls Content-Length "an optional early hint, not a correctness
@@ -336,7 +267,8 @@ test('an over-claiming Content-Length fails closed on the truncated transport', 
   // `fetchBounded` never inspects the header, and a complete body under a
   // truthful or absent header is the within-cap case above.
   const server = await serve(async (_request, response) => {
-    response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': '9999' });
+    // `close`, or the truncation is only seen at Node's 5 s keep-alive timeout.
+    response.writeHead(200, { ...OCTETS, Connection: 'close', 'Content-Length': '9999' });
     response.end(patterned(512));
   });
   try {
@@ -348,7 +280,7 @@ test('an over-claiming Content-Length fails closed on the truncated transport', 
   } finally {
     await server.close();
   }
-}, 120_000);
+});
 
 test('an aborted signal cancels the read mid-stream and the server sees the abort', async () => {
   // `load` passes one controller to both downloads, so whichever fails first
@@ -380,7 +312,7 @@ test('an aborted signal cancels the read mid-stream and the server sees the abor
   } finally {
     await server.close();
   }
-}, 120_000);
+});
 
 test('a response without a readable stream enforces the cap on the buffered body', async () => {
   // Some engines do not expose `Response.body`; the fallback buffers the whole
@@ -407,4 +339,4 @@ test('a response without a readable stream enforces the cap on the buffered body
   } finally {
     globalThis.fetch = realFetch;
   }
-}, 120_000);
+});

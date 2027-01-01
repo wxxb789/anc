@@ -6,6 +6,52 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { afterAll, onTestFinished } from 'vitest';
+
+import { RUN_ROOT_VARIABLE } from './build-cache-setup.ts';
+
+/** Remove a tree, retrying while Windows still holds a handle from a child process. */
+export function removeScratch(directory: string): void {
+  rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+}
+
+let processRoot: string | undefined;
+
+/** A directory for per-run caches: the global setup's, else one owned by this process. */
+export function runTempRoot(): string {
+  const shared = process.env[RUN_ROOT_VARIABLE];
+  if (shared !== undefined && shared !== '') return shared;
+  if (processRoot === undefined) {
+    const created = mkdtempSync(join(tmpdir(), 'anc-test-run-'));
+    process.once('exit', () => removeScratch(created));
+    processRoot = created;
+  }
+  return processRoot;
+}
+
+/**
+ * Hand out scratch directories that are removed automatically: when the test
+ * that made each one finishes, or after the file with `'all'` (for directories
+ * made in `beforeAll`). Call at module or `describe` level.
+ *
+ * Per test, not `afterEach` over everything handed out: under `test.concurrent`
+ * the first test to finish would remove its siblings' directories while they
+ * still run. That deleted a live `report.json` in `tests/dist-overlap.test.ts`.
+ */
+export function useScratch(prefix: string, scope: 'each' | 'all' = 'each'): () => string {
+  const owned: string[] = [];
+  if (scope === 'all') {
+    afterAll(() => {
+      for (const directory of owned.splice(0)) removeScratch(directory);
+    });
+  }
+  return () => {
+    const directory = mkdtempSync(join(tmpdir(), prefix));
+    if (scope === 'each') onTestFinished(() => removeScratch(directory));
+    else owned.push(directory);
+    return directory;
+  };
+}
 
 /** Run `body` inside an isolated temporary directory, cleaning up in `finally`. */
 export async function withScratch<T>(
@@ -16,7 +62,7 @@ export async function withScratch<T>(
   try {
     return await body(directory);
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    removeScratch(directory);
   }
 }
 
@@ -26,7 +72,7 @@ export function withScratchSync<T>(prefix: string, body: (directory: string) => 
   try {
     return body(directory);
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    removeScratch(directory);
   }
 }
 

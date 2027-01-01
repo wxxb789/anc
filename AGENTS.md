@@ -113,8 +113,10 @@ pnpm run preview        # astro preview over this repo's dist/ (not shipped CLI)
   packaged `build --release` require the exact `GITLEAKS_VERSION` from
   `scripts/scan-secrets.ts` on `PATH` (ordinary preview builds do not).
 - **Single merge gate:** run `pnpm run verify` before proposing a merge and
-  report the pass count. `.github/workflows/verify.yml` runs `pnpm run verify`
-  once, and `tests/verify.test.ts` parses that workflow with `yaml` and fails if
+  report the pass count. Locally it reuses cached passes and reruns only the
+  test files whose inputs changed; `pnpm run verify --full` runs everything.
+  `.github/workflows/verify.yml` runs `pnpm run verify --shard=i/n` once per
+  matrix shard, and `tests/verify.test.ts` parses that workflow with `yaml` and fails if
   a check is restated or a job/step can be disabled. Full gate matrix, manual
   checks, and asserted properties live in
   [`docs/agent-reference.md`](docs/agent-reference.md).

@@ -142,9 +142,15 @@ function forwardTermination(pid: number, platform: NodeJS.Platform): () => void 
 
 export function normalizeNewlines(text: string): string { return text.replaceAll('\r\n', '\n').replaceAll('\r', '\n'); }
 
-export function boundedLines(output: string, limit = 12): string[] {
+/**
+ * A failing check's output, cut to fit the report: the first lines say what ran
+ * and the last say why it failed (a test runner prints its failures and summary
+ * last), so both ends are kept and the middle is elided.
+ */
+export function boundedLines(output: string, head = 6, tail = 40): string[] {
   const lines = normalizeNewlines(output).split('\n').map((l) => l.trimEnd()).filter((l) => l.trim().length > 0);
-  return lines.length <= limit ? lines : [...lines.slice(0, limit), `... ${lines.length - limit} more lines`];
+  if (lines.length <= head + tail) return lines;
+  return [...lines.slice(0, head), `... ${lines.length - head - tail} more lines`, ...lines.slice(-tail)];
 }
 
 function resolveInvocation(options: CommandOptions): { invocation: Invocation; env: NodeJS.ProcessEnv } {

@@ -1,5 +1,6 @@
 /**
- * Hold the `dist/` lock for the whole suite run.
+ * Hold the `dist/` lock for the whole suite run, and own the scratch root that
+ * `setup-state-directory.ts` creates each file's state directory under.
  *
  * `globalSetup` rather than `setupFiles`: setup files run once *per worker*, and
  * `isolate: true` gives every test file its own worker — so a lock taken there
@@ -11,8 +12,26 @@
  * rather than a second output directory.
  */
 
-import { lockDist } from '../scripts/dist-lock.ts';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { LOCK_HELD_VARIABLE, lockDist } from '../scripts/dist-lock.ts';
 
 export default async function setup(): Promise<() => void> {
-  return lockDist('the test suite');
+  // The runner holds the lock from before its build until this suite exits.
+  // Deleted either way, so no worker inherits a claim to a lock it does not hold.
+  const held = process.env[LOCK_HELD_VARIABLE] === '1';
+  delete process.env[LOCK_HELD_VARIABLE];
+  const release = held ? () => {} : await lockDist('the test suite');
+  // Workers are spawned after this returns, so they inherit the variable.
+  const stateRoot = mkdtempSync(join(tmpdir(), 'publish-suite-state-'));
+  process.env['ANC_SUITE_STATE_ROOT'] = stateRoot;
+  return () => {
+    try {
+      rmSync(stateRoot, { recursive: true, force: true, maxRetries: 5 });
+    } finally {
+      release();
+    }
+  };
 }

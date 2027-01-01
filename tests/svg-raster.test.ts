@@ -4,10 +4,6 @@
  * CSS URL/escape checks, font coverage, and unsupported-file classification.
  */
 
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import sharp from 'sharp';
@@ -18,15 +14,11 @@ import { inspectPresentationAttribute, inspectStyleAttribute, inspectStyleSheet 
 import { inspectSvg, requiredCharacters } from '../src/lib/svg-policy.ts';
 import { prepareSvg } from '../src/lib/svg-render.ts';
 import type { SvgRefusalReason } from '../src/lib/svg-refusal.ts';
-import type { ContentArtifact } from '../src/lib/schema.ts';
-import { discover, resolveCorpusLinks, writeArtifact } from '../scripts/markdown-to-artifact.ts';
-import type { BuildFailure } from '../scripts/write-report.ts';
-import { withScratch, writeBytes, writeText } from './support/scratch.ts';
+import { expectMediaRefusal, produceMedia, sha256Hex, withMediaWorkspace } from './support/media-pipeline.ts';
+import { BENIGN_SIZES, svgFixture, svgFixtureNames } from './support/media-svg.ts';
+import { writeBytes } from './support/scratch.ts';
 
-const FIXTURE_ROOT = fileURLToPath(new URL('./fixtures/svg/', import.meta.url));
-const fixture = (directory: 'benign' | 'hostile', name: string): Buffer =>
-  readFileSync(join(FIXTURE_ROOT, directory, name));
-const BENIGN = readdirSync(join(FIXTURE_ROOT, 'benign')).sort();
+const BENIGN = svgFixtureNames('benign');
 
 const HOSTILE: Readonly<Record<string, SvgRefusalReason>> = {
   'doctype.svg': 'svg-doctype',
@@ -70,116 +62,74 @@ const HOSTILE: Readonly<Record<string, SvgRefusalReason>> = {
   'xml-base.svg': 'svg-external',
 };
 
-const EXPECTED: Readonly<Record<string, { readonly css: readonly [number, number]; readonly pixel: readonly [number, number] }>> = {
-  'arrow-labels.svg': { css: [560, 220], pixel: [1120, 440] },
-  'cjk-text.svg': { css: [560, 240], pixel: [1120, 480] },
-  'clip-paths.svg': { css: [560, 320], pixel: [1120, 640] },
-  'explicit-size.svg': { css: [640, 320], pixel: [1280, 640] },
-  'filters.svg': { css: [640, 300], pixel: [1280, 600] },
-  'gradients.svg': { css: [600, 300], pixel: [1200, 600] },
-  'latin-text.svg': { css: [520, 200], pixel: [1040, 400] },
-  'line-art.svg': { css: [480, 240], pixel: [960, 480] },
-  'lighting.svg': { css: [400, 240], pixel: [800, 480] },
-  'masks.svg': { css: [600, 300], pixel: [1200, 600] },
-  'physical-mm.svg': { css: [378, 189], pixel: [755, 377] },
-  'shared.svg': { css: [360, 160], pixel: [720, 320] },
-  'small-text.svg': { css: [320, 140], pixel: [640, 280] },
-  'stylesheet.svg': { css: [480, 240], pixel: [960, 480] },
-  'symbols.svg': { css: [420, 120], pixel: [840, 240] },
-  'transparent.svg': { css: [320, 320], pixel: [640, 640] },
-  'viewbox-only.svg': { css: [720, 340], pixel: [1440, 680] },
-};
+const UTF16 = Buffer.concat([
+  Buffer.from([0xff, 0xfe]),
+  Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="#8ad884"/></svg>', 'utf16le'),
+]);
 
-interface SvgWorkspace {
-  readonly content: string;
-  readonly out: string;
+/** The policy's refusal of a document, or the renderer's when the policy lets it through. */
+async function refusalOfDocument(name: string, bytes: Buffer): Promise<{ reason: string; detail: string }> {
+  const inspection = inspectSvg(bytes);
+  if (!inspection.ok) return inspection.refusal;
+  const rendered = await prepareSvg(bytes);
+  if (rendered.ok) return assert.fail(`${name}: policy and renderer accepted a hostile document`);
+  assert.ok(rendered.detail !== undefined, `${name}: renderer refused without private detail`);
+  return { reason: rendered.reason, detail: rendered.detail };
 }
 
-async function withSvgWorkspace<T>(prefix: string, body: (ws: SvgWorkspace) => Promise<T>): Promise<T> {
-  return withScratch(prefix, async (root) => {
-    const content = join(root, 'content');
-    const out = join(root, 'out');
-    mkdirSync(content, { recursive: true });
-    mkdirSync(out, { recursive: true });
-    return body({ content, out });
-  });
-}
+test('every hostile document is refused with its own reason, and authorization precedes parsing', async () => {
+  assert.deepEqual(Object.keys(HOSTILE).sort(), svgFixtureNames('hostile'));
 
-async function produce(ws: SvgWorkspace, exclude: string[] = []): Promise<{
-  readonly artifact: ContentArtifact;
-  readonly staged: ReadonlyMap<string, Buffer>;
-  readonly markdown: ReadonlyMap<string, string>;
-}> {
-  const discovery = await discover(ws.content, { exclude });
-  await resolveCorpusLinks(discovery);
-  const destination = join(ws.out, 'content.json');
-  await writeArtifact(discovery, destination, { includeEdges: false });
-  const artifact = JSON.parse(readFileSync(destination, 'utf8')) as ContentArtifact;
-  const staged = new Map<string, Buffer>();
-  const assetsDir = join(ws.out, 'assets');
-  if (existsSync(assetsDir)) {
-    for (const name of readdirSync(assetsDir)) staged.set(name, readFileSync(join(assetsDir, name)));
+  const privateDetails: string[] = [];
+  const expected: { name: string; line: string }[] = [];
+  for (const [name, reason] of Object.entries(HOSTILE)) {
+    const refusal = await refusalOfDocument(name, svgFixture('hostile', name));
+    assert.equal(refusal.reason, reason, `${name}: ${refusal.detail}`);
+    privateDetails.push(refusal.detail);
+    expected.push({ name, line: `(${reason}: ${refusal.detail})` });
   }
-  return { artifact, staged, markdown: new Map(discovery.entries.map((e) => [e.slug, e.markdown])) };
-}
+  // A hostile document that is excluded is never parsed; UTF-16 is unsupported, not parsed.
+  expected.push({ name: 'excluded.svg', line: '(excluded)' }, { name: 'utf16.svg', line: '(unsupported)' });
+  assert.equal(looksLikeSvg(UTF16), false);
+  assert.equal(inspectSvg(UTF16).ok, false);
 
-async function refusalFrom(ws: SvgWorkspace, exclude: string[] = []): Promise<BuildFailure> {
-  try {
-    await produce(ws, exclude);
-  } catch (error) {
-    assert.equal((error as BuildFailure).name, 'BuildFailure', `not a BuildFailure: ${String(error)}`);
-    return error as BuildFailure;
-  }
-  return assert.fail('the producer accepted an SVG it must refuse');
-}
+  const files: Record<string, string | Uint8Array> = {
+    'assets/excluded.svg': svgFixture('hostile', 'script.svg'),
+    'assets/utf16.svg': UTF16,
+  };
+  for (const name of Object.keys(HOSTILE)) files[`assets/${name}`] = svgFixture('hostile', name);
+  for (const { name } of expected) files[`${name.replace('.svg', '')}-note.md`] = `# Page\n\n![diagram](assets/${name})\n`;
 
-function digestOf(bytes: Uint8Array): string {
-  return createHash('sha256').update(bytes).digest('hex');
-}
-
-test('every hostile fixture is refused by the policy with its own reason', async () => {
-  assert.deepEqual(Object.keys(HOSTILE).sort(), readdirSync(join(FIXTURE_ROOT, 'hostile')).sort());
-
-  for (const [name, expectedReason] of Object.entries(HOSTILE)) {
-    const bytes = fixture('hostile', name);
-    const inspection = inspectSvg(bytes);
-    let refusalReason: string;
-    let privateDetail: string;
-    if (inspection.ok) {
-      const rendered = await prepareSvg(bytes);
-      if (rendered.ok) assert.fail(`${name}: policy accepted a hostile document`);
-      assert.ok(rendered.detail !== undefined, `${name}: renderer refused without private detail`);
-      refusalReason = rendered.reason;
-      privateDetail = rendered.detail;
-    } else {
-      refusalReason = inspection.refusal.reason;
-      privateDetail = inspection.refusal.detail;
+  await withMediaWorkspace('svg-hostile-', files, async (workspace) => {
+    const failure = await expectMediaRefusal(workspace, ['assets/excluded.svg']);
+    const lines = failure.detail.split('\n');
+    assert.equal(lines.length, expected.length, failure.detail);
+    for (const { name, line } of expected) {
+      const reported = lines.find((candidate) => candidate.startsWith(`${name.replace('.svg', '')}-note.md:`));
+      assert.ok(reported?.includes(line), `${name}: expected ${line}, got ${reported}`);
     }
-    assert.equal(refusalReason, expectedReason, `${name}: expected ${expectedReason}, got ${refusalReason} — ${privateDetail}`);
-
-    await withSvgWorkspace(`svg-hostile-${name.replace(/[^a-z]+/gi, '-')}-`, async (ws) => {
-      writeBytes(ws.content, `assets/${name}`, bytes);
-      writeText(ws.content, 'gallery.md', `# Page\n\n![diagram](assets/${name})\n`);
-      const failure = await refusalFrom(ws);
-      assert.match(failure.detail, new RegExp(`\\(${expectedReason}(?::|\\()`), `${name}: ${failure.detail}`);
-      assert.ok(!failure.message.includes(privateDetail), `${name}: public message leaked private detail`);
-    });
-  }
+    for (const detail of privateDetails) assert.ok(!failure.message.includes(detail), `public message leaked ${detail}`);
+    assert.ok(!failure.message.includes('U+'), failure.message);
+  });
 });
 
-test('every benign fixture publishes one WebP at its declared layout size', async () => {
-  assert.deepEqual(Object.keys(EXPECTED).sort(), BENIGN);
+test('every benign fixture publishes one deterministic WebP at its declared layout size', async () => {
+  assert.deepEqual(Object.keys(BENIGN_SIZES).map((stem) => `${stem}.svg`).sort(), BENIGN);
 
-  await withSvgWorkspace('svg-benign-', async (ws) => {
-    for (const name of BENIGN) writeBytes(ws.content, `assets/${name}`, fixture('benign', name));
-    writeText(ws.content, 'gallery.md', ['# Gallery', '', ...BENIGN.map((n) => `![${n}](assets/${n})`), ''].join('\n'));
+  const files: Record<string, string | Uint8Array> = {
+    'gallery.md': ['# Gallery', '', ...BENIGN.map((n) => `![${n}](assets/${n})`), ''].join('\n'),
+  };
+  for (const name of BENIGN) files[`assets/${name}`] = svgFixture('benign', name);
 
-    const produced = await produce(ws);
+  await withMediaWorkspace('svg-benign-', files, async (workspace) => {
+    const produced = await produceMedia(workspace);
     const assets = produced.artifact.assets ?? [];
     assert.equal(assets.length, BENIGN.length);
+    // A second clean render of every document, side by side in sharp's thread pool.
+    const again = await Promise.all(BENIGN.map((name) => prepareSvg(svgFixture('benign', name))));
 
     for (const name of BENIGN) {
-      const expectation = EXPECTED[name]!;
+      const expectation = BENIGN_SIZES[name.replace('.svg', '')]!;
       const url = new RegExp(`!\\[${name}\\]\\((/[^)]+)\\)`).exec(produced.markdown.get('gallery')!)?.[1];
       assert.ok(url, `${name}: no published URL`);
       const declaration = assets.find((asset) => asset.url === url);
@@ -189,38 +139,17 @@ test('every benign fixture publishes one WebP at its declared layout size', asyn
 
       const staged = produced.staged.get(`${parsed.digest}-${parsed.fileName}`);
       assert.ok(staged, `${name}: declared asset not staged`);
-      assert.equal(parsed.digest, digestOf(staged), `${name}: digest mismatch`);
+      assert.equal(parsed.digest, sha256Hex(staged), `${name}: digest mismatch`);
       assert.equal(sniffImageFormat(staged), 'webp');
-      assert.equal(staged.subarray(8, 12).toString('latin1'), 'WEBP');
-      assert.equal(declaration.width, expectation.css[0]);
-      assert.equal(declaration.height, expectation.css[1]);
+      assert.deepEqual([declaration.width, declaration.height], expectation.css, name);
+      assert.deepEqual(imageDimensions(staged, 'webp'), { width: expectation.pixels[0], height: expectation.pixels[1] }, name);
 
-      const emitted = imageDimensions(staged, 'webp');
-      assert.deepEqual(emitted, { width: expectation.pixel[0], height: expectation.pixel[1] }, name);
-      const cssAspect = expectation.css[0] / expectation.css[1];
-      const pixelAspect = emitted!.width / emitted!.height;
-      assert.ok(Math.abs(pixelAspect - cssAspect) / cssAspect < 0.01, `${name}: aspect ratio drift`);
+      const second = again[BENIGN.indexOf(name)]!;
+      assert.ok(second.ok && staged.equals(second.image.bytes), `${name}: two renders disagreed`);
     }
 
     const serialized = JSON.stringify(produced.artifact);
-    for (const asset of assets) assert.ok(!asset.url.endsWith('.svg'), `published .svg URL: ${asset.url}`);
     for (const name of BENIGN) assert.ok(!serialized.includes(`assets/${name}`), `${name}: source path leaked`);
-  });
-});
-
-test('an SVG is authorized before its bytes are parsed', async () => {
-  await withSvgWorkspace('svg-authorized-', async (ws) => {
-    writeBytes(ws.content, 'assets/script.svg', fixture('hostile', 'script.svg'));
-    writeText(ws.content, 'gallery.md', '# Page\n\n![hidden](assets/script.svg)\n');
-    assert.match((await refusalFrom(ws, ['assets/script.svg'])).detail, /\(excluded\)/);
-  });
-  await withSvgWorkspace('svg-missing-target-', async (ws) => {
-    writeText(ws.content, 'gallery.md', '# Page\n\n![absent](assets/absent.svg)\n');
-    assert.match((await refusalFrom(ws)).detail, /\(missing\)/);
-  });
-  await withSvgWorkspace('svg-outside-target-', async (ws) => {
-    writeText(ws.content, 'gallery.md', '# Page\n\n![outside](../../outside.svg)\n');
-    assert.match((await refusalFrom(ws)).detail, /\(outside\)/);
   });
 });
 
@@ -299,39 +228,32 @@ test('Unicode format characters are not required glyphs', () => {
 });
 
 test('the same SVG referenced twice publishes one asset, and editing it rebinds', async () => {
-  await withSvgWorkspace('svg-dedupe-', async (ws) => {
-    writeBytes(ws.content, 'assets/shared.svg', fixture('benign', 'shared.svg'));
-    writeText(ws.content, 'a.md', '# A\n\n![one](assets/shared.svg)\n');
-    writeText(ws.content, 'b.md', '# B\n\nAgain ![two](assets/shared.svg)\n');
-    writeText(ws.content, 'c.md', '# C\n\nAn Obsidian embed: ![[assets/shared.svg]]\n');
+  const shared = svgFixture('benign', 'shared.svg');
+  await withMediaWorkspace(
+    'svg-dedupe-',
+    {
+      'assets/shared.svg': shared,
+      'a.md': '# A\n\n![one](assets/shared.svg)\n',
+      'b.md': '# B\n\nAgain ![two](assets/shared.svg)\n',
+      'c.md': '# C\n\nAn Obsidian embed: ![[assets/shared.svg]]\n',
+    },
+    async (workspace) => {
+      const first = await produceMedia(workspace);
+      const assets = first.artifact.assets ?? [];
+      assert.equal(assets.length, 1);
+      assert.equal(first.staged.size, 1);
+      const firstUrl = assets[0]!.url;
+      for (const slug of ['a', 'b', 'c']) assert.ok(first.markdown.get(slug)!.includes(`](${firstUrl})`), slug);
 
-    const first = await produce(ws);
-    const assets = first.artifact.assets ?? [];
-    assert.equal(assets.length, 1);
-    assert.equal(first.staged.size, 1);
-    const firstUrl = assets[0]!.url;
-    for (const slug of ['a', 'b', 'c']) {
-      assert.match(first.markdown.get(slug)!, new RegExp(`\\]\\(${firstUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)`));
-    }
-
-    writeBytes(ws.content, 'assets/shared.svg', Buffer.from(fixture('benign', 'shared.svg').toString('utf8').replace('#86c8e6', '#f08c8c')));
-    const second = await produce(ws);
-    const editedAssets = second.artifact.assets ?? [];
-    assert.equal(editedAssets.length, 1);
-    assert.notEqual(editedAssets[0]!.url, firstUrl);
-    assert.ok(!second.staged.has(firstUrl.slice(firstUrl.lastIndexOf('/') + 1)));
-  });
-});
-
-test('two clean renders of one document emit identical bytes', async () => {
-  for (const name of BENIGN) {
-    const bytes = fixture('benign', name);
-    const first = await prepareSvg(bytes);
-    const second = await prepareSvg(bytes);
-    if (!first.ok || !second.ok) assert.fail(`${name}: render failed`);
-    assert.deepEqual(first.image.bytes, second.image.bytes, name);
-    assert.deepEqual(first.image.dimensions, second.image.dimensions, name);
-  }
+      writeBytes(workspace.content, 'assets/shared.svg', Buffer.from(shared.toString('utf8').replace('#86c8e6', '#f08c8c')));
+      const second = await produceMedia(workspace);
+      const editedAssets = second.artifact.assets ?? [];
+      assert.equal(editedAssets.length, 1);
+      assert.notEqual(editedAssets[0]!.url, firstUrl);
+      assert.ok(!second.staged.has(firstUrl.slice(firstUrl.lastIndexOf('/') + 1)), 'the stale asset stayed staged');
+      assert.ok(second.markdown.get('a')!.includes(editedAssets[0]!.url));
+    },
+  );
 });
 
 test('the CSS checker reads escaped URLs as the parser decodes them', () => {
@@ -349,14 +271,14 @@ test('the CSS checker reads escaped URLs as the parser decodes them', () => {
   assert.equal(inspectPresentationAttribute('filter', 'url(../outside.svg#f)')?.reason, 'svg-external');
   assert.equal(inspectStyleSheet('rect { fill: url("data:image/png;base64,AAAA"); }')?.reason, 'svg-data');
 
-  const inspection = inspectSvg(fixture('hostile', 'network.svg'));
+  const inspection = inspectSvg(svgFixture('hostile', 'network.svg'));
   if (inspection.ok) assert.fail('accepted network reference');
   assert.match(inspection.refusal.detail, /image@href|use@xlink:href/);
 });
 
 test('CJK and small Latin text are rendered as ink, not as a blank or a hex box', async () => {
   for (const name of ['cjk-text.svg', 'small-text.svg', 'latin-text.svg']) {
-    const result = await prepareSvg(fixture('benign', name));
+    const result = await prepareSvg(svgFixture('benign', name));
     if (!result.ok) assert.fail(`${name}: ${result.reason} ${result.detail ?? ''}`);
     const { data, info } = await sharp(result.image.bytes).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
     let dark = 0;
@@ -374,18 +296,6 @@ test('CJK and small Latin text are rendered as ink, not as a blank or a hex box'
   assert.ok(covered.fonts > 0);
 });
 
-test('an ink count cannot distinguish a hex box from a glyph', async () => {
-  assert.ok(missingCodePoints([0x10fffd]).missing.length > 0, 'host covers U+10FFFD');
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="80"><text x="8" y="48" font-size="24">&#x10fffd;</text></svg>`;
-  const { data, info } = await sharp(Buffer.from(svg), { density: 144 }).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-  let dark = 0;
-  for (let i = 0; i < data.length; i += info.channels) {
-    if ((info.channels === 4 ? data[i + 3]! : 255) === 0) continue;
-    if (0.2126 * data[i]! + 0.7152 * data[i + 1]! + 0.0722 * data[i + 2]! < 80) dark += 1;
-  }
-  assert.ok(dark > 0, 'tofu control drew no ink');
-});
-
 test('a document using a code point the host cannot draw fails with its own diagnostic', async () => {
   const missing = missingCodePoints([0x10fffd, 0x10fffe, 0x10ffff]).missing;
   assert.ok(missing.length > 0, 'host covers all candidate code points');
@@ -394,38 +304,11 @@ test('a document using a code point the host cannot draw fails with its own diag
   if (result.ok) assert.fail('accepted undrawable text');
   assert.equal(result.reason, 'svg-font');
   assert.match(result.detail ?? '', /no installed font covers U\+[0-9A-F]+/i);
-
-  await withSvgWorkspace('svg-font-', async (ws) => {
-    writeBytes(ws.content, 'assets/unknown.svg', Buffer.from(svg));
-    writeText(ws.content, 'gallery.md', '# Page\n\n![label](assets/unknown.svg)\n');
-    const failure = await refusalFrom(ws);
-    assert.match(failure.detail, /svg-font: no installed font covers/);
-    assert.ok(!failure.message.includes('U+'));
-  });
 });
 
-test('a UTF-16 document is reported unsupported, not parsed', async () => {
-  const bytes = Buffer.concat([
-    Buffer.from([0xff, 0xfe]),
-    Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="#8ad884"/></svg>', 'utf16le'),
-  ]);
-  assert.equal(looksLikeSvg(bytes), false);
-  assert.equal(inspectSvg(bytes).ok, false);
-  await withSvgWorkspace('svg-utf16-', async (ws) => {
-    writeBytes(ws.content, 'assets/vector.svg', bytes);
-    writeText(ws.content, 'gallery.md', '# Page\n\n![utf16](assets/vector.svg)\n');
-    assert.match((await refusalFrom(ws)).detail, /\(unsupported\)/);
-  });
-});
-
-test('a malformed document that is not recognisably SVG is still an unsupported file', async () => {
+test('prose named like a picture is recognised as neither SVG nor a raster', () => {
   const bytes = Buffer.from('this is prose, not pixels\n');
   assert.equal(looksLikeSvg(bytes), false);
   assert.equal(inspectSvg(bytes).ok, false);
   assert.equal(sniffImageFormat(bytes), undefined);
-  await withSvgWorkspace('svg-unsupported-', async (ws) => {
-    writeBytes(ws.content, 'assets/vector.svg', bytes);
-    writeText(ws.content, 'gallery.md', '# Page\n\n![prose](assets/vector.svg)\n');
-    assert.match((await refusalFrom(ws)).detail, /\(unsupported\)/);
-  });
 });

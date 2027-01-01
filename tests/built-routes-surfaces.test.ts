@@ -21,7 +21,6 @@ import {
   collectionRoute,
   noteRoute,
   noteSlugFromPath,
-  noteTimestamp,
   recentFirst,
   tagFacets,
   tagRoute,
@@ -43,6 +42,18 @@ import {
   requireMultiEntry,
   shippedScripts,
 } from './support/built-routes.ts';
+
+const rendered = new Map<string, ReturnType<typeof renderMarkdown>>();
+
+/** The renderer's own answer for one note's body, computed once. */
+function renderNote(slug: string): ReturnType<typeof renderMarkdown> {
+  let result = rendered.get(slug);
+  if (result === undefined) {
+    const entry = getEntry(slug)!;
+    rendered.set(slug, (result = renderMarkdown(entry.markdown, { pageTitle: entry.title, publishedAssets })));
+  }
+  return result;
+}
 
 // --- Page anatomy -------------------------------------------------------------
 
@@ -221,8 +232,7 @@ test('the table of contents is server-rendered, nested, and complete', async () 
     ]);
 
   for (const { slug, html } of notePages()) {
-    const entry = getEntry(slug)!;
-    const { toc } = await renderMarkdown(entry.markdown, { pageTitle: entry.title, publishedAssets });
+    const { toc } = await renderNote(slug);
     const rendered = /<nav class="toc"[\s\S]*?<\/nav>/.exec(html)?.[0];
 
     if (toc.length === 0) {
@@ -253,8 +263,7 @@ test('the code stylesheet is linked only by pages that contain a code fence', as
   let gated = 0;
   let highlighted = 0;
   for (const { slug, html } of notePages()) {
-    const entry = getEntry(slug)!;
-    const { hasCode } = await renderMarkdown(entry.markdown, { pageTitle: entry.title, publishedAssets });
+    const { hasCode } = await renderNote(slug);
     const linked = /<link\b[^>]*href="\/_astro\/code\.[^"]*\.css"/.test(html);
     assert.equal(linked, hasCode, `${slug}: hasCode=${hasCode} disagrees with code stylesheet link`);
 
@@ -306,22 +315,6 @@ test('the note grid renders one card per entry, with more than one', (context) =
   for (const entry of entries) {
     assert.ok(html.includes(`href="${noteRoute(entry.slug)}"`), `the home listing omits "${entry.slug}"`);
   }
-});
-
-test('the backlinks aside renders every incoming link, and only those', (context) => {
-  requireMultiEntry(context);
-  const hub = [...entries].sort((a, b) => b.backlinks.length - a.backlinks.length)[0]!;
-  assert.ok(hub.backlinks.length > 1, 'no entry has more than one backlink to check');
-  const aside = relationSection(readNoteHtml(hub.slug), 'backlinks');
-  assert.ok(aside, `${hub.slug}: has ${hub.backlinks.length} backlinks but rendered no aside`);
-  assert.deepEqual(linkedSlugs(aside).sort(), [...hub.backlinks].sort(), 'the aside is not the exact backlink set');
-
-  const orphan = entries.find((entry) => entry.backlinks.length === 0);
-  assert.ok(orphan, 'the corpus has no orphan to check the empty case against');
-  const orphanSection = relationSection(readNoteHtml(orphan.slug), 'backlinks');
-  assert.ok(orphanSection, `${orphan.slug}: rendered no backlinks section at all`);
-  assert.match(orphanSection, /class="empty-state"/, `${orphan.slug}: has no backlinks and no empty state`);
-  assert.doesNotMatch(orphanSection, /href="\/notes\//, `${orphan.slug}: an empty section still links a note`);
 });
 
 test('the related list is the derivation, in the derivation s order', (context) => {
@@ -451,28 +444,6 @@ test('/recent/ renders in the model s order, most recently updated first', (cont
   assert.ok(rendered.length > 1, 'an ordering of one note is not an ordering');
   assert.notDeepEqual(rendered, [...rendered].sort(), '/recent/ is in slug order, so dates were not applied');
 
-  const undatedAt = expected.findIndex((slug) => noteTimestamp(getEntry(slug)!) === undefined);
-  assert.ok(undatedAt > 0, 'the corpus has no dated/undated boundary to check');
-  const tail = expected.slice(undatedAt);
-  assert.ok(tail.length > 1, 'the undated tail has nothing to order');
-  assert.deepEqual(tail, [...tail].sort(), 'undated notes are not in slug order');
-  for (const slug of expected.slice(0, undatedAt)) {
-    assert.notEqual(noteTimestamp(getEntry(slug)!), undefined, 'an undated note sorted above a dated one');
-  }
-});
-
-test('both document languages reach the built pages', (context) => {
-  requireMultiEntry(context);
-  const langs = new Set(entries.map((entry) => /<html[^>]*\slang="([^"]+)"/.exec(readNoteHtml(entry.slug))?.[1]));
-  assert.ok(langs.size > 1, `every note page declared the same language: ${[...langs].join(', ')}`);
-  for (const entry of entries) {
-    if (entry.language === undefined) continue;
-    assert.match(
-      readNoteHtml(entry.slug),
-      new RegExp(`<html[^>]*\\slang="${entry.language}"`),
-      `${entry.slug}: does not declare its own language`,
-    );
-  }
 });
 
 // --- Explorer rail ------------------------------------------------------------

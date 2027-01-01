@@ -10,7 +10,7 @@
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
 
-import { runCommand } from './process.ts';
+import { gitLsFiles, type GitListOptions } from './git.ts';
 
 export const MAX_SOURCE_LOC = 1000;
 
@@ -96,31 +96,14 @@ export function countLines(content: string): number {
  */
 export async function findSourceLocViolations(
   root: string,
-  options: {
-    readonly maxLines?: number;
-    readonly env?: NodeJS.ProcessEnv;
-    readonly timeoutMs?: number;
-    readonly maxOutputBytes?: number;
-  } = {},
+  options: GitListOptions & { readonly maxLines?: number } = {},
 ): Promise<SourceLocScan> {
   const maxLines = options.maxLines ?? MAX_SOURCE_LOC;
-  const outcome = await runCommand({
-    command: ['git', 'ls-files', '-z'],
-    cwd: root,
-    timeoutMs: options.timeoutMs ?? 60_000,
-    env: options.env,
-    maxOutputBytes: options.maxOutputBytes ?? Number.POSITIVE_INFINITY,
-  });
-  if (outcome.timedOut) throw new Error('git ls-files -z timed out');
-  if (outcome.truncated) throw new Error('git ls-files -z output was truncated; refusing incomplete scan');
-  if (outcome.status !== 0) {
-    const reason = outcome.output.split('\n').find((line) => line.trim().length > 0) ?? 'no output';
-    throw new Error(`git ls-files -z exited ${outcome.status ?? 'none'}: ${reason}`);
-  }
+  const output = await gitLsFiles(root, ['-z'], options);
 
   const violations: string[] = [];
   let filesScanned = 0;
-  for (const repoPath of outcome.output.split('\0')) {
+  for (const repoPath of output.split('\0')) {
     if (repoPath.length === 0) continue;
     if (isExcludedSourcePath(repoPath)) continue;
     const fullPath = join(root, repoPath);

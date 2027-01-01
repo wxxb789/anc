@@ -41,7 +41,6 @@ import {
   AVIF_PRIMARY_IN_IDAT_METHOD_2,
   AVIF_PRIMARY_IN_IDAT_NO_CONTAINER,
   AVIF_PRIMARY_IN_IDAT_OVERRUN,
-  GIF_ANIMATED,
   JPEG,
   ORIENTED_JPEG,
   ORIENTED_PNG,
@@ -249,11 +248,6 @@ test('a JPEG photograph becomes a smaller lossy WebP, with no source metadata', 
   assert.equal(imageMimeType(image.format), 'image/webp', 'the MIME type would disagree with the bytes');
   assert.deepEqual(image.dimensions, { width: 640, height: 480 }, 'the emitted header lost the displayed size');
 
-  const metadata = await sharp(image.bytes).metadata();
-  assert.equal(metadata.exif, undefined, 'a transcoded photograph kept source EXIF');
-  assert.equal(metadata.orientation, undefined, 'a transcoded photograph kept an orientation tag');
-  assert.equal(metadata.icc, undefined, 'a transcoded photograph carries a profile the design says it strips');
-
   // Quality is a qualification property, not a production comparison: record the
   // measured PSNR for this representative photograph and require it stays above
   // the threshold the fixture review accepted.
@@ -297,23 +291,26 @@ test('a PNG whose lossless candidate is larger keeps the PNG container, stripped
   assert.deepEqual(image.dimensions, { width: 8, height: 8 });
 });
 
-test('existing WebP and AVIF keep their container and bitstream; metadata is removed', async () => {
-  for (const [bytes, format] of [
-    [WEBP_LOSSY, 'webp'],
-    [WEBP_LOSSLESS, 'webp'],
-    [WEBP_ANIMATED, 'webp'],
-    [AVIF, 'avif'],
-  ] as const) {
-    const image = accepted(await prepareImage(Buffer.from(bytes), format));
-    assert.equal(image.transcoded, false, `${format} was re-encoded`);
-    assert.equal(image.format, format);
-    assert.ok(image.bytes.equals(Buffer.from(bytes)), `${format} was not byte-identical`);
-  }
+// Every row that must keep its container and its exact bytes.
+test.for([
+  ['lossy WebP', 'webp', () => Buffer.from(WEBP_LOSSY), 1],
+  ['lossless WebP', 'webp', () => Buffer.from(WEBP_LOSSLESS), 1],
+  ['animated WebP', 'webp', () => Buffer.from(WEBP_ANIMATED), 3],
+  ['animated GIF', 'gif', animatedGif, 3],
+  ['AVIF', 'avif', () => Buffer.from(AVIF), 1],
+  ['AVIF with its primary item in meta/idat', 'avif', () => Buffer.from(AVIF_PRIMARY_IN_IDAT), 1],
+  ['APNG', 'png', animatedPngShape, 1],
+] as const)('%s is published byte-identically, never re-encoded', async ([, format, make, pages]) => {
+  const source = await make();
+  assert.equal((await sharp(source).metadata()).pages ?? 1, pages, 'the fixture lost its frames');
+  const image = accepted(await prepareImage(source, format));
+  assert.equal(image.transcoded, false);
+  assert.equal(image.format, format);
+  assert.ok(image.bytes.equals(source), 'the source bytes changed');
+});
 
-  // Metadata is the exception to "unchanged": an oriented WebP is rewritten
-  // into the same container with its EXIF removed and its displayed pixels
-  // preserved. The fixture is 8×6 coded with Orientation 6, so the published
-  // header must describe the 6×8 image a reader actually saw.
+test('an oriented WebP is rewritten upright in the same container, without its EXIF', async () => {
+  // Coded 8x6 with Orientation 6, so the header must describe the 6x8 a reader saw.
   const oriented = accepted(await prepareImage(Buffer.from(ORIENTED_WEBP), 'webp'));
   const metadata = await sharp(oriented.bytes).metadata();
   assert.equal(metadata.exif, undefined, 'a passthrough WebP kept its EXIF block');
@@ -323,39 +320,6 @@ test('existing WebP and AVIF keep their container and bitstream; metadata is rem
   const published = await displayedRgba(oriented.bytes);
   assert.equal(original.length, published.length);
   assert.ok(psnr(original, published) > 32, 'the rotated passthrough WebP does not match the displayed source');
-});
-
-test('animated GIF and WebP are published unchanged, frames and timing intact', async () => {
-  const sources: readonly (readonly [string, Buffer])[] = [
-    ['gif', await animatedGif()],
-    ['webp', Buffer.from(WEBP_ANIMATED)],
-  ];
-  for (const [format, source] of sources) {
-    const before = await sharp(source).metadata();
-    assert.ok((before.pages ?? 1) > 1, `${format}: the generated fixture is no longer animated`);
-    const image = accepted(await prepareImage(source, format as 'gif' | 'webp'));
-    assert.equal(image.transcoded, false, `${format}: an animated source was re-encoded`);
-    assert.ok(image.bytes.equals(source), `${format}: an animated source changed bytes`);
-    const after = await sharp(image.bytes).metadata();
-    assert.equal(after.pages, before.pages, `${format}: the frame count changed`);
-    assert.deepEqual(after.delay, before.delay, `${format}: frame timing changed`);
-    assert.equal(after.loop, before.loop, `${format}: the loop count changed`);
-  }
-});
-
-test('an animated PNG is preserved rather than flattened to one frame', async () => {
-  const source = animatedPngShape();
-  const image = accepted(await prepareImage(source, 'png'));
-  assert.equal(image.transcoded, false, 'an APNG was converted to a still WebP');
-  assert.ok(image.bytes.equals(source), 'the APNG bytes changed');
-});
-
-test('every intact supported container passes the structural completeness gate', () => {
-  assert.doesNotThrow(() => assertCompleteContainer('png', Buffer.from(PNG_UNICODE)));
-  assert.doesNotThrow(() => assertCompleteContainer('jpeg', Buffer.from(JPEG)));
-  assert.doesNotThrow(() => assertCompleteContainer('gif', Buffer.from(GIF_ANIMATED), { pages: 3 }));
-  assert.doesNotThrow(() => assertCompleteContainer('webp', Buffer.from(WEBP_LOSSY)));
-  assert.doesNotThrow(() => assertCompleteContainer('avif', Buffer.from(AVIF)));
 });
 
 test('progressive JPEGs with multiple scans are accepted, truncated ones are corrupt', async () => {
@@ -398,11 +362,6 @@ test('an AVIF primary item in meta/idat is accepted; overrun and no-container ar
     assert.deepEqual([metadata.width, metadata.height], [8, 6], `${name}: decoded dimensions changed`);
     assert.doesNotThrow(() => assertCompleteContainer('avif', bytes), `${name}: the gate rejected a valid AVIF`);
   }
-
-  const image = accepted(await prepareImage(relocated, 'avif'));
-  assert.equal(image.transcoded, false, 'the method-1 AVIF was re-encoded');
-  assert.equal(image.format, 'avif');
-  assert.ok(image.bytes.equals(relocated), 'the method-1 AVIF was not published byte-identically');
 
   const refused: readonly (readonly [string, Buffer])[] = [
     ['extent past idat', Buffer.from(AVIF_PRIMARY_IN_IDAT_OVERRUN)],
@@ -596,32 +555,6 @@ test('an embedded non-sRGB profile is converted to sRGB before metadata is remov
   assert.ok(intendedDelta < 20, `the conversion lost the intended colour: max delta ${intendedDelta}`);
 });
 
-test('different sources that encode to the same bytes produce one candidate', async () => {
-  const pixels = await photograph(128, 96);
-  const first = await sharp(pixels).jpeg({ quality: 92 }).withExif({ IFD0: { Copyright: 'first author' } }).toBuffer();
-  const second = await sharp(pixels).jpeg({ quality: 92 }).withExif({ IFD0: { Copyright: 'second author' } }).toBuffer();
-  assert.ok(!first.equals(second), 'the two sources differ only in metadata, but are byte-identical');
-
-  const one = accepted(await prepareImage(first, 'jpeg'));
-  const two = accepted(await prepareImage(second, 'jpeg'));
-  assert.equal(one.transcoded, true);
-  assert.equal(two.transcoded, true);
-  assert.ok(one.bytes.equals(two.bytes), 'metadata-only source differences survived the transcode');
-});
-
-test('two preparations of unchanged bytes are byte-identical', async () => {
-  for (const [source, format] of [
-    [await photograph(96, 64), 'jpeg'],
-    [Buffer.from(PNG_TRANSPARENT), 'png'],
-    [Buffer.from(WEBP_ANIMATED), 'webp'],
-  ] as const) {
-    const first = accepted(await prepareImage(source, format));
-    const second = accepted(await prepareImage(source, format));
-    assert.ok(first.bytes.equals(second.bytes), `${format}: two preparations disagreed`);
-    assert.deepEqual(first.dimensions, second.dimensions, `${format}: two preparations declared different sizes`);
-  }
-});
-
 test('a declared huge frame fails on the decoded-pixel limit, bounded and fast', async () => {
   const bomb = declaredSizePng(50_000, 50_000);
   const started = performance.now();
@@ -651,7 +584,7 @@ test('the source-byte, total-animation and time limits are finite and enforced',
   assert.equal(animationLimited.ok, false, 'an animation above the total-pixel budget was accepted');
   if (!animationLimited.ok) assert.equal(animationLimited.reason, 'too-large');
 
-  const timed = await prepareImage(await photograph(1_600, 1_200), 'jpeg', withLimit({ encodeTimeoutMs: 1 }));
+  const timed = await prepareImage(await photograph(), 'jpeg', withLimit({ encodeTimeoutMs: 1 }));
   assert.equal(timed.ok, false, 'a 1 ms encode deadline did not stop the encode');
   if (!timed.ok) assert.equal(timed.reason, 'timeout');
 });

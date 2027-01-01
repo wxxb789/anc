@@ -4,15 +4,11 @@
  */
 
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { TAG_PAGE_SIZE, TAG_WINDOW_SIZE } from '../../src/lib/tag-browser-model.ts';
-import { buildAndServe, buildIn, removeWorkspace, serveDist, type ServedSite } from './browser-site.ts';
 
 export const SNAPSHOT = '65a6ea8ce3e2abd69f21f8e48dba0942f9b9b107afd48d782d4f116bb9f4e87e';
 export const WASM = '2ee8f3dab694532afc8840e07703127287662d08b74e6ff50491ce63f00d5752';
@@ -246,55 +242,4 @@ export function taggedCorpus(options: {
       `---\ntitle: "${options.titlePrefix} ${id}"\n${aliasLine}tags: [${options.tag}]\n---\n\n# ${options.titlePrefix} ${id}\n\nBody for ${options.titlePrefix.toLowerCase()} ${id}.\n`;
   }
   return files;
-}
-
-export function twoTagCorpus(): Record<string, string> {
-  return {
-    'first.md': '---\ntitle: First\ntags: [aaa]\n---\n\nFirst body.\n',
-    'second.md': '---\ntitle: Second\ntags: [bbb]\n---\n\nSecond body.\n',
-  };
-}
-
-/** Build and serve a corpus, run `body`, and always close and clean up. */
-export async function withBuiltSite<T>(
-  files: Record<string, string>,
-  body: (site: ServedSite) => Promise<T>,
-): Promise<T> {
-  const site = await buildAndServe(files);
-  try {
-    return await body(site);
-  } finally {
-    await site.close();
-    removeWorkspace(site.workspace);
-  }
-}
-
-/** Temporarily mutate a file in `dist/`, run `body`, and restore the original bytes. */
-export async function withFileMutation<T>(
-  filePath: string,
-  mutate: (original: string) => string,
-  body: () => Promise<T>,
-): Promise<T> {
-  const original = readFileSync(filePath, 'utf8');
-  writeFileSync(filePath, mutate(original));
-  try {
-    return await body();
-  } finally {
-    writeFileSync(filePath, original);
-  }
-}
-
-/** Build a site with a custom `publish.config.yaml` and run `--browser` against it. */
-export async function checkConfiguredSite(configYaml: string): Promise<CheckResult> {
-  const workspace = mkdtempSync(join(tmpdir(), 'anc-site-title-'));
-  mkdirSync(join(workspace, 'notes'), { recursive: true });
-  writeFileSync(join(workspace, 'notes', 'publish.config.yaml'), configYaml);
-  const built = buildIn(workspace, { 'note.md': '---\ntitle: Note\n---\n\nBody.\n' }, 'dist');
-  const site = await serveDist(built.dist);
-  try {
-    return await runCheck(site.origin, ['--browser']);
-  } finally {
-    await site.close();
-    removeWorkspace(workspace);
-  }
 }

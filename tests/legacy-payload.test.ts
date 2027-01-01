@@ -23,23 +23,18 @@
  * full 16-byte header: a bare substring test would false-positive on them.
  */
 
-import {
-  cpSync,
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
-import { basename, join, relative, sep } from 'node:path';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
 import { loadArtifact } from '../src/lib/artifact-source.ts';
 import { SQLITE_MAGIC } from '../scripts/snapshot-rows.ts';
+import { expectBuildFailure } from './support/cli.ts';
+import { copyDist } from './support/build-cache.ts';
+import { filesUnder } from './support/fs-tree.ts';
+import { useScratch } from './support/scratch.ts';
 import { assertOutputInventory } from '../scripts/verify-output-inventory.ts';
 import { BuildFailure } from '../scripts/write-report.ts';
 
@@ -79,30 +74,6 @@ const RELATION_AUTHORITY_KEYS = new Set(['outgoing', 'backlinks']);
  */
 const BOUND_SQLITE_PAYLOAD = /^data\/site\.[0-9a-f]{64}\.sqlite$/;
 const BOUND_WASM_MEMBER = /^wasm\/sqlite3\.[0-9a-f]{64}\.wasm$/;
-
-function posix(path: string): string {
-  return path.split(sep).join('/');
-}
-
-/**
- * Every file under `root`, relative and `/`-separated.
- *
- * The same walk shape as `scripts/verify-output-inventory.ts` uses, so the
- * names this gate checks are the names the inventory compares.
- */
-function filesUnder(root: string): string[] {
-  const files: string[] = [];
-  const pending = [root];
-  while (pending.length > 0) {
-    const directory = pending.pop()!;
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const path = join(directory, entry.name);
-      if (entry.isDirectory()) pending.push(path);
-      else files.push(posix(relative(root, path)));
-    }
-  }
-  return files.sort();
-}
 
 /** The legacy names a file list carries, at any depth, not only at the root. */
 function legacyNamed(files: readonly string[]): string[] {
@@ -154,21 +125,12 @@ function legacyJsonFinding(bytes: Buffer): string[] {
   return findings;
 }
 
-function mismatch(root: string): BuildFailure {
-  try {
-    assertOutputInventory(root, ARTIFACT);
-  } catch (error) {
-    assert.ok(error instanceof BuildFailure, 'inventory failure lost its disclosure-checked type');
-    assert.equal(error.code, 'output-inventory-mismatch');
-    return error;
-  }
-  assert.fail('expected output inventory to fail');
-}
+const scratch = useScratch('legacy-payload-');
 
-function copyDist(): string {
-  const root = mkdtempSync(join(tmpdir(), 'legacy-payload-'));
-  cpSync(DIST, root, { recursive: true });
-  return root;
+function mismatch(root: string): BuildFailure {
+  const error = expectBuildFailure(() => assertOutputInventory(root, ARTIFACT), 'expected output inventory to fail');
+  assert.equal(error.code, 'output-inventory-mismatch');
+  return error;
 }
 
 test('the built output ships no legacy public index, graph manifest, or adjacency payload', () => {
@@ -221,10 +183,8 @@ test('the built output ships no legacy public index, graph manifest, or adjacenc
  * same functions the absence assertions above run — no reimplementation.
  */
 test('the legacy-payload detectors fire on planted samples, so the absence above cannot be vacuous', () => {
-  const root = mkdtempSync(join(tmpdir(), 'legacy-payload-control-'));
-  try {
-    const sample = join(root, 'sample.json');
-    writeFileSync(sample, JSON.stringify({
+  const findings = legacyJsonFinding(
+    Buffer.from(JSON.stringify({
       artifact: {
         relations: {
           backlinks: { 'notes/a': [] },
@@ -232,16 +192,13 @@ test('the legacy-payload detectors fire on planted samples, so the absence above
         },
       },
       builtFrom: 'graph-manifest.json',
-    }), 'utf8');
-    const findings = legacyJsonFinding(readFileSync(sample)).sort();
-    assert.deepEqual(findings, [
-      'carries relation key "backlinks"',
-      'carries relation key "outgoing"',
-      'mentions graph-manifest.json',
-    ]);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+    })),
+  ).sort();
+  assert.deepEqual(findings, [
+    'carries relation key "backlinks"',
+    'carries relation key "outgoing"',
+    'mentions graph-manifest.json',
+  ]);
 
   assert.deepEqual(
     legacyNamed([
@@ -263,29 +220,25 @@ test('the legacy-payload detectors fire on planted samples, so the absence above
  * the path off the public stream, and would name it in the private detail.
  */
 test('the inventory gate refuses a planted legacy payload by count, with the name only in private detail', () => {
-  const root = copyDist();
-  try {
-    assert.ok(
-      assertOutputInventory(root, ARTIFACT) > 0,
-      'the untouched copy was refused, so the refusals below would not be the plants',
-    );
-    const plants = [
-      {
-        path: 'content-index.json',
-        payload: { entries: [], outgoing: { 'notes/a': ['notes/b'] }, backlinks: { 'notes/a': [] } },
-      },
-      { path: 'graph-manifest.json', payload: { nodes: [], edges: [] } },
-    ];
-    for (const plant of plants) {
-      const path = join(root, plant.path);
-      writeFileSync(path, JSON.stringify(plant.payload), 'utf8');
-      const error = mismatch(root);
-      assert.match(error.message, /1 unexpected, 0 missing, 0 altered/);
-      assert.ok(!error.message.includes(plant.path), 'public inventory message disclosed the planted name');
-      assert.ok(error.detail.includes(plant.path), 'private inventory detail omitted the planted name');
-      rmSync(path);
-    }
-  } finally {
-    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  const root = copyDist(DIST, scratch());
+  assert.ok(
+    assertOutputInventory(root, ARTIFACT) > 0,
+    'the untouched copy was refused, so the refusals below would not be the plants',
+  );
+  const plants = [
+    {
+      path: 'content-index.json',
+      payload: { entries: [], outgoing: { 'notes/a': ['notes/b'] }, backlinks: { 'notes/a': [] } },
+    },
+    { path: 'graph-manifest.json', payload: { nodes: [], edges: [] } },
+  ];
+  for (const plant of plants) {
+    const path = join(root, plant.path);
+    writeFileSync(path, JSON.stringify(plant.payload), 'utf8');
+    const error = mismatch(root);
+    assert.match(error.message, /1 unexpected, 0 missing, 0 altered/);
+    assert.ok(!error.message.includes(plant.path), 'public inventory message disclosed the planted name');
+    assert.ok(error.detail.includes(plant.path), 'private inventory detail omitted the planted name');
+    rmSync(path);
   }
 });
