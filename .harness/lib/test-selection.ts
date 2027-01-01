@@ -9,8 +9,11 @@
  *    manifests, and any repository path the closure names in a string literal
  *    (a named directory counts in full);
  * 2. a closure that spawns processes, drives a browser or bundler, imports by a
- *    computed specifier, or is listed as reading `dist/`: also the whole product
- *    tree, the build's root files and the test fixtures;
+ *    computed specifier, or is listed as reading `dist/`: also what a build can
+ *    load (`BUILD_SURFACE`), the build's root files, the test fixtures, and the
+ *    import closure of every source file the test names (a script it spawns);
+ *    `scripts/` counts only where the build or the test reaches it, so an edit
+ *    to a benchmark or packaging script reruns only the tests that run it;
  * 3. test code that enumerates the repository (`git ls-files`): every file.
  *
  * What no scan can see is a path assembled at run time from parts that name
@@ -26,6 +29,24 @@ import { join, posix, relative } from 'node:path';
 
 import { digest, KEPT_ENTRIES, selectPaths, type Snapshot, type ToolName, type VerifyCache } from './cache.ts';
 import { runCommand } from './process.ts';
+
+/**
+ * Product code a build loads whether or not an import shows it: Astro resolves
+ * pages, layouts, styles and assets by convention, and the CLI is the entry to
+ * everything else. Only `scripts/` is left to the import scan.
+ */
+const BUILD_SURFACE: readonly string[] = ['src/**', 'bin/**', 'public/**', 'schema/**', 'astro.config.mjs'];
+/** The repository build's own entry; every other entry is a source file of the surface. */
+const BUILD_ENTRIES: readonly string[] = ['scripts/build-site.ts'];
+
+/**
+ * Product code names `scripts` as a directory to copy, not to load:
+ * `scripts/build-workspace.ts` copies it whole into the Astro project root, and
+ * a build runs only what the import scan follows. A test that names it is still
+ * widened to all of it, since a test may enumerate it.
+ */
+const LOADED_BY_IMPORT = 'scripts';
+const isProductModule = (path: string) => /^(?:scripts|bin|src)\//.test(path) || path === 'astro.config.mjs';
 
 /** What the site and the shipped CLI are built from. */
 export const PRODUCT_TREE: readonly string[] = [
@@ -70,6 +91,8 @@ const COMPUTED_IMPORT = /\bimport\(\s*(?:[^'"`\s)]|`[^`]*\$\{)/;
 const LITERAL = /(?<=["'`}])[\w.@/-]+(?=["'`$])/g;
 /** `'.'` and `'/'` are separators far more often than directories. */
 const NAMES_SOMETHING = /\w/;
+/** `import(import.meta.resolve('astro'))`: computed in form, a declared dependency in fact. */
+const PACKAGE_IMPORT = /\bimport\(\s*import\.meta\.resolve\(\s*['"][^.'"][^'"]*['"]\s*\)\s*\)/g;
 const ASTRO_IMPORT = /\b(?:from|import)\s*\(?\s*['"]([^'"]+)['"]/g;
 
 interface Module {
@@ -78,6 +101,8 @@ interface Module {
   /** Repository paths it names in a literal without importing them. */
   readonly named: readonly string[];
   readonly reachesBeyondImports: boolean;
+  /** Imports by a specifier no scan can read, so it may load any file. */
+  readonly computesImports: boolean;
   readonly enumeratesRepository: boolean;
 }
 
@@ -90,7 +115,8 @@ function readModule(root: string, path: string, snapshot: Snapshot, directories:
   let specifiers: string[];
   try {
     // A module deleted (or replaced) since the snapshot cannot be scanned, so whatever imports it is uncacheable.
-    source = readFileSync(join(root, path), 'utf8');
+    // A shebang is legal only in an entry file, and the transpiler rejects it; blank it, keeping line numbers.
+    source = readFileSync(join(root, path), 'utf8').replace(/^#![^\n]*/, '');
     code = source;
     if (path.endsWith('.astro')) {
       specifiers = [...source.matchAll(ASTRO_IMPORT)].map((match) => match[1]!);
@@ -128,6 +154,13 @@ function readModule(root: string, path: string, snapshot: Snapshot, directories:
     imports,
     named: [...named],
     reachesBeyondImports: specifiers.some((s) => REACHES_BEYOND_IMPORTS.test(s)) || /\bBun\.spawn/.test(code) || COMPUTED_IMPORT.test(code),
+    // `src/` is in the build surface whole, and a resolved bare package name is a dependency, not a repository file.
+    // A computed import in a module that names a source file (`new URL('bin/anc.mjs', root)`) is read as loading
+    // what it names, which then joins the scan; one that names none could load anything.
+    computesImports:
+      !path.startsWith('src/') &&
+      COMPUTED_IMPORT.test(code.replace(PACKAGE_IMPORT, '')) &&
+      ![...named].some((target) => SOURCE.test(target)),
     enumeratesRepository: path.startsWith('tests/') && literals.includes('ls-files'),
   };
 }
@@ -155,7 +188,8 @@ export function testInputs(
     if (!modules.has(path)) modules.set(path, readModule(root, path, snapshot, directories));
     return modules.get(path);
   };
-  const product = selectPaths(snapshot, [...PRODUCT_TREE, ...BUILD_ROOT_FILES, FIXTURES]);
+  const wholeProduct = selectPaths(snapshot, [...PRODUCT_TREE, ...BUILD_ROOT_FILES, FIXTURES]);
+  const surface = selectPaths(snapshot, [...BUILD_SURFACE, ...MANIFESTS, ...BUILD_ROOT_FILES, FIXTURES]);
 
   /** Every file reachable by import, with its parsed module when it is source. */
   function closureOf(entries: readonly string[]): Map<string, Module | undefined> | undefined {
@@ -172,6 +206,38 @@ export function testInputs(
     return reached;
   }
 
+  /**
+   * What a product-tier test can load: the build surface plus the import closure
+   * of the build entries and of the test's own closure, following every source
+   * file a reached module names. A module in it that imports by a specifier no
+   * scan can read, or one that cannot be scanned, widens it back to the whole
+   * product tree.
+   */
+  const productInputs = (own: ReadonlyMap<string, Module | undefined>): string[] => {
+    const reached = new Map<string, Module | undefined>();
+    // Every source file of the surface is an entry: Astro loads pages, layouts and components by convention.
+    const pending = [...BUILD_ENTRIES, ...surface.filter((path) => SOURCE.test(path)), ...own.keys()].filter((path) => snapshot.has(path));
+    // To a fixed point: a source file a reached module names (a script it spawns) is scanned as if imported.
+    while (pending.length > 0) {
+      const closure = closureOf(pending.splice(0).filter((path) => !reached.has(path)));
+      if (closure === undefined) return wholeProduct;
+      for (const [path, module] of closure) {
+        if (module?.computesImports) return wholeProduct;
+        reached.set(path, module);
+      }
+      for (const module of closure.values()) {
+        for (const named of module?.named ?? []) {
+          if (SOURCE.test(named) && !reached.has(named) && !isDeleted(snapshot, named)) pending.push(named);
+        }
+      }
+    }
+    const named = [...reached].flatMap(([path, module]) =>
+      (module?.named ?? []).filter((target) => !(target === LOADED_BY_IMPORT && isProductModule(path))),
+    );
+    const expanded = named.flatMap((path) => (directories.has(path) ? under(path) : [path]));
+    return [...new Set([...surface, ...reached.keys(), ...expanded])];
+  };
+
   function inputsOf(file: string): TestInputs | undefined {
     const own = closureOf([file]);
     const all = closureOf([file, ...SUITE_ENTRIES.filter((path) => snapshot.has(path))]);
@@ -187,7 +253,7 @@ export function testInputs(
       return { tier: 'repository', paths: [...snapshot.keys()] };
     }
     if (distTests.includes(file) || reached.some((module) => module.reachesBeyondImports)) {
-      return { tier: 'product', paths: [...new Set([...paths, ...product])] };
+      return { tier: 'product', paths: [...new Set([...paths, ...productInputs(own)])] };
     }
     return { tier: 'closure', paths: [...paths] };
   }

@@ -79,7 +79,7 @@ anything it can depend on changed.
 | The file's closure | Its key covers |
 | --- | --- |
 | imports only | its static imports, the Vitest setup imports, manifests, and repository paths it names |
-| spawns a process or worker, drives a browser or bundler, imports by a computed name, or is in `lib/dist-tests.ts` | the above, the product tree, root build files, and `tests/fixtures/` |
+| spawns a process or worker, drives a browser or bundler, imports by a computed name, or is in `lib/dist-tests.ts` | the above, root build files, `tests/fixtures/`, all of `src/`, `bin/`, `public/`, `schema/` and `astro.config.mjs`, and the `scripts/` modules reached by import from those sources, from `scripts/build-site.ts`, and from the test (following every source file a reached module names, such as a script it spawns). A reached module that imports by a computed name widens this to every product file |
 | runs `git ls-files` itself | every file |
 
 A file that failed, was not reported, or whose imports cannot be resolved has no
@@ -87,7 +87,9 @@ record and runs again. **Limit:** selection is a static scan; a path assembled a
 run time out of parts that name nothing is invisible to it. CI runs every file.
 
 So a documentation edit reruns only the few gates that read prose, and a test
-edit reruns that test; a product source edit still reruns most of the suite.
+edit reruns that test. A product source edit reruns most of the suite, except
+an edit to a `scripts/` module no build imports (benchmark, packaging and
+measurement scripts), which reruns only the tests that run it.
 
 ## Checks
 

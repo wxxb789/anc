@@ -34,6 +34,19 @@ const PROJECT: Readonly<Record<string, string>> = {
   'tests/computed.test.ts': 'export const load = (name: string) => import(name);\n',
   'tests/dist.test.ts': 'export {};\n',
   'tests/listing.test.ts': "export const args = ['ls-files'];\n",
+  // The build reaches `scripts/` only by import, from an entry whose shebang the scan must read past.
+  'bin/anc.mjs': "#!/usr/bin/env node\nimport '../scripts/built.ts';\n",
+  // Names `scripts` as a directory to copy, as `scripts/build-workspace.ts` does; that loads nothing.
+  'scripts/built.ts': "export const surface = ['scripts', 'src'];\n",
+  // Astro loads pages by convention, so a script a page imports is as built as one the CLI imports.
+  'src/pages/index.ts': "import '../../scripts/page-data.ts';\n",
+  'scripts/page-data.ts': 'export const data = 1;\n',
+  'scripts/tool.ts': 'export const tool = 1;\n',
+  'scripts/run.ts': "import './dep.ts';\n",
+  'scripts/dep.ts': 'export const dep = 1;\n',
+  'scripts/dynamic.ts': 'export const load = (name: string) => import(name);\n',
+  'tests/script.test.ts': "import { spawnSync } from 'node:child_process';\nspawnSync('node', ['scripts/run.ts']);\n",
+  'tests/dynamic.test.ts': "import { spawnSync } from 'node:child_process';\nspawnSync('node', ['scripts/dynamic.ts']);\n",
 };
 
 const DIST = ['tests/dist.test.ts'];
@@ -45,6 +58,8 @@ const TIERS: Readonly<Record<string, InputTier>> = {
   'tests/computed.test.ts': 'product',
   'tests/dist.test.ts': 'product',
   'tests/listing.test.ts': 'repository',
+  'tests/script.test.ts': 'product',
+  'tests/dynamic.test.ts': 'product',
 };
 
 test.concurrent('each test file is keyed on what it can reach', async () => {
@@ -128,7 +143,20 @@ async function primed() {
 }
 
 const ALL = Object.keys(TIERS).sort();
-const PRODUCT = ['tests/computed.test.ts', 'tests/dist.test.ts', 'tests/listing.test.ts', 'tests/spawn.test.ts'];
+const PRODUCT = [
+  'tests/computed.test.ts',
+  'tests/dist.test.ts',
+  'tests/dynamic.test.ts',
+  'tests/listing.test.ts',
+  'tests/script.test.ts',
+  'tests/spawn.test.ts',
+];
+/**
+ * What an edit under `scripts/` reaches when no build imports it: the tests that
+ * enumerate the repository, and those whose scan reaches a computed import
+ * (`tests/computed.test.ts` itself, `tests/dynamic.test.ts` through the script it runs).
+ */
+const ANY_SCRIPT = ['tests/computed.test.ts', 'tests/dynamic.test.ts', 'tests/listing.test.ts'];
 
 /** Each row edits the tree after a full recorded pass and names the files that must run again. */
 const SELECTIONS: readonly (readonly [string, Record<string, string>, readonly string[]])[] = [
@@ -137,6 +165,10 @@ const SELECTIONS: readonly (readonly [string, Record<string, string>, readonly s
   ['a module no test imports', { 'src/other.ts': 'export const other = 2;\n' }, PRODUCT],
   ['a file a test names', { 'docs/named.md': 'renamed\n' }, ['tests/listing.test.ts', 'tests/named.test.ts']],
   ['a file no test names', { 'docs/unread.md': 'edited\n' }, ['tests/listing.test.ts']],
+  ['a script the build imports', { 'scripts/built.ts': "export const surface = ['scripts'];\n" }, PRODUCT],
+  ['a script a page imports', { 'scripts/page-data.ts': 'export const data = 2;\n' }, PRODUCT],
+  ['a script only one test runs', { 'scripts/dep.ts': 'export const dep = 2;\n' }, [...ANY_SCRIPT, 'tests/script.test.ts']],
+  ['a script nothing runs', { 'scripts/tool.ts': 'export const tool = 2;\n' }, ANY_SCRIPT],
   ['a fixture', { 'tests/fixtures/corpus.json': '{"a":1}\n' }, PRODUCT],
   ['a support helper', { 'tests/support/helper.ts': `${PROJECT['tests/support/helper.ts']}// x\n` }, ['tests/listing.test.ts', 'tests/spawn.test.ts']],
   ['the Vitest config', { 'vitest.config.ts': 'export default {};\n' }, ALL],
