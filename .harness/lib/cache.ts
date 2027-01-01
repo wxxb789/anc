@@ -90,18 +90,21 @@ function fileDigest(path: string): string {
   }
 }
 
+/** What `--stage` puts before a tracked path; an untracked path is listed bare. */
+const STAGE_ENTRY = /^(\d{6} [0-9a-f]+ \d)\t/;
+
 export async function takeSnapshot(root: string, env: NodeJS.ProcessEnv): Promise<Snapshot> {
-  const [index, others] = await Promise.all([
-    gitLsFiles(root, ['-z', '--stage'], { env }),
-    gitLsFiles(root, ['-z', '--others', '--exclude-standard'], { env }),
-  ]);
+  // One listing for both kinds: process start-up dominates this function on Windows.
+  const listing = await gitLsFiles(root, ['-z', '--stage', '--others', '--exclude-standard'], { env });
   const tracked = new Map<string, string>();
-  for (const entry of index.split('\0')) {
-    const tab = entry.indexOf('\t');
-    if (tab !== -1) tracked.set(entry.slice(tab + 1), entry.slice(0, tab));
+  const others: string[] = [];
+  for (const entry of listing.split('\0').filter(Boolean)) {
+    const staged = STAGE_ENTRY.exec(entry);
+    if (staged === null) others.push(entry);
+    else tracked.set(entry.slice(staged[0].length), staged[1]!);
   }
   const ignored = IGNORED_INPUTS.filter((path) => fileDigest(join(root, path)) !== 'deleted');
-  const paths = [...tracked.keys(), ...others.split('\0').filter(Boolean), ...ignored];
+  const paths = [...tracked.keys(), ...others, ...ignored];
   return new Map(paths.map((path) => [path, `${tracked.get(path) ?? ''}:${fileDigest(join(root, path))}`]));
 }
 

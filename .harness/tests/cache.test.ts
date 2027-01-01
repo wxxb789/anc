@@ -1,24 +1,32 @@
 /**
  * Self-tests for the verdict cache and test-file selection: when a cached
  * answer is allowed to stand in for a run, and when it must not.
+ *
+ * Nearly all the time here is spent waiting on `git` and runner processes, so
+ * the tests run concurrently (`bun:test`; `node:test` under Bun cannot), and
+ * state they share is built once and copied, never mutated in place.
  */
 
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import assert from 'node:assert/strict';
-import { after, before, test } from 'node:test';
+import { afterAll, beforeAll, test } from 'bun:test';
 
 import { main, type CheckDefinition, type CheckStatus } from '../check.ts';
 import { openCache, takeSnapshot, type InputSpec } from '../lib/cache.ts';
-import { runCommand } from '../lib/process.ts';
+import { environmentValue, runCommand } from '../lib/process.ts';
 import { runSelectiveTests, SUITE_ENTRIES, testInputs, type InputTier } from '../lib/test-selection.ts';
+
+/** Bun's default of 5s is too tight for a test that queues behind its neighbours' processes. */
+const TIMEOUT_MS = 120_000;
+const concurrently = (name: string, body: () => Promise<void>) => test.concurrent(name, body, TIMEOUT_MS);
 
 /** Cleared `CI`, so these gates measure the local cache on a CI runner too. */
 const LOCAL: NodeJS.ProcessEnv = { ...process.env, CI: '' };
 
 const scratch: string[] = [];
-after(() => {
+afterAll(() => {
   for (const directory of scratch) rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
@@ -103,18 +111,25 @@ async function verify(
   return report.checks[0]!;
 }
 
-async function cachedRepository(spec: InputSpec = SPEC, files: Readonly<Record<string, string>> = { 'a.txt': 'one\n' }) {
-  const root = await repository(files);
+/** A repository where `check` already has a recorded pass; `probe` counts only the runs after it. */
+async function cachedRepository(spec: InputSpec = SPEC) {
+  const root = await copyOf(`recorded pass ${JSON.stringify(spec)}`, async (template) => {
+    await initialize(template, { 'a.txt': 'one\n' });
+    const first: Probe = { runs: 0, status: 'PASS' };
+    await verify(template, probeCheck(first, spec));
+    // Without a record, every row expecting a miss would pass vacuously.
+    const again = await verify(template, probeCheck(first, spec));
+    assert.equal(first.runs, 1);
+    assert.ok(again.cached, 'the template recorded no pass');
+  });
   const probe: Probe = { runs: 0, status: 'PASS' };
-  const check = probeCheck(probe, spec);
-  await verify(root, check);
-  return { root, probe, check };
+  return { root, probe, check: probeCheck(probe, spec) };
 }
 
-test('an unchanged tree is answered from the cache, and both reports say so', { timeout: 60_000 }, async () => {
+concurrently('an unchanged tree is answered from the cache, and both reports say so', async () => {
   const { root, probe, check } = await cachedRepository();
   const hit = await verify(root, check);
-  assert.equal(probe.runs, 1, 'a cache hit ran the command');
+  assert.equal(probe.runs, 0, 'a cache hit ran the command');
   assert.equal(hit.status, 'PASS');
   assert.match(hit.cached ?? '', /^[0-9a-f]{8}$/);
 
@@ -145,21 +160,21 @@ const EDITS: readonly (readonly [string, (root: string) => unknown, boolean])[] 
 ];
 
 for (const [what, edit, miss] of EDITS) {
-  test(`${what} ${miss ? 'misses' : 'still hits'}`, { timeout: 60_000 }, async () => {
+  concurrently(`${what} ${miss ? 'misses' : 'still hits'}`, async () => {
     const { root, probe, check } = await cachedRepository();
     await edit(root);
     const next = await verify(root, check);
-    assert.equal(probe.runs, miss ? 2 : 1);
+    assert.equal(probe.runs, miss ? 1 : 0);
     assert.equal(next.cached === undefined, miss);
   });
 }
 
-test('the harness is in every key, even one whose globs do not reach it', { timeout: 60_000 }, async () => {
+concurrently('the harness is in every key, even one whose globs do not reach it', async () => {
   // `SPEC` includes `**`, so the row above would pass without the harness rule.
   const { root, probe, check } = await cachedRepository({ include: ['a.txt'], tools: ['deps'] });
   write(root, { '.harness/lib/x.ts': '// changed\n' });
   const next = await verify(root, check);
-  assert.equal(probe.runs, 2);
+  assert.equal(probe.runs, 1);
   assert.equal(next.cached, undefined);
 });
 
@@ -174,15 +189,15 @@ const BYPASSES: readonly (readonly [string, { args?: readonly string[]; env?: No
 ];
 
 for (const [what, options] of BYPASSES) {
-  test(`${what} runs a check that has a recorded pass`, { timeout: 60_000 }, async () => {
+  concurrently(`${what} runs a check that has a recorded pass`, async () => {
     const { root, probe, check } = await cachedRepository();
     const forced = await verify(root, check, options);
-    assert.equal(probe.runs, 2);
+    assert.equal(probe.runs, 1);
     assert.equal(forced.cached, undefined);
   });
 }
 
-test('CI leaves no verdict behind for a local run', { timeout: 60_000 }, async () => {
+concurrently('CI leaves no verdict behind for a local run', async () => {
   const root = await repository({ 'a.txt': 'one\n' });
   const probe: Probe = { runs: 0, status: 'PASS' };
   const check = probeCheck(probe, SPEC);
@@ -190,6 +205,26 @@ test('CI leaves no verdict behind for a local run', { timeout: 60_000 }, async (
   assert.equal(existsSync(join(root, '.git', 'anc-verify-cache')), false);
   await verify(root, check);
   assert.equal(probe.runs, 2);
+});
+
+/** The tool tests above declare only `deps`, which reads a file; this one goes through a real version probe. */
+concurrently('a tool that reports another version misses', async () => {
+  // A stand-in `gitleaks`, first on PATH, whose reported version is a file.
+  const bin = scratchDirectory();
+  const windows = process.platform === 'win32';
+  const shim = join(bin, windows ? 'gitleaks.cmd' : 'gitleaks');
+  writeFileSync(shim, windows ? '@type "%~dp0version.txt"\r\n' : '#!/bin/sh\ncat "$(dirname "$0")/version.txt"\n');
+  if (!windows) chmodSync(shim, 0o755);
+  const env = { PATH: `${bin}${delimiter}${environmentValue(process.env, 'PATH')}` };
+
+  const root = await repository({ 'a.txt': 'one\n' });
+  const probe: Probe = { runs: 0, status: 'PASS' };
+  const check = probeCheck(probe, { include: ['**'], tools: ['gitleaks'] });
+  for (const [version, runs] of [['1.0.0', 1], ['1.0.0', 1], ['2.0.0', 2]] as const) {
+    write(bin, { 'version.txt': version });
+    await verify(root, check, { env });
+    assert.equal(probe.runs, runs, `after reporting ${version}`);
+  }
 });
 
 /** Verdicts and checks the cache must never answer for. */
@@ -202,7 +237,7 @@ const UNCACHEABLE: readonly (readonly [string, CheckStatus, InputSpec | undefine
 ];
 
 for (const [what, status, spec, prepare] of UNCACHEABLE) {
-  test(`${what} is run every time`, { timeout: 60_000 }, async () => {
+  concurrently(`${what} is run every time`, async () => {
     const root = await repository({ 'a.txt': 'one\n' });
     prepare?.(root);
     const probe: Probe = { runs: 0, status };
@@ -213,7 +248,7 @@ for (const [what, status, spec, prepare] of UNCACHEABLE) {
   });
 }
 
-test('an input edited while the check runs leaves no verdict', { timeout: 60_000 }, async () => {
+concurrently('an input edited while the check runs leaves no verdict', async () => {
   const root = await repository({ 'a.txt': 'one\n' });
   const probe: Probe = { runs: 0, status: 'PASS', during: () => write(root, { 'a.txt': 'two\n' }) };
   const check = probeCheck(probe, SPEC);
@@ -224,7 +259,7 @@ test('an input edited while the check runs leaves no verdict', { timeout: 60_000
   assert.equal(probe.runs, 2);
 });
 
-test('a cached build misses once its output directory changes', { timeout: 60_000 }, async () => {
+concurrently('a cached build misses once its output directory changes', async () => {
   const root = await repository({ 'a.txt': 'one\n' });
   const probe: Probe = { runs: 0, status: 'PASS', during: () => write(root, { 'dist/index.html': 'built' }) };
   const check = probeCheck(probe, { ...SPEC, outputs: ['dist'] });
@@ -279,7 +314,7 @@ const TIERS: Readonly<Record<string, InputTier>> = {
   'tests/listing.test.ts': 'repository',
 };
 
-test('each test file is keyed on what it can reach', { timeout: 60_000 }, async () => {
+concurrently('each test file is keyed on what it can reach', async () => {
   const root = await repository(PROJECT);
   const inputs = testInputs(root, await takeSnapshot(root, LOCAL), DIST);
   assert.deepEqual(Object.fromEntries([...inputs].map(([file, entry]) => [file, entry?.tier])), TIERS);
@@ -288,7 +323,7 @@ test('each test file is keyed on what it can reach', { timeout: 60_000 }, async 
   assert.ok(!pure.includes('src/other.ts'));
 });
 
-test('a test file whose imports cannot be resolved is never cached', { timeout: 60_000 }, async () => {
+concurrently('a test file whose imports cannot be resolved is never cached', async () => {
   const root = await repository({ 'tests/broken.test.ts': "import './missing.ts';\n" });
   const inputs = testInputs(root, await takeSnapshot(root, LOCAL), []);
   assert.deepEqual([...inputs], [['tests/broken.test.ts', undefined]]);
@@ -315,7 +350,7 @@ process.exit(results.some((result) => result.status === 'failed') ? 1 : 0);
 `;
 
 let runner = '';
-before(() => {
+beforeAll(() => {
   const directory = scratchDirectory();
   runner = join(directory, 'runner.js');
   writeFileSync(runner, RUNNER);
@@ -376,7 +411,7 @@ const SELECTIONS: readonly (readonly [string, Record<string, string>, readonly s
 ];
 
 for (const [what, edit, expected] of SELECTIONS) {
-  test(`changing ${what} reruns exactly the files that depend on it`, { timeout: 120_000 }, async () => {
+  concurrently(`changing ${what} reruns exactly the files that depend on it`, async () => {
     const { root, run } = await primed();
     write(root, edit);
     const next = await run();
@@ -396,7 +431,7 @@ const DELETIONS: readonly (readonly [string, string, readonly string[]])[] = [
 ];
 
 for (const [what, path, expected] of DELETIONS) {
-  test(`deleting ${what} reruns exactly the files that depend on it`, { timeout: 120_000 }, async () => {
+  concurrently(`deleting ${what} reruns exactly the files that depend on it`, async () => {
     const { root, run } = await primed();
     rmSync(join(root, path));
     const next = await run();
@@ -405,7 +440,7 @@ for (const [what, path, expected] of DELETIONS) {
   });
 }
 
-test('--full runs every test file despite recorded passes', { timeout: 120_000 }, async () => {
+concurrently('--full runs every test file despite recorded passes', async () => {
   const { run } = await primed();
   assert.deepEqual((await run(false)).ran, ALL);
 });
@@ -417,7 +452,7 @@ const UNPASSED: readonly (readonly [string, string])[] = [
 ];
 
 for (const [what, marker] of UNPASSED) {
-  test(`a test file that ${what} fails the check and is never cached`, { timeout: 120_000 }, async () => {
+  concurrently(`a test file that ${what} fails the check and is never cached`, async () => {
     const { run } = await selection({ ...PROJECT, 'tests/pure.test.ts': `export default '${marker}';\n` });
     for (const expected of [ALL, ['tests/pure.test.ts']]) {
       const outcome = await run();

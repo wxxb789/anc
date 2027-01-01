@@ -48,6 +48,12 @@ Root resolves from `import.meta.url` via `realpathSync.native()`, working from
 root, subdirs, and `$TEMP`. Malformed invocations print usage to stderr and
 exit `2` without running checks.
 
+The self-tests are bound by process start-up (`git`, stand-in runners), so the
+process-heavy ones use `test.concurrent` from `bun:test` (`node:test` under Bun
+has none). Keep a new one independent: copy a template repository with
+`copyOf`, never share a mutable one, and declare only the tools the assertion
+is about, since each version probe is another process.
+
 ## Local verdict cache
 
 Off CI, a passing verdict is remembered by the content of what produced it, so

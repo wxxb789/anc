@@ -56,3 +56,14 @@ declare const Bun: {
   Glob: new (pattern: string) => BunGlobLike;
   YAML: { parse(text: string): unknown };
 };
+
+/** The runner's concurrent tests, which its `node:test` shim does not offer. */
+declare module 'bun:test' {
+  type Body = () => void | Promise<void>;
+  export const test: {
+    (name: string, body: Body, timeoutMs?: number): void;
+    concurrent(name: string, body: Body, timeoutMs?: number): void;
+  };
+  export function beforeAll(body: Body): void;
+  export function afterAll(body: Body): void;
+}

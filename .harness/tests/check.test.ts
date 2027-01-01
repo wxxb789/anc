@@ -1,9 +1,9 @@
 /**
  * Self-tests for `.harness/check.ts` CLI, registry, and verdict contracts.
  *
- * Uses `node:test` so `astro check` / `tsc --noEmit` check assertions against
- * `@types/node` without adding `@types/bun`; `bun test --parallel ./.harness/tests`
- * runs this file in parallel with `lib.test.ts`. Usage-error permutations run
+ * Assertions come from `node:assert` so `astro check` / `tsc --noEmit` check them
+ * against `@types/node` without adding `@types/bun`; `test` is `bun:test` (typed
+ * in `../bun.d.ts`) for `test.concurrent`. Usage-error permutations run
  * in-process against `main()` / `parseArguments()`, reserving real subprocess
  * spawn for end-to-end integration (`--list` from `$TEMP`).
  */
@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test } from 'bun:test';
 
 import {
   CHECKS,
@@ -71,12 +71,12 @@ async function runMainInProcess(
   return { status, stdout, stderr };
 }
 
-test('the runner resolves the repository root from $TEMP and emits --list', { timeout: 240_000 }, () => {
+test('the runner resolves the repository root from $TEMP and emits --list', () => {
   const listing = harness(['--list'], tmpdir());
   assert.equal(listing.status, 0, `--list failed from $TEMP: ${listing.stderr}`);
   for (const id of CHECK_IDS) assert.ok(listing.stdout.includes(id), `$TEMP: --list omits ${id}`);
   assert.equal(listing.stdout.trim(), formatList());
-});
+}, 240_000);
 
 test('--json emits one object with the documented schema', () => {
   const payload = JSON.parse(formatJson(evaluate([{ ...result('lint', 'PASS'), output: 'noise' }]))) as {
@@ -92,13 +92,38 @@ test('--json emits one object with the documented schema', () => {
   assert.deepEqual(payload.checks, [{ id: 'lint', status: 'PASS', detail: 'probe', ms: 1 }]);
 });
 
-test('main() prints the JSON report under --json', { timeout: 240_000 }, async () => {
+// Bun overlaps adjacent concurrent tests only, so the two slow ones sit together.
+test.concurrent('main() prints the JSON report under --json', async () => {
   // `CI` keeps this run out of the developer's own verdict cache.
   const run = await runMainInProcess(['--json', '--group', 'fast'], { ...process.env, CI: '1' });
   const payload = JSON.parse(run.stdout) as { schema_version: number; checks: Record<string, unknown>[] };
   assert.equal(payload.schema_version, 1);
   assert.deepEqual(payload.checks.map((check) => check['id']), ['lint', 'eol', 'lockfile-hygiene', 'source-loc']);
-});
+}, 240_000);
+
+test.concurrent('the suite is handed its slice, and the whole suite without one', async () => {
+  // A project whose `test` script echoes its arguments, so what `pnpm` actually
+  // forwards is observed. A dropped flag would run the whole suite on every
+  // shard: green, and no faster.
+  const root = mkdtempSync(join(tmpdir(), 'anc-shard-'));
+  try {
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'probe', scripts: { test: 'node echo.js' } }));
+    writeFileSync(join(root, 'echo.js'), "console.log('ARGS=' + JSON.stringify(process.argv.slice(2)));");
+    // Without this, each `pnpm test` first installs the (empty) project, and the two runs race to do it.
+    writeFileSync(join(root, 'pnpm-workspace.yaml'), 'verifyDepsBeforeRun: false\n');
+    const suite = CHECKS.find((check) => check.id === 'test')!;
+    const slices = [[{ index: 2, count: 4 }, '["--shard=2/4"]'], [undefined, '[]']] as const;
+    await Promise.all(
+      slices.map(async ([shard, forwarded]) => {
+        const outcome = await suite.run({ root, env: process.env, ...(shard === undefined ? {} : { shard }) });
+        assert.equal(outcome.status, 'PASS', outcome.output);
+        assert.ok(outcome.output?.includes(`ARGS=${forwarded}`), outcome.output);
+      }),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}, 240_000);
 
 test('malformed invocations print usage to stderr and exit 2 in-process without running checks', async () => {
   const cases: readonly string[][] = [
@@ -200,7 +225,7 @@ function probe(id: string, run: () => Promise<CheckStatus> | CheckStatus, needs?
   return { id, title: id, timeoutMs: 1_000, needs, run: async () => ({ status: await run(), detail: 'probe' }) };
 }
 
-test('independent checks overlap, dependents wait, and the report keeps the named order', { timeout: 30_000 }, async () => {
+test('independent checks overlap, dependents wait, and the report keeps the named order', async () => {
   const events: string[] = [];
   const release = Promise.withResolvers<void>();
   const registry = [
@@ -222,7 +247,7 @@ test('independent checks overlap, dependents wait, and the report keeps the name
   const results = await runChecks(['slow', 'after', 'free'], {}, registry);
   assert.deepEqual(events, ['free', 'slow', 'after']);
   assert.deepEqual(results.map((entry) => entry.id), ['slow', 'after', 'free']);
-});
+}, 30_000);
 
 test('a check whose need did not pass fails as blocked without running', async () => {
   for (const status of ['FAIL', 'SKIP'] as const) {
@@ -277,25 +302,6 @@ test('a check that declares no sharding still runs, on the first shard', () => {
   assert.deepEqual(checksForShard(['new-gate'], { index: 1, count: 3 }, registry), ['new-gate']);
   assert.deepEqual(checksForShard(['new-gate'], { index: 2, count: 3 }, registry), []);
   assert.deepEqual(checksForShard(['new-gate'], undefined, registry), ['new-gate']);
-});
-
-test('the suite is handed its slice, and the whole suite without one', { timeout: 240_000 }, async () => {
-  // A project whose `test` script echoes its arguments, so what `pnpm` actually
-  // forwards is observed. A dropped flag would run the whole suite on every
-  // shard: green, and no faster.
-  const root = mkdtempSync(join(tmpdir(), 'anc-shard-'));
-  try {
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'probe', scripts: { test: 'node echo.js' } }));
-    writeFileSync(join(root, 'echo.js'), "console.log('ARGS=' + JSON.stringify(process.argv.slice(2)));");
-    const suite = CHECKS.find((check) => check.id === 'test')!;
-    for (const [shard, forwarded] of [[{ index: 2, count: 4 }, '["--shard=2/4"]'], [undefined, '[]']] as const) {
-      const outcome = await suite.run({ root, env: process.env, ...(shard === undefined ? {} : { shard }) });
-      assert.equal(outcome.status, 'PASS', outcome.output);
-      assert.ok(outcome.output?.includes(`ARGS=${forwarded}`), outcome.output);
-    }
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
 });
 
 test('a sharded report names its shard, so it is not read as the whole gate', () => {
