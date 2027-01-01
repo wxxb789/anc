@@ -6,7 +6,7 @@ Source: the cost of the single merge gate, and 34 tests failing on Windows.
 
 ## Purpose
 
-The gate took about 450 s on a 16-core Windows host and reported 8 of 9 checks,
+The gate took about 450 s on a 16-core Windows host and passed 8 of 9 checks,
 and CI ran it as one job whose verify step took 260 s. An edit that could change
 no verdict cost as much as one that could change all of them. Contributors need a
 gate that is cheap enough to run while iterating and that proves as much as
@@ -19,8 +19,9 @@ governing semantics are in
 [Verification and evolution](../../core-design/verification-and-evolution.md#the-merge-gate);
 the mechanics are in [`.harness/README.md`](../../../.harness/README.md).
 
-- Redundant test files and assertions are gone; each removed assertion names the
-  gate that still holds it. Shared helpers live in `tests/support/`.
+- Redundant test files and assertions are gone; PR #104 reports that each removed
+  assertion names the gate that still holds it. Shared helpers live in
+  `tests/support/`.
 - Most CLI runs in tests go to warm hosts (`tests/support/warm-cli*.ts`).
 - Off CI, a passing verdict is cached by the content of its declared inputs and
   only affected test files rerun (`.harness/lib/cache.ts`,
@@ -38,7 +39,7 @@ the mechanics are in [`.harness/README.md`](../../../.harness/README.md).
 3. An unchanged tree is answered locally in seconds, and a documentation-only
    edit reruns only the gates that read prose.
 4. CI runs every check and every test file across its shards, and the one
-   required check fails unless every shard passed.
+   aggregate `verify` check fails unless every shard passed.
 
 ## Failure control
 
@@ -57,9 +58,13 @@ Delivered by PR [#104](https://github.com/wxxb789/anc/pull/104), squash commit
 `src/`, `bin/` and `public/` is unchanged. Thirteen files under `tests/` were
 deleted (twelve test files and one support helper). More than 40 ablations, each
 mutating product code, confirming the surviving test red and reverting, are
-reported in the PR.
+reported in the PR. The per-assertion mapping and the ablation list are not
+committed to the repository. `main` had no branch protection or ruleset when this
+was recorded, so nothing yet enforces the `verify` check at merge time.
 
 ### Gate results
+
+The `--full` and Vitest counts are as reported in the PR.
 
 - `pnpm run verify --full`: **9 passed, 0 failed, 0 skipped**.
 - Vitest: **128 files / 1,732 passed / 37 skipped**.

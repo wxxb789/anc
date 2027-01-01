@@ -15,18 +15,19 @@ existing publication checks. A documentation-only PR reports its document/SQL
 checks and unavailable full-suite prerequisites honestly.
 
 - **Local runs may answer from a cache.** The cache is content-addressed and keyed
-  on each check's declared inputs; only affected test files rerun. A check that
-  declares no inputs is never answered from it. A cached pass is iteration
-  feedback: affected files are found by a static scan.
+  on each check's declared inputs. The test suite is keyed per file instead, so
+  only affected test files rerun; any other check that declares no inputs always
+  runs. A cached pass is iteration feedback: affected files are found by a static
+  scan.
 - **CI and `--full` never read the cache.** They run every check and test file.
   A merge or completion verdict comes from one of them.
 - **CI shards the gate, never restates it.** Each of `n` jobs invokes
   `pnpm run verify --shard=i/n` exactly once, covering `1..n`, and one aggregate
-  `verify` job, the required check, fails unless every shard succeeded. One
-  shard's pass is partial evidence.
+  `verify` job, the one check name to require, fails unless every shard
+  succeeded. One shard's pass is partial evidence.
 - **Only readers of `dist/` wait for the build.** Their test files are held until
   the build and secret scan pass, and do not run if those fail. Other files start
-  beside the build, so no test may read a stale or half-written `dist/`.
+  beside the build. No test may read a stale or half-written `dist/`.
 - **Ablation is the evidence standard.** Speed never justifies lost coverage. A
   removed or consolidated test names the surviving gate, and mutating the product
   behaviour it guarded turns that gate red.
