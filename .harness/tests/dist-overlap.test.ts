@@ -24,6 +24,7 @@ import {
   type CheckStatus,
   type Resource,
 } from '../check.ts';
+import { openCache } from '../lib/cache.ts';
 import { awaitDist, distGate, withDistSignal } from '../lib/dist-signal.ts';
 import { LOCK_HELD_VARIABLE } from '../../scripts/dist-lock.ts';
 
@@ -47,15 +48,26 @@ function tracked(events: string[]): Resource {
 }
 
 const OUTCOMES = [
-  { name: 'a passing build lets every file run', build: 'PASS', ran: ['dist', 'free'], test: 'PASS', detail: /^exit 0$/ },
+  { name: 'a passing build lets every file run', build: 'PASS', ran: ['dist', 'free'], test: 'PASS', detail: /^(exit 0|ran 0 of 0 test files, 0 cached)$/ },
   { name: 'a failing build blocks the dist files', build: 'FAIL', ran: ['free'], test: 'FAIL', detail: /^blocked by build; / },
   { name: 'a build that throws blocks them too', build: 'throws', ran: ['free'], test: 'FAIL', detail: /^blocked by build; / },
 ] as const;
 
-for (const row of OUTCOMES) {
+/** CI runs the whole suite; locally the cache selects files. Both spawn it. */
+const MODES = ['whole', 'selected'] as const;
+
+/** A cache over a fresh repository at `root`, as a local run would open it. */
+async function localCache(root: string) {
+  assert.equal(Bun.spawnSync(['git', 'init', '-q'], { cwd: root }).exitCode, 0);
+  const cache = await openCache(root, { ...process.env, CI: '' }, { read: true });
+  assert.ok(cache, 'no cache opened, so the selected path would not be the one measured');
+  return cache;
+}
+
+for (const row of OUTCOMES.flatMap((outcome) => MODES.map((mode) => ({ ...outcome, mode })))) {
   // The registry's own `test` check runs a stand-in suite with one file of each
   // kind, so what is proven is the wiring CI runs and not a copy of it.
-  test(`the suite starts beside the build, and ${row.name}`, { timeout: 120_000 }, async () => {
+  test(`the ${row.mode} suite starts beside the build, and ${row.name}`, { timeout: 120_000 }, async () => {
     const root = mkdtempSync(join(tmpdir(), 'anc-overlap-'));
     try {
       const log = join(root, 'log');
@@ -89,7 +101,8 @@ for (const row of OUTCOMES) {
       );
       const real = CHECKS.find((candidate) => candidate.id === 'test')!;
       const suite = { ...real, gatedBy: ['build'], holds: resource };
-      const results = await runChecks(['build', 'test'], process.env, [build, suite], { root });
+      const cache = row.mode === 'selected' ? await localCache(root) : undefined;
+      const results = await runChecks(['build', 'test'], process.env, [build, suite], { root, cache });
       const evaluation = evaluate(results);
 
       assert.deepEqual(startedBeforeBuildEnd, ['free'], 'the suite did not start beside the build');
