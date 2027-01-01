@@ -17,7 +17,7 @@ accessible fallback remain available without JavaScript.
 | [Content semantics](content-semantics.md) | Publication, links, identity, aliases, tags |
 | [SQLite contract](sqlite-contract.md) | Exact schema, invariants, query semantics |
 | [Build and browser runtime](build-and-runtime.md) | Artifact binding, Worker protocol, loading, failure, caching |
-| [Verification and evolution](verification-and-evolution.md) | Invariant evidence, ablation, design changes |
+| [Verification and evolution](verification-and-evolution.md) | Merge gate semantics, invariant evidence, ablation, design changes |
 
 ## Architecture, goals, and authority
 

@@ -7,10 +7,32 @@ in [`docs/goals/`](../goals/README.md) define bounded outcomes, workload-specifi
 benchmarks, and completion judgments; completed goals retain evidence in their
 archive. An architecture document is not a claim that a goal or release is done.
 
-Keep one repository verification entry point, `pnpm run verify`, invoked by CI.
+## The merge gate
+
+The single merge gate is `pnpm run verify`, and CI invokes that same entry point.
 Extend the actual pipeline rather than adding a parallel gate that bypasses
 existing publication checks. A documentation-only PR reports its document/SQL
 checks and unavailable full-suite prerequisites honestly.
+
+- **Local runs may answer from a cache.** The cache is content-addressed and keyed
+  on each check's declared inputs; only affected test files rerun. A check that
+  declares no inputs is never answered from it. A cached pass is iteration
+  feedback: affected files are found by a static scan.
+- **CI and `--full` never read the cache.** They run every check and test file.
+  A merge or completion verdict comes from one of them.
+- **CI shards the gate, never restates it.** Each of `n` jobs invokes
+  `pnpm run verify --shard=i/n` exactly once, covering `1..n`, and one aggregate
+  `verify` job, the required check, fails unless every shard succeeded. One
+  shard's pass is partial evidence.
+- **Only readers of `dist/` wait for the build.** Their test files are held until
+  the build and secret scan pass, and do not run if those fail. Other files start
+  beside the build, so no test may read a stale or half-written `dist/`.
+- **Ablation is the evidence standard.** Speed never justifies lost coverage. A
+  removed or consolidated test names the surviving gate, and mutating the product
+  behaviour it guarded turns that gate red.
+
+[`.harness/README.md`](../../.harness/README.md) owns the mechanics: checks,
+cache keys, test selection, sharding, and the dist wait.
 
 ## Required evidence for the implementation
 
