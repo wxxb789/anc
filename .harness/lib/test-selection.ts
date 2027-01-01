@@ -55,6 +55,7 @@ export const SUITE_ENTRIES: readonly string[] = [
   'tests/lock-dist.ts',
   'tests/support/build-cache-setup.ts',
   'tests/support/warm-cli-setup.ts',
+  'tests/support/dist-wait-setup.ts',
   'tests/support/shard-sequencer.ts',
 ];
 /** File filters past this length would not survive a Windows command line, so the whole suite runs. */

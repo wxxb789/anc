@@ -47,6 +47,7 @@ export const SHARD_WEIGHTS: Readonly<Record<string, number>> = {
   'tests/packaging.test.ts': 7,
   'tests/snapshot-hydration.test.ts': 7,
   'tests/verify.test.ts': 7,
+  'tests/dist-overlap.test.ts': 12,
   'tests/media-pipeline.test.ts': 6,
   'tests/graph-runtime.test.ts': 6,
   'tests/media-r2.test.ts': 6,

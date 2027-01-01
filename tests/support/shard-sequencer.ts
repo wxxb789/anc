@@ -16,6 +16,7 @@ import { relative } from 'node:path';
 
 import { BaseSequencer, type TestSpecification } from 'vitest/node';
 
+import { distGate } from '../../.harness/lib/dist-signal.ts';
 import { DEFAULT_WEIGHT, SHARD_WEIGHTS } from './shard-weights.ts';
 
 const byPath = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0);
@@ -44,6 +45,33 @@ export function assignShards(
   return shards.map((shard) => shard.files);
 }
 
+/** What the build and secret scan take beside the suite, in {@link SHARD_WEIGHTS} units. */
+const BUILD_WEIGHT = 30;
+
+/**
+ * The order while the build runs beside the suite. A dist-reading file holds its
+ * worker idle until the build is done, so other files go first, until they are
+ * `lead` work: enough to keep every worker busy for the build. The rest follow
+ * by cost. Only speed depends on this; `dist-wait-setup.ts` does the waiting.
+ */
+export function overlapOrder(
+  files: readonly string[],
+  lead: number,
+  distTests: readonly string[],
+  weights: Readonly<Record<string, number>> = SHARD_WEIGHTS,
+): string[] {
+  const compare = byCost(weights);
+  const first: string[] = [];
+  let load = 0;
+  for (const file of files.filter((candidate) => !distTests.includes(candidate)).sort(compare)) {
+    if (load >= lead) break;
+    first.push(file);
+    load += weightOf(file, weights);
+  }
+  const taken = new Set(first);
+  return [...first, ...files.filter((file) => !taken.has(file)).sort(compare)];
+}
+
 export class WeightedSequencer extends BaseSequencer {
   private pathOf(spec: TestSpecification): string {
     return relative(this.ctx.config.root, spec.moduleId).replaceAll('\\', '/');
@@ -61,6 +89,12 @@ export class WeightedSequencer extends BaseSequencer {
    * fallback is file size, which says little about cost here.
    */
   override async sort(specs: TestSpecification[]): Promise<TestSpecification[]> {
+    const gate = distGate(process.env);
+    if (gate !== undefined) {
+      const byFile = new Map(specs.map((spec) => [this.pathOf(spec), spec]));
+      const lead = BUILD_WEIGHT * this.ctx.config.maxWorkers;
+      return overlapOrder([...byFile.keys()], lead, gate.files).map((file) => byFile.get(file)!);
+    }
     if (this.ctx.config.shard === undefined) return super.sort(specs);
     const compare = byCost(SHARD_WEIGHTS);
     return [...specs].sort((left, right) => compare(this.pathOf(left), this.pathOf(right)));

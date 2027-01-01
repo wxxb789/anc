@@ -7,8 +7,7 @@
 import { realpathSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { lockDist } from '../scripts/dist-lock.ts';
-import { LOCK_HELD_VARIABLE } from '../scripts/build-site.ts';
+import { LOCK_HELD_VARIABLE, lockDist } from '../scripts/dist-lock.ts';
 import { DIST_TESTS } from './lib/dist-tests.ts';
 import { isCiEnvironment } from './lib/gitleaks.ts';
 import { MissingExecutableError, runCommand } from './lib/process.ts';

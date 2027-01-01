@@ -6,6 +6,9 @@
  * the repository root this file resolves out of its own URL, which is why the
  * runner behaves the same from the root, a subdirectory, and `$TEMP`.
  *
+ * The test suite starts beside the build it is gated by; only its dist-reading
+ * files wait for that build (`lib/dist-signal.ts`).
+ *
  * Locally, a passing verdict is cached by the content of what the check reads
  * (`lib/cache.ts`), and the test suite runs only the files whose inputs changed
  * (`lib/test-selection.ts`). CI and `--full` run everything.
@@ -30,6 +33,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { openCache, selectPaths, treeDigest, type InputSpec, type VerifyCache } from './lib/cache.ts';
+import { LOCK_HELD_VARIABLE, LOCK_PATH, lockDist } from '../scripts/dist-lock.ts';
+import { withDistSignal } from './lib/dist-signal.ts';
 import { DIST_TESTS } from './lib/dist-tests.ts';
 import { findLineEndingViolations } from './lib/eol.ts';
 import { isCiEnvironment, runRepoGitleaks } from './lib/gitleaks.ts';
@@ -70,7 +75,26 @@ export interface CheckContext {
   /** Absent under CI and outside a git checkout. */
   readonly cache?: VerifyCache;
   readonly shard?: Shard;
+  /** Resolves to the `gatedBy` checks that did not pass; set only for a check that has some. */
+  readonly gate?: Promise<readonly string[]>;
 }
+
+/** Something several checks use that nothing else may use while any of them runs. */
+export interface Resource {
+  /** Added to a holder's environment, so its child processes do not wait for the resource again. */
+  readonly env: NodeJS.ProcessEnv;
+  /** Resolves to the release, once the resource is free. */
+  readonly acquire: () => Promise<() => void>;
+}
+
+/**
+ * `dist/`, held from before the build until the suite that reads it has exited,
+ * so no other build can empty it in between.
+ */
+export const DIST_DIRECTORY: Resource = {
+  env: { [LOCK_HELD_VARIABLE]: '1' },
+  acquire: () => lockDist('pnpm run verify', LOCK_PATH, (message) => console.error(message)),
+};
 
 /**
  * How a check behaves across shards. A check that declares nothing runs on the
@@ -88,6 +112,13 @@ export interface CheckDefinition {
   readonly command?: readonly string[];
   /** Checks that must pass first; each is listed earlier in the registry. */
   readonly needs?: readonly string[];
+  /**
+   * Checks that must pass for this one to pass, but that it runs beside: it is
+   * told their outcome through `context.gate`. Each is listed earlier.
+   */
+  readonly gatedBy?: readonly string[];
+  /** Acquired once for all its holders, before the first of them runs. */
+  readonly holds?: Resource;
   readonly sharding?: Sharding;
   readonly timeoutMs: number;
   /** Everything the verdict depends on; a check that declares nothing is never cached. */
@@ -190,30 +221,36 @@ const TEST_TIMEOUT_MS = 1_800_000;
 /** The suite, file-selected against the cache locally and whole wherever there is none. */
 function testCheck(): CheckDefinition {
   const whole = commandCheck('test', 'Test suite', TEST_TIMEOUT_MS, TEST_COMMAND, undefined, 'partition');
+  const suite = (context: CheckContext) =>
+    context.cache === undefined
+      ? whole.run(context)
+      : runSelectiveTests({
+          root: context.root,
+          env: context.env,
+          cache: context.cache,
+          command: TEST_COMMAND,
+          timeoutMs: TEST_TIMEOUT_MS,
+          distTests: DIST_TESTS,
+        });
   return {
     ...whole,
-    needs: ['scan-secrets'],
-    run: (context) =>
-      context.cache === undefined
-        ? whole.run(context)
-        : runSelectiveTests({
-            root: context.root,
-            env: context.env,
-            cache: context.cache,
-            command: TEST_COMMAND,
-            timeoutMs: TEST_TIMEOUT_MS,
-            distTests: DIST_TESTS,
-          }),
+    gatedBy: ['scan-secrets'],
+    holds: DIST_DIRECTORY,
+    run: async (context) =>
+      context.gate === undefined
+        ? suite(context)
+        : withDistSignal(context.gate, DIST_TESTS, async (env) => suite({ ...context, env: { ...context.env, ...env } })),
   };
 }
 
 /**
  * Every gate, in report order. Checks run concurrently unless `needs` orders them.
  *
- * `test` needs the build: half the suite reads the `dist/` it writes, so running
- * earlier would measure the previous build. For the same reason a cached build
- * counts only while `dist/` is still the one it wrote. Under `--shard` that build
- * is replicated, since every shard runs some of the files that read it. The rest
+ * `test` is gated by the build: it starts beside it, and the files that read
+ * `dist/` (`lib/dist-tests.ts`) wait for it inside the suite, so that none
+ * measures the previous or a half-written build. For the same reason a cached
+ * build counts only while `dist/` is still the one it wrote. Under `--shard` that
+ * build is replicated, since every shard runs some of the files that read it. The rest
  * stay on the first shard unbalanced: they run beside its tests and cost
  * seconds against the suite's minutes.
  */
@@ -231,14 +268,17 @@ export const CHECKS: readonly CheckDefinition[] = [
   // `./.harness/tests`, not `.harness/tests`: Bun reads a leading-dot pattern
   // without `./` as a name filter, matches no file, and exits 1.
   commandCheck('harness-test', 'Harness self-tests', 600_000, ['bun', 'test', '--parallel', './.harness/tests'], {
-    include: ['.harness/**', '.github/scripts/**', 'package.json', 'pnpm-lock.yaml', 'tsconfig.json', 'vitest.config.ts'],
+    include: ['.harness/**', '.github/scripts/**', 'scripts/dist-lock.ts', 'package.json', 'pnpm-lock.yaml', 'tsconfig.json', 'vitest.config.ts'],
     tools: ['node', 'bun', 'pnpm', 'git', 'gitleaks', 'deps'],
   }),
-  commandCheck('scan-secrets', 'Build and secret scan', 1_200_000, ['node', 'scripts/build-site.ts', '--scan-secrets'], {
-    include: [...PRODUCT_TREE, ...BUILD_ROOT_FILES],
-    tools: ['node', 'pnpm', 'git', 'gitleaks', 'deps'],
-    outputs: ['dist'],
-  }, 'replicate'),
+  {
+    ...commandCheck('scan-secrets', 'Build and secret scan', 1_200_000, ['node', 'scripts/build-site.ts', '--scan-secrets'], {
+      include: [...PRODUCT_TREE, ...BUILD_ROOT_FILES],
+      tools: ['node', 'pnpm', 'git', 'gitleaks', 'deps'],
+      outputs: ['dist'],
+    }, 'replicate'),
+    holds: DIST_DIRECTORY,
+  },
   testCheck(),
   violationCheck({
     id: 'eol',
@@ -430,10 +470,19 @@ async function runCheck(definition: CheckDefinition, context: CheckContext): Pro
   return { id, title, ...outcome, ms: performance.now() - started };
 }
 
+/** A check that ran beside its gate passes only if the gate did. */
+async function runGated(definition: CheckDefinition, context: CheckContext): Promise<CheckResult> {
+  const result = await runCheck(definition, context);
+  const blockers = (await context.gate) ?? [];
+  if (blockers.length === 0) return result;
+  const { cached: _cached, ...ran } = result;
+  return { ...ran, status: 'FAIL', detail: `blocked by ${blockers.join(', ')}; ${result.detail}` };
+}
+
 /**
  * Run the named checks, each as soon as its `needs` have passed, and report them
- * in the order named. A need must be named earlier, which rules out cycles (an
- * unsettled promise would let the process exit 0 without a verdict).
+ * in the order named. A need or gate must be named earlier, which rules out
+ * cycles (an unsettled promise would let the process exit 0 without a verdict).
  */
 export async function runChecks(
   ids: readonly string[],
@@ -454,17 +503,33 @@ export async function runChecks(
     return definition;
   });
   plan.forEach((definition, index) => {
-    for (const need of definition.needs ?? []) {
+    for (const need of [...(definition.needs ?? []), ...(definition.gatedBy ?? [])]) {
       if (!ids.slice(0, index).includes(need)) throw new Error(`${definition.id} needs ${need}, which is not run before it`);
     }
   });
+  const held = new Map<Resource, Promise<() => void>>();
+  /** The context `definition` runs in, once it holds what it declares. */
+  const contextFor = async (definition: CheckDefinition): Promise<CheckContext> => {
+    const { holds, gatedBy } = definition;
+    // A gate that threw is a gate that did not pass; the throw surfaces from its own check.
+    const gate = gatedBy && Promise.all(
+      gatedBy.map((id) => scheduled.get(id)!.then((result) => (result.status === 'PASS' ? [] : [id]), () => [id])),
+    ).then((blockers) => blockers.flat());
+    let given = context.env;
+    if (holds !== undefined) {
+      if (!held.has(holds)) held.set(holds, holds.acquire());
+      await held.get(holds);
+      given = { ...given, ...holds.env };
+    }
+    return { ...context, env: given, ...(gate === undefined ? {} : { gate }) };
+  };
   for (const definition of plan) {
     const needs = (definition.needs ?? []).map((need) => scheduled.get(need)!);
     scheduled.set(
       definition.id,
-      Promise.all(needs).then((results) => {
+      Promise.all(needs).then(async (results) => {
         const blockers = results.filter((result) => result.status !== 'PASS').map((result) => result.id);
-        if (blockers.length === 0) return runCheck(definition, context);
+        if (blockers.length === 0) return runGated(definition, await contextFor(definition));
         const { id, title } = definition;
         return { id, title, status: 'FAIL' as const, detail: `blocked by ${blockers.join(', ')}`, ms: 0 };
       }),
@@ -472,6 +537,9 @@ export async function runChecks(
   }
   // Settle everything before rethrowing, so no check is left running unreported.
   const settled = await Promise.allSettled(scheduled.values());
+  for (const acquired of await Promise.allSettled(held.values())) {
+    if (acquired.status === 'fulfilled') acquired.value();
+  }
   return settled.map((entry) => {
     if (entry.status === 'rejected') throw entry.reason;
     return entry.value;

@@ -205,7 +205,7 @@ test('CI runs the browser gates rather than letting them skip', () => {
   );
 });
 
-test('verify runs every gate, and the build it measures happens before the tests', () => {
+test('verify runs every gate, and no test reads the build before it has passed', () => {
   // One pointer, never an `&&` chain: a second spelling of the check list is
   // the drift this file exists to prevent.
   assert.equal(
@@ -223,20 +223,28 @@ test('verify runs every gate, and the build it measures happens before the tests
     'the harness registry lost, renamed, or reordered a gate',
   );
 
-  // Ordering is a real defect class here, not pedantry. Half the suite reads
+  // Ordering is a real defect class here, not pedantry. Part of the suite reads
   // `dist/` — the CSP gates, the residue-adjacent page scans, the byte budget —
-  // and a suite that runs before the build measures the *previous* build, so a
-  // change that breaks the output would pass on stale files.
+  // and a file that runs before the build measures the *previous* build, so a
+  // change that breaks the output would pass on stale files. The suite starts
+  // beside the build, so the order is per file: the registry gates `test` on the
+  // build, and the setup file holds each dist reader until the gate answers
+  // (`tests/dist-overlap.test.ts` drives that wiring).
   const scan = CHECKS.find((check) => check.id === 'scan-secrets');
   assert.deepEqual(
     scan?.command,
     ['node', 'scripts/build-site.ts', '--scan-secrets'],
     'the build and secret scan is not the command the release path runs',
   );
+  const suite = CHECKS.find((check) => check.id === 'test');
   assert.deepEqual(
-    CHECKS.find((check) => check.id === 'test')?.needs,
+    suite?.gatedBy,
     ['scan-secrets'],
-    'the tests no longer wait for the build, so they would measure the previous build',
+    'the tests are no longer gated on the build, so they would measure the previous build',
+  );
+  assert.ok(
+    suite?.holds !== undefined && suite.holds === scan?.holds,
+    'the suite and the build no longer hold one dist/ lock, so another build could empty it between them',
   );
 
   // The default group is the set CI gets by calling the alias with no
@@ -292,10 +300,12 @@ test('the residue scan is a blocking link of the build, not an advisory step', (
 const DIST_DEPENDENCIES: readonly RegExp[] = [
   /from '\.\/support\/(built-routes|dist-browser|search)\.ts'/,
   /from '\.\.\/src\/lib\/(content|artifact-source)\.ts'/,
-  /'\.\.\/dist\/|new URL\('dist\/', ROOT\)|join\(ROOT, 'dist'\)/,
+  /'\.\.\/dist\/|new URL\('dist\/', ROOT\)|join\(ROOT, 'dist'[,)]/,
 ];
 
-test('build:fixture runs every test file that reads dist/ or its corpus', () => {
+// The list also decides which files wait for the build, so a missing name is a
+// file that may read a half-written or previous `dist/`.
+test('the dist list names every test file that reads dist/ or its corpus', () => {
   const tests = new URL('tests/', ROOT);
   const readers = readdirSync(tests)
     .filter((name) => name.endsWith('.test.ts') && name !== 'verify.test.ts')
@@ -308,7 +318,7 @@ test('build:fixture runs every test file that reads dist/ or its corpus', () => 
   assert.deepEqual(
     readers.filter((file) => !DIST_TESTS.includes(file)),
     [],
-    'these files read dist/ or its corpus but `build:fixture` would skip them (.harness/lib/dist-tests.ts)',
+    'these files read dist/ or its corpus but would not wait for the build, and `build:fixture` would skip them (.harness/lib/dist-tests.ts)',
   );
   for (const file of DIST_TESTS) assert.ok(existsSync(new URL(file, ROOT)), `${file} is listed but does not exist`);
 });

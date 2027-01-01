@@ -9,10 +9,10 @@ import assert from 'node:assert/strict';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { test } from 'vitest';
+import { afterEach, beforeEach, test, vi } from 'vitest';
 import type { TestSpecification, Vitest } from 'vitest/node';
 
-import { assignShards, WeightedSequencer } from './support/shard-sequencer.ts';
+import { assignShards, overlapOrder, WeightedSequencer } from './support/shard-sequencer.ts';
 import { SHARD_WEIGHTS } from './support/shard-weights.ts';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -23,6 +23,14 @@ const TEST_FILES = readdirSync(join(ROOT, 'tests'), { recursive: true, encoding:
   .sort();
 
 const COUNTS = [1, 2, 4, 8, 9];
+
+// Under the runner the workers inherit its dist gate, which selects the other sort order.
+beforeEach(() => {
+  vi.stubEnv('ANC_DIST_SIGNAL', undefined);
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 /** What one shard's sequencer returns when vitest hands it `files`. */
 async function shardOf(files: readonly string[], index: number, count: number): Promise<string[]> {
@@ -48,6 +56,25 @@ test.each([
   ['an unlisted file still lands on a shard', { a: 5 }, [['a'], ['b', 'c', 'd']]],
 ])('%s', (_, weights, expected) => {
   assert.deepEqual(assignShards(['d', 'c', 'b', 'a'], 2, weights), expected);
+});
+
+test.each([
+  ['files that need no build lead, heaviest first, until they cover it', 6, ['c', 'd', 'a', 'b']],
+  ['a lead nothing covers puts every dist reader last', 100, ['c', 'd', 'b', 'a']],
+  ['no build to cover leaves the order by cost', 0, ['a', 'c', 'd', 'b']],
+])('while the build runs, %s', (_, lead, expected) => {
+  assert.deepEqual(overlapOrder(['d', 'c', 'b', 'a'], lead, ['a'], { a: 10, b: 1, c: 5, d: 4 }), expected);
+});
+
+test('the sequencer uses that order only when the runner named a dist gate', async () => {
+  // One worker: the lead is the build's own weight, which the heaviest file covers.
+  const [dist, heavy] = ['tests/publish-set-cli.test.ts', 'tests/svg-security.test.ts'];
+  const ctx = { config: { root: ROOT, maxWorkers: 1 } } as unknown as Vitest;
+  const specs = [dist, heavy].map((file) => ({ moduleId: join(ROOT, file) }) as unknown as TestSpecification);
+  vi.stubEnv('ANC_DIST_SIGNAL', 'unused');
+  vi.stubEnv('ANC_DIST_FILES', JSON.stringify([dist]));
+  const sorted = await new WeightedSequencer(ctx).sort(specs);
+  assert.deepEqual(sorted, [specs[1], specs[0]], 'a file waiting on the build was started first');
 });
 
 test('every weighted file exists', () => {

@@ -1,7 +1,9 @@
 /**
  * The test files whose verdict depends on the site in `dist/` or on the corpus it
- * was built from. `build:fixture` runs only these; every other file builds its
- * own corpus and cannot change between corpora.
+ * was built from. The runner starts the suite beside the build and holds only
+ * these until it has passed (`dist-signal.ts`), and `build:fixture` runs only
+ * these; every other file builds its own corpus and cannot change between
+ * corpora.
  *
  * `tests/verify.test.ts` fails when a file that reads either one is missing here.
  */

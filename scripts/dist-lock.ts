@@ -46,6 +46,15 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+/**
+ * Set by a caller that already holds the lock, so a child does not wait on it.
+ *
+ * `.harness/check.ts` and `.harness/build-fixture.ts` set it. Without it the
+ * child would block for ever on a lock its parent will not release until the
+ * child returns.
+ */
+export const LOCK_HELD_VARIABLE = 'PUBLISH_DIST_LOCK_HELD';
+
 /** The lock file. Inside `.astro/`, which `.gitignore` already names. */
 export const LOCK_PATH: string = fileURLToPath(new URL('../.astro/dist.lock', import.meta.url));
 
@@ -120,9 +129,14 @@ function dead(held: Held): boolean {
  *   scratch path so they can exercise this mechanism *inside* a suite run that
  *   is already holding the real one — measured, taking the real lock from a
  *   test deadlocks the run against its own `globalSetup`.
+ * @param notice Where "waiting for" goes; the runner keeps it off its report.
  * @returns A release function, safe to call twice.
  */
-export async function lockDist(what: string, path: string = LOCK_PATH): Promise<() => void> {
+export async function lockDist(
+  what: string,
+  path: string = LOCK_PATH,
+  notice: (message: string) => void = console.log,
+): Promise<() => void> {
   mkdirSync(join(path, '..'), { recursive: true });
 
   /** Consecutive polls where the holder could not be read. See below. */
@@ -183,7 +197,7 @@ export async function lockDist(what: string, path: string = LOCK_PATH): Promise<
         rmSync(path, { force: true });
         continue;
       }
-      console.log(`waiting for dist/ — held by ${held.what} (pid ${held.pid})`);
+      notice(`waiting for dist/ — held by ${held.what} (pid ${held.pid})`);
       await new Promise((resolve) => setTimeout(resolve, POLL_MS));
     }
   }
