@@ -108,7 +108,9 @@ test.concurrent('the suite is handed its slice, and the whole suite without one'
   const root = mkdtempSync(join(tmpdir(), 'anc-shard-'));
   try {
     writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'probe', scripts: { test: 'node echo.js' } }));
-    writeFileSync(join(root, 'echo.js'), "console.log('ARGS=' + JSON.stringify(process.argv.slice(2)));");
+    const file = '✓ tests/a.test.ts (1 test) 25ms';
+    const script = `console.log('ARGS=' + JSON.stringify(process.argv.slice(2))); console.log(' ${file}');`;
+    writeFileSync(join(root, 'echo.js'), script);
     // Without this, each `pnpm test` first installs the (empty) project, and the two runs race to do it.
     writeFileSync(join(root, 'pnpm-workspace.yaml'), 'verifyDepsBeforeRun: false\n');
     const suite = CHECKS.find((check) => check.id === 'test')!;
@@ -118,6 +120,8 @@ test.concurrent('the suite is handed its slice, and the whole suite without one'
         const outcome = await suite.run({ root, env: process.env, ...(shard === undefined ? {} : { shard }) });
         assert.equal(outcome.status, 'PASS', outcome.output);
         assert.ok(outcome.output?.includes(`ARGS=${forwarded}`), outcome.output);
+        // A passing check prints no output, so a shard reprints what each file cost.
+        assert.equal(outcome.report, shard === undefined ? undefined : file);
       }),
     );
   } finally {
@@ -309,5 +313,7 @@ test('a sharded report names its shard, so it is not read as the whole gate', ()
   const human = formatHuman(evaluation, { index: 2, count: 4 });
   assert.match(human, /^== anc verification \[shard 2\/4\]$/m);
   assert.match(human, /^GATE: PASS \[shard 2\/4\]$/m);
+  const timed = evaluate([{ ...result('test', 'PASS'), report: 'one\ntwo' }]);
+  assert.match(formatHuman(timed), /^PASS .*\n  one\n  two$/m, 'a passing check lost its report lines');
   assert.equal((JSON.parse(formatJson(evaluation, { index: 2, count: 4 })) as { shard: string }).shard, '2/4');
 });

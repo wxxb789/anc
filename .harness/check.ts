@@ -41,6 +41,7 @@ import { isCiEnvironment, runRepoGitleaks } from './lib/gitleaks.ts';
 import { findSourceLocViolations, MAX_SOURCE_LOC } from './lib/loc.ts';
 import { scanLockfileHygiene } from './lib/lockfile.ts';
 import { boundedLines, MissingExecutableError, runCommand } from './lib/process.ts';
+import { readTimings } from './lib/shard-timings.ts';
 import { BUILD_ROOT_FILES, PRODUCT_TREE, runSelectiveTests } from './lib/test-selection.ts';
 
 export type CheckStatus = 'PASS' | 'FAIL' | 'SKIP' | 'BOUNDARY';
@@ -52,6 +53,8 @@ export interface CheckResult {
   readonly detail: string;
   readonly ms: number;
   readonly output?: string;
+  /** Lines the report prints under the check whatever its status. */
+  readonly report?: string;
   /** Key prefix of the cached verdict that answered instead of a run. */
   readonly cached?: string;
 }
@@ -60,6 +63,7 @@ interface CheckOutcome {
   readonly status: CheckStatus;
   readonly detail: string;
   readonly output?: string;
+  readonly report?: string;
   readonly cached?: string;
 }
 
@@ -221,9 +225,15 @@ const TEST_TIMEOUT_MS = 1_800_000;
 /** The suite, file-selected against the cache locally and whole wherever there is none. */
 function testCheck(): CheckDefinition {
   const whole = commandCheck('test', 'Test suite', TEST_TIMEOUT_MS, TEST_COMMAND, undefined, 'partition');
+  // A shard is a CI slice: its log is where the next shard weights are read from.
+  const timed = async (context: CheckContext): Promise<CheckOutcome> => {
+    const outcome = await whole.run(context);
+    if (context.shard === undefined) return outcome;
+    return { ...outcome, report: readTimings(outcome.output ?? '').map(({ line }) => line).join('\n') };
+  };
   const suite = (context: CheckContext) =>
     context.cache === undefined
-      ? whole.run(context)
+      ? timed(context)
       : runSelectiveTests({
           root: context.root,
           env: context.env,
@@ -583,6 +593,7 @@ export function formatHuman(evaluation: Evaluation, shard?: Shard): string {
   for (const check of evaluation.checks) {
     const status = check.cached === undefined ? check.status : `${check.status} (cached ${check.cached})`;
     lines.push(`${status.padEnd(8)}  ${check.title} (${check.detail}) [${(check.ms / 1000).toFixed(1)}s]`);
+    for (const line of check.report ? check.report.split('\n') : []) lines.push(`  ${line}`);
     if (check.status === 'FAIL' && check.output !== undefined) {
       for (const line of boundedLines(check.output)) lines.push(`  ${line}`);
     }
