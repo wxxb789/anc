@@ -16,7 +16,8 @@
  *    with `lang="zh-CN"`.
  *
  * The content build is a release build because that is the gate that runs the
- * residue and secret scanners; the localized one only renders fixed prose.
+ * residue and secret scanners. The localized routes are read from the shared
+ * `unicodeSite` build: their prose follows the language alone.
  */
 
 import { createHash } from 'node:crypto';
@@ -25,10 +26,11 @@ import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
-import { buildCached } from './support/build-cache.ts';
+import { buildContent } from './support/build-cache.ts';
 import { runAncAsync } from './support/cli.ts';
 import { commitReviewedPublishSet, gitEnv, initRepo } from './support/git.ts';
 import { withScratch, writeTree } from './support/scratch.ts';
+import { unicodeSite } from './support/snapshot-corpus.ts';
 import {
   EXIF_MARKER,
   XMP_MARKER,
@@ -38,6 +40,12 @@ import {
 } from './support/metadata.ts';
 
 const CONFIG = 'title: Stranger Notes\norigin: https://notes.example.org/\n';
+
+// What tells the two languages of each fixed route apart.
+const FIXED_ROUTES = [
+  { route: 'about', chinese: '页面如何来到这里', english: 'How pages get here' },
+  { route: 'privacy', chinese: '这个站点不做什么', english: 'What this site does not do' },
+] as const;
 
 const MSW_NOTE = [
   '# Mocking the Network',
@@ -74,8 +82,8 @@ test('a stranger\'s msw content and metadata-bearing images survive a release bu
 
     const [release, localized] = await Promise.all([
       runAncAsync(root, ['build', '--release'], { env: gitEnv() }),
-      // Fixed prose follows the language alone, so no release or corpus is needed.
-      buildCached({ files: { 'note.md': '# Note\n\nOrdinary prose.\n' }, config: 'language: zh-CN\n' }),
+      // Configured as `language: zh-CN`. Fixed prose follows that alone, so any such corpus serves.
+      unicodeSite(),
     ]);
     assert.equal(release.status, 0, `release build failed:\n${release.output}`);
     assert.match(release.output, /residue scan ok/, 'the build did not report a residue scan');
@@ -91,7 +99,7 @@ test('a stranger\'s msw content and metadata-bearing images survive a release bu
     // English is the default for an unconfigured build.
     const englishAbout = readFileSync(join(root, 'dist', 'about', 'index.html'), 'utf8');
     assert.match(englishAbout, /<html[^>]*lang="en"/);
-    assert.ok(englishAbout.includes('How pages get here'), 'the default about page is not English');
+    assert.ok(englishAbout.includes(FIXED_ROUTES[0].english), 'the default about page is not English');
 
     // Every declared asset exists, is content-addressed, and carries neither
     // marker. The source check is the positive control.
@@ -132,14 +140,23 @@ test('a stranger\'s msw content and metadata-bearing images survive a release bu
     assert.equal(reviewed.status, 0, reviewed.output);
     assert.equal(readFileSync(join(root, '.publish-set.json'), 'utf8'), ledger);
 
+    // The shared corpus is other tests' to grow. A note quoting either language's
+    // marker could answer for the fixed prose below.
+    const notes = buildContent(localized);
+    const quoted = readdirSync(notes, { recursive: true, encoding: 'utf8' })
+      .filter((name) => name.endsWith('.md'))
+      .map((name) => readFileSync(join(notes, name), 'utf8'));
+    assert.ok(quoted.length > 0, 'the shared corpus has no notes to check');
+    for (const marker of FIXED_ROUTES.flatMap(({ chinese, english }) => [chinese, english])) {
+      assert.ok(!quoted.some((note) => note.includes(marker)), `a shared note quotes "${marker}"`);
+    }
+
     // `language: zh-CN` localizes both fixed routes.
-    const chineseAbout = readFileSync(join(localized, 'about', 'index.html'), 'utf8');
-    const chinesePrivacy = readFileSync(join(localized, 'privacy', 'index.html'), 'utf8');
-    assert.match(chineseAbout, /<html[^>]*lang="zh-CN"/);
-    assert.match(chinesePrivacy, /<html[^>]*lang="zh-CN"/);
-    assert.ok(chineseAbout.includes('页面如何来到这里'), 'the about page did not localize');
-    assert.ok(chinesePrivacy.includes('这个站点不做什么'), 'the privacy page did not localize');
-    assert.ok(!chineseAbout.includes('How pages get here'), 'the about page kept its English prose');
-    assert.ok(!chinesePrivacy.includes('What this site does not do'), 'the privacy page kept its English prose');
+    for (const { route, chinese, english } of FIXED_ROUTES) {
+      const html = readFileSync(join(localized, route, 'index.html'), 'utf8');
+      assert.match(html, /<html[^>]*lang="zh-CN"/, `the ${route} page is not marked zh-CN`);
+      assert.ok(html.includes(chinese), `the ${route} page did not localize`);
+      assert.ok(!html.includes(english), `the ${route} page kept its English prose`);
+    }
   });
 }, 300_000);
