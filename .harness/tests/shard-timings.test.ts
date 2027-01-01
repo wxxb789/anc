@@ -47,7 +47,7 @@ test('weights are whole seconds of the median, heaviest first, without rows the 
 });
 
 const RUNS: readonly (readonly [string, readonly string[], number])[] = [
-  ['every test file timed across the logs', [line('a', 3000), line('b', 20)], 0],
+  ['every test file timed across the logs', [line('a', 3000), line('support/b', 20)], 0],
   ["a shard's log left out", [line('a', 3000)], 1],
   ['no log at all', [], 2],
 ];
@@ -57,7 +57,7 @@ for (const [name, logs, status] of RUNS) {
     const root = mkdtempSync(join(tmpdir(), 'anc-shard-weights-'));
     try {
       mkdirSync(join(root, 'tests', 'support'), { recursive: true });
-      for (const file of ['a', 'b']) writeFileSync(join(root, 'tests', `${file}.test.ts`), '');
+      for (const file of ['a', 'support/b']) writeFileSync(join(root, 'tests', `${file}.test.ts`), '');
       const paths = logs.map((text, index) => {
         const path = join(root, `${index}.log`);
         writeFileSync(path, text);
@@ -68,7 +68,7 @@ for (const [name, logs, status] of RUNS) {
       const table = join(root, WEIGHTS_PATH);
       assert.equal(existsSync(table), status === 0, 'a refused run wrote a table');
       if (status === 0) assert.match(readFileSync(table, 'utf8'), /'tests\/a\.test\.ts': 3,\n\};\n$/);
-      if (status === 1) assert.ok(said.includes('  tests/b.test.ts'), said.join('\n'));
+      if (status === 1) assert.ok(said.includes('  tests/support/b.test.ts'), said.join('\n'));
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
