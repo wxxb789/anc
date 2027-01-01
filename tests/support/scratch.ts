@@ -6,7 +6,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterAll, onTestFinished } from 'vitest';
+import { afterAll, onTestFinished, type TestContext } from 'vitest';
 
 import { RUN_ROOT_VARIABLE } from './build-cache-setup.ts';
 
@@ -36,18 +36,23 @@ export function runTempRoot(): string {
  *
  * Per test, not `afterEach` over everything handed out: under `test.concurrent`
  * the first test to finish would remove its siblings' directories while they
- * still run. That deleted a live `report.json` in `tests/dist-overlap.test.ts`.
+ * still run. A concurrent test must also pass its context's `onTestFinished`:
+ * the imported one binds to whichever test started last, not to the caller.
+ * That deleted a live `report.json` in `tests/dist-overlap.test.ts`.
  */
-export function useScratch(prefix: string, scope: 'each' | 'all' = 'each'): () => string {
+export function useScratch(
+  prefix: string,
+  scope: 'each' | 'all' = 'each',
+): (finished?: TestContext['onTestFinished']) => string {
   const owned: string[] = [];
   if (scope === 'all') {
     afterAll(() => {
       for (const directory of owned.splice(0)) removeScratch(directory);
     });
   }
-  return () => {
+  return (finished = onTestFinished) => {
     const directory = mkdtempSync(join(tmpdir(), prefix));
-    if (scope === 'each') onTestFinished(() => removeScratch(directory));
+    if (scope === 'each') finished(() => removeScratch(directory));
     else owned.push(directory);
     return directory;
   };
