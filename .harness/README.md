@@ -101,7 +101,7 @@ did. See [Suite beside the build](#suite-beside-the-build).
 | id | What it proves |
 | --- | --- |
 | `lint` | `oxlint` reports nothing |
-| `check` | `astro check` type-checks `src/`, `scripts/`, and `.harness/` |
+| `check` | `astro check` type-checks `src/`, `scripts/`, and `.harness/`, with its own Astro cache (`astro-check.config.mjs`) because it runs beside the build |
 | `harness-test` | `bun test --parallel ./.harness/tests` — runner & lib contracts |
 | `scan-secrets` | `node scripts/build-site.ts --scan-secrets` (`gitleaks 8.30.1` over `dist/`) |
 | `test` | `vitest run` — product suite (some files read the `dist/` built above), file-selected off CI |

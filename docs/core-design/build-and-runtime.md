@@ -36,7 +36,9 @@ copy of the project surface as Astro's root plus the package's ancestor
 `node_modules` chain linked one level per ancestor. Astro therefore writes its
 own `.astro/` state inside the scratch copy, not inside the package; nothing is
 ever created in a non-writable package root, and both roots keep Astro's
-prerender rename on one device.
+prerender rename on one device. Astro's `cacheDir` is inside the private
+workspace too: its content sync renames directories there, so builds sharing one
+cache fail each other.
 
 The private binding is a build seam, not a public manifest. It contains no local
 path, content body, corpus index, count, or second copy of the DB schema. Its URL

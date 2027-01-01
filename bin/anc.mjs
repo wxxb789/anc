@@ -620,7 +620,12 @@ async function buildInto(contentDirectory, outDirectory, report, release, media)
     // build, or the copy `prepareBuildWorkspace` made for a read-only package.
     // That copy is what keeps Astro's own `.astro/` writes inside the build's
     // scratch tree.
-    await astroBuild({ outDir: staging, logLevel: 'error' });
+    // `cacheDir` is per build. Astro's default, `<root>/node_modules/.astro`, is
+    // one directory for every build from this package, and the content sync
+    // replaces `vite-sync/deps` under it by renaming: concurrent cold builds
+    // failed there with EPERM or ENOENT on Windows. Nothing in it is worth
+    // keeping between runs.
+    await astroBuild({ outDir: staging, cacheDir: join(workspace, 'astro-cache'), logLevel: 'error' });
 
     const { copySnapshotToOutput } = await import('../scripts/copy-snapshot.ts');
     copySnapshotToOutput(staging, snapshotDirectory);

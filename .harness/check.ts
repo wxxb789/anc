@@ -211,6 +211,8 @@ function violationCheck<Scan extends { readonly violations: readonly string[] }>
   };
 }
 
+export const CHECK_ASTRO_CONFIG = '.harness/astro-check.config.mjs';
+
 /** Neither the linter nor the type checker reads Markdown. */
 const PROSE: readonly string[] = ['**/*.md'];
 const EVERYTHING: readonly string[] = ['**'];
@@ -260,7 +262,9 @@ export const CHECKS: readonly CheckDefinition[] = [
     exclude: PROSE,
     tools: ['node', 'pnpm', 'deps'],
   }),
-  commandCheck('check', 'Type check', 600_000, ['pnpm', 'run', 'check'], {
+  // Its own Astro cache: this runs beside the build, and each one's content sync
+  // renames directories in the cache.
+  commandCheck('check', 'Type check', 600_000, ['pnpm', 'run', 'check', '--config', CHECK_ASTRO_CONFIG], {
     include: EVERYTHING,
     exclude: PROSE,
     tools: ['node', 'pnpm', 'deps'],
