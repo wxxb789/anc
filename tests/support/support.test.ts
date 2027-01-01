@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { test } from 'vitest';
@@ -50,4 +50,27 @@ test('a synthetic corpus is queryable through the adapter', async () => {
   await withSyntheticSnapshot(entries, ({ db }) => {
     assert.deepEqual(db.select('SELECT slug FROM nodes ORDER BY id').map((row) => row['slug']), ['a', 'b']);
   });
+});
+
+/** Two concurrent tests on one each-scoped scratch: the one that finishes first removes only its own. */
+const concurrentScratch = useScratch('support-concurrent-');
+const released = Promise.withResolvers<void>();
+let slowDirectory = '';
+
+test.concurrent('a concurrent test that finishes first leaves its sibling\'s scratch in place', async () => {
+  assert.ok(existsSync(concurrentScratch()));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+});
+
+test.concurrent('a concurrent test keeps its scratch until it finishes', async () => {
+  slowDirectory = concurrentScratch();
+  // Outlast the sibling, whose cleanup would otherwise remove this directory.
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.ok(existsSync(slowDirectory), 'a sibling removed this test\'s scratch');
+  released.resolve();
+});
+
+test('an each-scoped scratch is removed once its test finishes', { timeout: 5_000 }, async () => {
+  await released.promise;
+  assert.ok(slowDirectory !== '' && !existsSync(slowDirectory));
 });

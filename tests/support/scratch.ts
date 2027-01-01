@@ -6,7 +6,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterAll, afterEach } from 'vitest';
+import { afterAll, onTestFinished } from 'vitest';
 
 import { RUN_ROOT_VARIABLE } from './build-cache-setup.ts';
 
@@ -30,18 +30,25 @@ export function runTempRoot(): string {
 }
 
 /**
- * Hand out scratch directories that are removed automatically: after each test,
- * or after the file with `'all'` (for directories made in `beforeAll`).
- * Call at module or `describe` level, where hooks can be registered.
+ * Hand out scratch directories that are removed automatically: when the test
+ * that made each one finishes, or after the file with `'all'` (for directories
+ * made in `beforeAll`). Call at module or `describe` level.
+ *
+ * Per test, not `afterEach` over everything handed out: under `test.concurrent`
+ * the first test to finish would remove its siblings' directories while they
+ * still run. That deleted a live `report.json` in `tests/dist-overlap.test.ts`.
  */
 export function useScratch(prefix: string, scope: 'each' | 'all' = 'each'): () => string {
   const owned: string[] = [];
-  (scope === 'each' ? afterEach : afterAll)(() => {
-    for (const directory of owned.splice(0)) removeScratch(directory);
-  });
+  if (scope === 'all') {
+    afterAll(() => {
+      for (const directory of owned.splice(0)) removeScratch(directory);
+    });
+  }
   return () => {
     const directory = mkdtempSync(join(tmpdir(), prefix));
-    owned.push(directory);
+    if (scope === 'each') onTestFinished(() => removeScratch(directory));
+    else owned.push(directory);
     return directory;
   };
 }
