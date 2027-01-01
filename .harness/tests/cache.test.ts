@@ -12,9 +12,16 @@ import { main, type CheckDefinition, type CheckStatus } from '../check.ts';
 import type { InputSpec } from '../lib/cache.ts';
 import { environmentValue, runCommand } from '../lib/process.ts';
 import { SUITE_ENTRIES } from '../lib/test-selection.ts';
-import { concurrently, copyOf, initialize, LOCAL, repository, removeScratch, scratchDirectory, write } from './repositories.ts';
+import { copyOf, initialize, LOCAL, repository, removeScratch, scratchDirectory, write } from './repositories.ts';
 
 afterAll(removeScratch);
+
+/**
+ * Bun's default of 5s is too tight for a test that queues behind its neighbours'
+ * processes. Spelled `test.concurrent(..., SLOW)` with a file-level constant, not
+ * a wrapper, so `tests/support/timeout-budget.ts` still reads each budget.
+ */
+const SLOW = 120_000;
 
 interface Probe {
   runs: number;
@@ -69,7 +76,7 @@ async function cachedRepository(spec: InputSpec = SPEC) {
   return { root, probe, check: probeCheck(probe, spec) };
 }
 
-concurrently('an unchanged tree is answered from the cache, and both reports say so', async () => {
+test.concurrent('an unchanged tree is answered from the cache, and both reports say so', async () => {
   const { root, probe, check } = await cachedRepository();
   const hit = await verify(root, check);
   assert.equal(probe.runs, 0, 'a cache hit ran the command');
@@ -79,7 +86,7 @@ concurrently('an unchanged tree is answered from the cache, and both reports say
   let text = '';
   await main([], LOCAL, { stdout: (chunk) => { text += chunk; }, project: { root, registry: [check] } });
   assert.ok(text.includes(`PASS (cached ${hit.cached})`), text);
-});
+}, SLOW);
 
 /** Each row edits the tree after a recorded pass; `miss` says whether the check must run again. */
 const EDITS: readonly (readonly [string, (root: string) => unknown, boolean])[] = [
@@ -103,23 +110,23 @@ const EDITS: readonly (readonly [string, (root: string) => unknown, boolean])[] 
 ];
 
 for (const [what, edit, miss] of EDITS) {
-  concurrently(`${what} ${miss ? 'misses' : 'still hits'}`, async () => {
+  test.concurrent(`${what} ${miss ? 'misses' : 'still hits'}`, async () => {
     const { root, probe, check } = await cachedRepository();
     await edit(root);
     const next = await verify(root, check);
     assert.equal(probe.runs, miss ? 1 : 0);
     assert.equal(next.cached === undefined, miss);
-  });
+  }, SLOW);
 }
 
-concurrently('the harness is in every key, even one whose globs do not reach it', async () => {
+test.concurrent('the harness is in every key, even one whose globs do not reach it', async () => {
   // `SPEC` includes `**`, so the row above would pass without the harness rule.
   const { root, probe, check } = await cachedRepository({ include: ['a.txt'], tools: ['deps'] });
   write(root, { '.harness/lib/x.ts': '// changed\n' });
   const next = await verify(root, check);
   assert.equal(probe.runs, 1);
   assert.equal(next.cached, undefined);
-});
+}, SLOW);
 
 /** Ways of asking for a run that must not be answered from the cache. */
 const BYPASSES: readonly (readonly [string, { args?: readonly string[]; env?: NodeJS.ProcessEnv }])[] = [
@@ -132,15 +139,15 @@ const BYPASSES: readonly (readonly [string, { args?: readonly string[]; env?: No
 ];
 
 for (const [what, options] of BYPASSES) {
-  concurrently(`${what} runs a check that has a recorded pass`, async () => {
+  test.concurrent(`${what} runs a check that has a recorded pass`, async () => {
     const { root, probe, check } = await cachedRepository();
     const forced = await verify(root, check, options);
     assert.equal(probe.runs, 1);
     assert.equal(forced.cached, undefined);
-  });
+  }, SLOW);
 }
 
-concurrently('CI leaves no verdict behind for a local run', async () => {
+test.concurrent('CI leaves no verdict behind for a local run', async () => {
   const root = await repository({ 'a.txt': 'one\n' });
   const probe: Probe = { runs: 0, status: 'PASS' };
   const check = probeCheck(probe, SPEC);
@@ -148,10 +155,10 @@ concurrently('CI leaves no verdict behind for a local run', async () => {
   assert.equal(existsSync(join(root, '.git', 'anc-verify-cache')), false);
   await verify(root, check);
   assert.equal(probe.runs, 2);
-});
+}, SLOW);
 
 /** The tool tests above declare only `deps`, which reads a file; this one goes through a real version probe. */
-concurrently('a tool that reports another version misses', async () => {
+test.concurrent('a tool that reports another version misses', async () => {
   // A stand-in `gitleaks`, first on PATH, whose reported version is a file.
   const bin = scratchDirectory();
   const windows = process.platform === 'win32';
@@ -168,7 +175,7 @@ concurrently('a tool that reports another version misses', async () => {
     await verify(root, check, { env });
     assert.equal(probe.runs, runs, `after reporting ${version}`);
   }
-});
+}, SLOW);
 
 /** Verdicts and checks the cache must never answer for. */
 const UNCACHEABLE: readonly (readonly [string, CheckStatus, InputSpec | undefined, ((root: string) => void)?])[] = [
@@ -180,7 +187,7 @@ const UNCACHEABLE: readonly (readonly [string, CheckStatus, InputSpec | undefine
 ];
 
 for (const [what, status, spec, prepare] of UNCACHEABLE) {
-  concurrently(`${what} is run every time`, async () => {
+  test.concurrent(`${what} is run every time`, async () => {
     const root = await repository({ 'a.txt': 'one\n' });
     prepare?.(root);
     const probe: Probe = { runs: 0, status };
@@ -188,10 +195,10 @@ for (const [what, status, spec, prepare] of UNCACHEABLE) {
     await verify(root, check);
     await verify(root, check);
     assert.equal(probe.runs, 2);
-  });
+  }, SLOW);
 }
 
-concurrently('an input edited while the check runs leaves no verdict', async () => {
+test.concurrent('an input edited while the check runs leaves no verdict', async () => {
   const root = await repository({ 'a.txt': 'one\n' });
   const probe: Probe = { runs: 0, status: 'PASS', during: () => write(root, { 'a.txt': 'two\n' }) };
   const check = probeCheck(probe, SPEC);
@@ -200,9 +207,9 @@ concurrently('an input edited while the check runs leaves no verdict', async () 
   write(root, { 'a.txt': 'one\n' });
   await verify(root, check);
   assert.equal(probe.runs, 2);
-});
+}, SLOW);
 
-concurrently('a cached build misses once its output directory changes', async () => {
+test.concurrent('a cached build misses once its output directory changes', async () => {
   const root = await repository({ 'a.txt': 'one\n' });
   const probe: Probe = { runs: 0, status: 'PASS', during: () => write(root, { 'dist/index.html': 'built' }) };
   const check = probeCheck(probe, { ...SPEC, outputs: ['dist'] });
@@ -219,7 +226,7 @@ concurrently('a cached build misses once its output directory changes', async ()
     await verify(root, check);
     assert.equal(probe.runs, runsBefore + 1);
   }
-});
+}, SLOW);
 
 test('every suite setup file the Vitest config names is part of every test key', () => {
   const config = readFileSync(new URL('../../vitest.config.ts', import.meta.url), 'utf8');

@@ -9,13 +9,7 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import assert from 'node:assert/strict';
-import { test } from 'bun:test';
-
 import { runCommand } from '../lib/process.ts';
-
-/** Bun's default of 5s is too tight for a test that queues behind its neighbours' processes. */
-const TIMEOUT_MS = 120_000;
-export const concurrently = (name: string, body: () => Promise<void>) => test.concurrent(name, body, TIMEOUT_MS);
 
 /** Cleared `CI`, so these gates measure the local cache on a CI runner too. */
 export const LOCAL: NodeJS.ProcessEnv = { ...process.env, CI: '' };

@@ -3,13 +3,20 @@
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
-import { afterAll, beforeAll } from 'bun:test';
+import { afterAll, beforeAll, test } from 'bun:test';
 
 import { openCache, takeSnapshot } from '../lib/cache.ts';
 import { runSelectiveTests, testInputs, type InputTier } from '../lib/test-selection.ts';
-import { concurrently, copyOf, initialize, LOCAL, repository, removeScratch, scratchDirectory, write } from './repositories.ts';
+import { copyOf, initialize, LOCAL, repository, removeScratch, scratchDirectory, write } from './repositories.ts';
 
 afterAll(removeScratch);
+
+/**
+ * Bun's default of 5s is too tight for a test that queues behind its neighbours'
+ * processes. Spelled `test.concurrent(..., SLOW)` with a file-level constant, not
+ * a wrapper, so `tests/support/timeout-budget.ts` still reads each budget.
+ */
+const SLOW = 120_000;
 
 /** A miniature of this repository, one test file per way of depending on it. */
 const PROJECT: Readonly<Record<string, string>> = {
@@ -40,20 +47,20 @@ const TIERS: Readonly<Record<string, InputTier>> = {
   'tests/listing.test.ts': 'repository',
 };
 
-concurrently('each test file is keyed on what it can reach', async () => {
+test.concurrent('each test file is keyed on what it can reach', async () => {
   const root = await repository(PROJECT);
   const inputs = testInputs(root, await takeSnapshot(root, LOCAL), DIST);
   assert.deepEqual(Object.fromEntries([...inputs].map(([file, entry]) => [file, entry?.tier])), TIERS);
   const pure = inputs.get('tests/pure.test.ts')!.paths;
   assert.ok(pure.includes('src/pure.ts') && pure.includes('package.json'));
   assert.ok(!pure.includes('src/other.ts'));
-});
+}, SLOW);
 
-concurrently('a test file whose imports cannot be resolved is never cached', async () => {
+test.concurrent('a test file whose imports cannot be resolved is never cached', async () => {
   const root = await repository({ 'tests/broken.test.ts': "import './missing.ts';\n" });
   const inputs = testInputs(root, await takeSnapshot(root, LOCAL), []);
   assert.deepEqual([...inputs], [['tests/broken.test.ts', undefined]]);
-});
+}, SLOW);
 
 /**
  * Stands in for Vitest: runs the files named on its command line (all of them
@@ -137,14 +144,14 @@ const SELECTIONS: readonly (readonly [string, Record<string, string>, readonly s
 ];
 
 for (const [what, edit, expected] of SELECTIONS) {
-  concurrently(`changing ${what} reruns exactly the files that depend on it`, async () => {
+  test.concurrent(`changing ${what} reruns exactly the files that depend on it`, async () => {
     const { root, run } = await primed();
     write(root, edit);
     const next = await run();
     assert.deepEqual(next.ran, [...expected].sort());
     assert.equal(next.status, 'PASS');
     assert.equal(next.cached !== undefined, expected.length === 0);
-  });
+  }, SLOW);
 }
 
 /**
@@ -157,19 +164,19 @@ const DELETIONS: readonly (readonly [string, string, readonly string[]])[] = [
 ];
 
 for (const [what, path, expected] of DELETIONS) {
-  concurrently(`deleting ${what} reruns exactly the files that depend on it`, async () => {
+  test.concurrent(`deleting ${what} reruns exactly the files that depend on it`, async () => {
     const { root, run } = await primed();
     rmSync(join(root, path));
     const next = await run();
     assert.deepEqual(next.ran, [...expected].sort());
     assert.equal(next.status, 'PASS', next.detail);
-  });
+  }, SLOW);
 }
 
-concurrently('--full runs every test file despite recorded passes', async () => {
+test.concurrent('--full runs every test file despite recorded passes', async () => {
   const { run } = await primed();
   assert.deepEqual((await run(false)).ran, ALL);
-});
+}, SLOW);
 
 /** A file that did not pass has no record, so it runs again while its neighbours do not. */
 const UNPASSED: readonly (readonly [string, string])[] = [
@@ -178,7 +185,7 @@ const UNPASSED: readonly (readonly [string, string])[] = [
 ];
 
 for (const [what, marker] of UNPASSED) {
-  concurrently(`a test file that ${what} fails the check and is never cached`, async () => {
+  test.concurrent(`a test file that ${what} fails the check and is never cached`, async () => {
     const { run } = await selection({ ...PROJECT, 'tests/pure.test.ts': `export default '${marker}';\n` });
     for (const expected of [ALL, ['tests/pure.test.ts']]) {
       const outcome = await run();
@@ -186,5 +193,5 @@ for (const [what, marker] of UNPASSED) {
       assert.equal(outcome.cached, undefined);
       assert.deepEqual(outcome.ran, expected);
     }
-  });
+  }, SLOW);
 }
