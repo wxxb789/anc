@@ -8,13 +8,13 @@
  * that run's log.
  */
 
+import { stripVTControlCharacters } from 'node:util';
+
 /** Where the table lives, from the repository root. */
 export const WEIGHTS_PATH = 'tests/support/shard-weights.ts';
 
 /** What an unlisted file costs, so a file this cheap needs no row. */
 const DEFAULT_WEIGHT = 1;
-
-const ANSI = /\x1b\[[0-9;]*m/g;
 
 /**
  * The default reporter's line for a file that passed, or was skipped whole.
@@ -33,7 +33,7 @@ export interface FileTiming {
 
 export function readTimings(output: string): FileTiming[] {
   return output.split('\n').flatMap((raw) => {
-    const match = FILE_LINE.exec(raw.replace(ANSI, ''));
+    const match = FILE_LINE.exec(stripVTControlCharacters(raw));
     if (match === null) return [];
     const [line, file, value = '0', unit] = match;
     return [{ file: file!, ms: Number(value) * (unit === 's' ? 1000 : 1), line }];
