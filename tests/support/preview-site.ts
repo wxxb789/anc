@@ -1,7 +1,8 @@
 /**
  * One harness for the link-preview browser gates: a cached build of a shared
- * corpus, one Chromium per file, and per test a private server, context, page,
- * and Worker instrument, so tests can run concurrently.
+ * corpus ({@link previewCorpus}, also built by `csp-meta` and
+ * `producer-metadata`), one Chromium per file, and per test a private server,
+ * context, page, and Worker instrument, so tests can run concurrently.
  */
 
 import assert from 'node:assert/strict';
@@ -19,7 +20,7 @@ export const PANEL = '#link-preview';
  * links alpha and beta, so a page that is neither can preview both. beta's
  * aliases are deliberately not alphabetical.
  */
-export function runtimeCorpus(alphaTitle = 'Alpha One'): Record<string, string> {
+function runtimeFiles(alphaTitle: string): Record<string, string> {
   return {
     'alpha.md': `---\ntitle: "${alphaTitle}"\n---\n\n# ${alphaTitle}\n\nAlpha body links to [[beta]], [[gamma]], and [[delta]].\n`,
     'beta.md':
@@ -27,6 +28,103 @@ export function runtimeCorpus(alphaTitle = 'Alpha One'): Record<string, string> 
     'gamma.md': '---\ntitle: Gamma\n---\n\n# Gamma\n\nGamma links to [[alpha]] and [[beta]].\n',
     'delta.md': '# Delta\n',
   };
+}
+
+/** The alias the design-contract corpus deliberately gives to two different notes. */
+export const SHARED_ALIAS = 'shared';
+
+/** Planted strings: they can only appear in output if the withheld note leaked. */
+export const WITHHELD_TITLE = 'WithheldTitleZZQ';
+export const WITHHELD_BODY = 'withheldbodyzzq';
+
+/**
+ * What `tests/preview-content.test.ts` hovers from: non-alphabetical
+ * aliases, CJK and emoji, an empty excerpt, the language fallback, and the
+ * same alias on two notes (`emoji` and `shared`) — the case row 2 names and
+ * `content-semantics.md` permits.
+ */
+const CONTENT_FILES: Readonly<Record<string, string>> = {
+  // The page every preview is opened from. `[[withheld]]` becomes a live
+  // `/private/` anchor and the external link keeps its off-origin URL. The
+  // `[unknown](/notes/missing/)` link is here as the author wrote it, but the
+  // producer degrades an unresolved Markdown link to plain text, so the
+  // unknown-target check injects a probe anchor with that href and says so.
+  'source.md': [
+    '# Source',
+    '',
+    'Body links to [[zh]], [[emoji]], [[empty]], [[fallback]], [[shared]], [[markup]], and [[withheld]].',
+    'Plus [unknown](/notes/missing/) and [external](https://example.com/notes/emoji/).',
+    '',
+  ].join('\n'),
+  // A foreign-language note: its metadata must be marked with `lang` when the
+  // panel is shown on the default-language page below.
+  'zh.md': ['---', 'language: zh-CN', '---', '# 中文标题', '', '这是中文摘要正文。', ''].join('\n'),
+  // Non-alphabetical aliases, including CJK, plus `shared`, which the shared
+  // note below also claims. If any layer re-sorted by collation, `zulu` would
+  // land last.
+  'emoji.md': [
+    '---',
+    'aliases: ["zulu", "苹果", "Alpha", "shared"]',
+    '---',
+    '# Wave 🌊',
+    '',
+    'Emoji wave 🌊 and 中文 body text.',
+    '',
+  ].join('\n'),
+  // Heading only: the excerpt must be empty, and the panel must still render a
+  // (present, empty) excerpt paragraph rather than dropping it.
+  'empty.md': ['# Empty', ''].join('\n'),
+  // No language frontmatter: the DB stores the navigation fallback, so the
+  // panel must not repeat the page's own language as a redundant `lang`.
+  'fallback.md': ['# Fallback', '', 'Fallback body with no language field.', ''].join('\n'),
+  'shared.md': [
+    '---',
+    'aliases: ["shared", "其他"]',
+    '---',
+    '# Shared alias note',
+    '',
+    'Body for the shared alias note.',
+    '',
+  ].join('\n'),
+  // Metadata only an HTML parser would treat as elements: it must stay text.
+  'markup.md': '---\ntitle: "<i>Title</i>"\naliases: ["<em>Older"]\n---\n# Markup Title\n\nMarkup body.\n',
+  'withheld.md': [
+    '---',
+    'publish: false',
+    '---',
+    `# ${WITHHELD_TITLE}`,
+    '',
+    WITHHELD_BODY,
+    '',
+  ].join('\n'),
+};
+
+/** The targets every content assertion hovers from `/notes/source/`. */
+export const TARGETS = ['zh', 'emoji', 'empty', 'fallback', 'shared', 'markup'] as const;
+
+/**
+ * What `tests/producer-metadata.test.ts` follows to public routes: frontmatter
+ * tags, aliases, and language on a nested note, and a wikilink to it by path.
+ * The linking note is not `source.md`, which the content files own.
+ */
+const PRODUCER_FILES: Readonly<Record<string, string>> = {
+  'Projects/deep/note.md':
+    '---\nslug: custom-note\nlanguage: zh-CN\ndescription: A concise public summary.\n' +
+    'tags:\n  - Security\n  - field notes\naliases:\n  - Earlier Note\n  - 旧标题\n---\n\n# Tagged note\n\nBody.\n',
+  'producer-source.md': '# Source\n\n[[Projects/deep/note]]\n',
+};
+
+/**
+ * One corpus for every gate that only reads a built site, so the run renders it
+ * once: `buildCached` keys on the bytes, and any difference is another build.
+ * The parts share no slug, and every assertion reads its own part by slug or
+ * route. `[[alpha]]` still means `alpha.md` although `emoji` claims the alias
+ * `Alpha`: a slug resolves before an alias.
+ *
+ * `alphaTitle` is the one byte a redeploy changes.
+ */
+export function previewCorpus(alphaTitle = 'Alpha One'): Record<string, string> {
+  return { ...runtimeFiles(alphaTitle), ...CONTENT_FILES, ...PRODUCER_FILES };
 }
 
 /** Bytes served in place of the built file for every path matching `pattern`. */
@@ -213,11 +311,11 @@ export interface PreviewSite {
   withPage<T>(body: (context: PreviewContext) => Promise<T>): Promise<T>;
 }
 
-export function usePreviewSite(corpus: Record<string, string> = runtimeCorpus()): PreviewSite {
+export function usePreviewSite(): PreviewSite {
   const browser = useBrowser();
   let dist = '';
   beforeAll(async () => {
-    dist = await buildCached({ files: corpus });
+    dist = await buildCached({ files: previewCorpus() });
   }, 600_000);
 
   return {

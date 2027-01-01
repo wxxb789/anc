@@ -10,20 +10,25 @@ import { buildCached } from './support/build-cache.ts';
 import { runAncAsync } from './support/cli.ts';
 import { filesUnder, readPublishedText } from './support/fs-tree.ts';
 import { gitEnv, initRepo } from './support/git.ts';
+import { previewCorpus } from './support/preview-site.ts';
 import { useScratch, writeText } from './support/scratch.ts';
 import { snapshotNotes } from './support/snapshot.ts';
 
 const scratch = useScratch('producer-tag-route-');
 
+/**
+ * The first `element` of a page. The explorer rail and the breadcrumbs link
+ * notes and collections from outside it, so a whole-page search for a route
+ * passes whether or not the part under test links anything.
+ */
+function part(html: string, element: 'main' | 'article'): string {
+  const found = new RegExp(`<${element}\\b[^>]*>[\\s\\S]*?</${element}>`).exec(html);
+  assert.ok(found, `the page has no <${element}>`);
+  return found[0];
+}
+
 test('frontmatter tags and the first folder reach their public routes', async () => {
-  const dist = await buildCached({
-    files: {
-      'Projects/deep/note.md':
-        '---\nslug: custom-note\nlanguage: zh-CN\ndescription: A concise public summary.\n' +
-        'tags:\n  - Security\n  - field notes\naliases:\n  - Earlier Note\n  - 旧标题\n---\n\n# Tagged note\n\nBody.\n',
-      'source.md': '# Source\n\n[[Projects/deep/note]]\n',
-    },
-  });
+  const dist = await buildCached({ files: previewCorpus() });
 
   const noteRoute = '/notes/custom-note/';
   const note = readFileSync(join(dist, 'notes', 'custom-note', 'index.html'), 'utf8');
@@ -43,8 +48,8 @@ test('frontmatter tags and the first folder reach their public routes', async ()
     .join('\n');
   assert.ok(fragments.includes('Earlier Note'));
   assert.ok(fragments.includes('旧标题'));
-  const sourcePage = readFileSync(join(dist, 'notes', 'source', 'index.html'), 'utf8');
-  assert.ok(sourcePage.includes(`href="${noteRoute}"`));
+  const sourcePage = readFileSync(join(dist, 'notes', 'producer-source', 'index.html'), 'utf8');
+  assert.ok(part(sourcePage, 'article').includes(`href="${noteRoute}"`));
   for (const label of ['Security', 'field notes']) {
     const route = tagRoute(routeKey(label));
     const page = readFileSync(
@@ -52,11 +57,12 @@ test('frontmatter tags and the first folder reach their public routes', async ()
       'utf8',
     );
     assert.ok(note.includes(`href="${route}"`));
-    assert.ok(page.includes(`href="${noteRoute}"`));
+    assert.ok(part(page, 'main').includes(`href="${noteRoute}"`));
   }
   const collection = readFileSync(join(dist, 'collections', 'projects', 'index.html'), 'utf8');
-  assert.match(note, /href="\/collections\/projects\/"/);
-  assert.ok(collection.includes(`href="${noteRoute}"`));
+  // The metadata entry, not the breadcrumb that names the same route.
+  assert.match(note, /<dd\b[^>]*>\s*<a\b[^>]*href="\/collections\/projects\/"/);
+  assert.ok(part(collection, 'main').includes(`href="${noteRoute}"`));
 }, 120_000);
 
 test('unroutable and colliding tags fail by public literal and private labels', async () => {

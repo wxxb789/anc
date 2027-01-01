@@ -33,7 +33,7 @@ import { applyRules, headerRules, serveDist, shippedHeaders } from './support/br
 import { useBrowser } from './support/browser.ts';
 import { buildCached, copyDist } from './support/build-cache.ts';
 import { filesUnder } from './support/fs-tree.ts';
-import { runtimeCorpus } from './support/preview-site.ts';
+import { previewCorpus } from './support/preview-site.ts';
 import { useScratch } from './support/scratch.ts';
 
 const META_UNSUPPORTED = ['frame-ancestors', 'report-uri', 'report-to', 'sandbox'];
@@ -43,7 +43,7 @@ const scratch = useScratch('anc-csp-');
 let dist = '';
 
 beforeAll(async () => {
-  dist = await buildCached({ files: runtimeCorpus() });
+  dist = await buildCached({ files: previewCorpus() });
 }, 600_000);
 
 function expectedPolicy(): string {

@@ -15,9 +15,10 @@
  * `/data/site.*` fetch, so an equal-looking panel scraped from static markup
  * would not pass.
  *
- * The shared alias is part of the main corpus: `content-semantics.md` says the
- * same alias may belong to different notes, so `emoji` and `shared` both claim
- * it, and exact title equality shows neither panel gains the other's names.
+ * The corpus is `previewCorpus` in `tests/support/preview-site.ts`, shared with
+ * the other preview gates. The shared alias is part of it:
+ * `content-semantics.md` says the same alias may belong to different notes, so
+ * `emoji` and `shared` both claim it, and exact title equality shows neither panel gains the other's names.
  *
  * The negative half keeps the same standard. A `/private/` link, a
  * `/notes/missing/` link, and an off-origin link must leave the panel hidden
@@ -33,80 +34,18 @@ import { test } from 'vitest';
 import type { Page } from 'playwright';
 
 import { sqliteAssetRequests } from './support/browser-site.ts';
-import { dismiss, hoverPreview, noteLink, PANEL, usePreviewSite } from './support/preview-site.ts';
+import {
+  dismiss,
+  hoverPreview,
+  noteLink,
+  PANEL,
+  SHARED_ALIAS,
+  TARGETS,
+  usePreviewSite,
+  WITHHELD_BODY,
+  WITHHELD_TITLE,
+} from './support/preview-site.ts';
 import { snapshotNotes, snapshotSlugs, snapshotText, type SnapshotNote } from './support/snapshot.ts';
-
-/** The alias the design-contract corpus deliberately gives to two different notes. */
-const SHARED_ALIAS = 'shared';
-
-/** Planted strings: they can only appear in output if the withheld note leaked. */
-const WITHHELD_TITLE = 'WithheldTitleZZQ';
-const WITHHELD_BODY = 'withheldbodyzzq';
-
-/**
- * The corpus every content assertion below hovers from: non-alphabetical
- * aliases, CJK and emoji, an empty excerpt, the language fallback, and the
- * same alias on two notes (`emoji` and `shared`) — the case row 2 names and
- * `content-semantics.md` permits.
- */
-const CORPUS: Record<string, string> = {
-  // The page every preview is opened from. `[[withheld]]` becomes a live
-  // `/private/` anchor and the external link keeps its off-origin URL. The
-  // `[unknown](/notes/missing/)` link is here as the author wrote it, but the
-  // producer degrades an unresolved Markdown link to plain text, so the
-  // unknown-target check injects a probe anchor with that href and says so.
-  'source.md': [
-    '# Source',
-    '',
-    'Body links to [[zh]], [[emoji]], [[empty]], [[fallback]], [[shared]], [[markup]], and [[withheld]].',
-    'Plus [unknown](/notes/missing/) and [external](https://example.com/notes/emoji/).',
-    '',
-  ].join('\n'),
-  // A foreign-language note: its metadata must be marked with `lang` when the
-  // panel is shown on the default-language page below.
-  'zh.md': ['---', 'language: zh-CN', '---', '# 中文标题', '', '这是中文摘要正文。', ''].join('\n'),
-  // Non-alphabetical aliases, including CJK, plus `shared`, which the shared
-  // note below also claims. If any layer re-sorted by collation, `zulu` would
-  // land last.
-  'emoji.md': [
-    '---',
-    'aliases: ["zulu", "苹果", "Alpha", "shared"]',
-    '---',
-    '# Wave 🌊',
-    '',
-    'Emoji wave 🌊 and 中文 body text.',
-    '',
-  ].join('\n'),
-  // Heading only: the excerpt must be empty, and the panel must still render a
-  // (present, empty) excerpt paragraph rather than dropping it.
-  'empty.md': ['# Empty', ''].join('\n'),
-  // No language frontmatter: the DB stores the navigation fallback, so the
-  // panel must not repeat the page's own language as a redundant `lang`.
-  'fallback.md': ['# Fallback', '', 'Fallback body with no language field.', ''].join('\n'),
-  'shared.md': [
-    '---',
-    'aliases: ["shared", "其他"]',
-    '---',
-    '# Shared alias note',
-    '',
-    'Body for the shared alias note.',
-    '',
-  ].join('\n'),
-  // Metadata only an HTML parser would treat as elements: it must stay text.
-  'markup.md': '---\ntitle: "<i>Title</i>"\naliases: ["<em>Older"]\n---\n# Markup Title\n\nMarkup body.\n',
-  'withheld.md': [
-    '---',
-    'publish: false',
-    '---',
-    `# ${WITHHELD_TITLE}`,
-    '',
-    WITHHELD_BODY,
-    '',
-  ].join('\n'),
-};
-
-/** The targets every content assertion hovers from `/notes/source/`. */
-const TARGETS = ['zh', 'emoji', 'empty', 'fallback', 'shared', 'markup'] as const;
 
 /** The panel as a reader and a test can both observe it. */
 interface PanelContent {
@@ -119,7 +58,7 @@ interface PanelContent {
   elements: string[];
 }
 
-const site = usePreviewSite(CORPUS);
+const site = usePreviewSite();
 
 let notes: Map<string, SnapshotNote> | undefined;
 

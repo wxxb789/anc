@@ -21,9 +21,9 @@ import {
   noteLink,
   PANEL,
   panelShown,
+  previewCorpus,
   previewLog,
   releaseHeld,
-  runtimeCorpus,
   usePreviewSite,
   waitForLog,
 } from './support/preview-site.ts';
@@ -43,7 +43,7 @@ beforeAll(async () => {
   // empty path would copy the working directory instead of the cache entry.
   assert.notEqual(site.dist, '', 'the shared preview build has not run yet');
   cpSync(dirname(site.dist), workspace, { recursive: true });
-  writeTree(join(workspace, 'notes'), runtimeCorpus('Alpha Two'));
+  writeTree(join(workspace, 'notes'), previewCorpus('Alpha Two'));
   const result = await runAncAsync(workspace, ['build', '--content', 'notes', '--out', 'dist2']);
   assert.equal(result.status, 0, result.output);
   redeployed = join(workspace, 'dist2');
