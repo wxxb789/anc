@@ -7,6 +7,8 @@ project makes no backward-compatibility promise.
 
 ## [Unreleased]
 
+## [0.0.9] - 2027-01-01
+
 ### Changed
 
 - `pnpm run verify` reuses a cached pass for a check whose inputs are unchanged, and reruns only
@@ -361,6 +363,7 @@ project makes no backward-compatibility promise.
   not been published to npm.
 
 [Unreleased]: https://github.com/wxxb789/anc/commits/main
+[0.0.9]: https://github.com/wxxb789/anc/compare/v0.0.8...v0.0.9
 [0.0.8]: https://github.com/wxxb789/anc/compare/v0.0.7...v0.0.8
 [0.0.7]: https://github.com/wxxb789/anc/compare/v0.0.5...v0.0.7
 [0.0.5]: https://github.com/wxxb789/anc/compare/v0.0.4...v0.0.5
