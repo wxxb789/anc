@@ -150,6 +150,7 @@ test('every command that empties dist/ takes the lock', () => {
   for (const [file, what] of [
     ['.harness/build-fixture.ts', 'build:fixture'],
     ['scripts/build-site.ts', 'pnpm run build'],
+    ['.harness/check.ts', 'pnpm run verify'],
   ] as const) {
     assert.match(
       code(file),

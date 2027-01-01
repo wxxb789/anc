@@ -19,26 +19,15 @@
  * for the rare one.
  *
  * `pnpm run verify` passes `--scan-secrets`, keeping build and credential scan
- * atomic before the suite starts; ordinary `build` keeps the preview chain. The one
- * caller that *does* nest is `.harness/build-fixture.ts`, which spawns this while
- * holding the lock — see `PUBLISH_DIST_LOCK_HELD`.
+ * atomic before any test reads the output; ordinary `build` keeps the preview
+ * chain. Both callers under `.harness/` spawn this while holding the lock — see
+ * `LOCK_HELD_VARIABLE` in `dist-lock.ts`.
  */
 
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { lockDist } from './dist-lock.ts';
+import { LOCK_HELD_VARIABLE, lockDist } from './dist-lock.ts';
 import { configForBuild } from './load-config.ts';
-
-/**
- * Set by a caller that already holds the lock, so this does not wait on itself.
- *
- * `.harness/build-fixture.ts` spawns this chain from inside its own critical
- * sections. Without this the child
- * would block for ever on a lock its parent will not release until the child
- * returns — a deadlock introduced by covering the second writer, which is
- * exactly the kind of thing that makes a lock worse than none.
- */
-export const LOCK_HELD_VARIABLE = 'PUBLISH_DIST_LOCK_HELD';
 
 type Step = readonly [string, ...string[]];
 

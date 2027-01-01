@@ -34,11 +34,12 @@ export default getViteConfig({
      * Redirect the report's state directory into a scratch path for the whole
      * run. A build with no git directory would otherwise write its report under
      * the real state directory; `setup-state-directory.ts` carries the rationale.
+     * `dist-wait-setup.ts` holds dist-reading files while the runner builds.
      */
-    setupFiles: ['./tests/setup-state-directory.ts'],
+    setupFiles: ['./tests/setup-state-directory.ts', './tests/support/dist-wait-setup.ts'],
     /**
-     * Hold a lock over `dist/` for the whole run (`lock-dist.ts` also owns the
-     * run's scratch state root), share one build cache across workers, and
+     * Hold a lock over `dist/` for the whole run unless the runner already does
+     * (`lock-dist.ts` also owns the run's scratch state root), share one build cache across workers, and
      * serve CLI runs from warm processes (`support/warm-cli.ts`).
      *
      * Test files read the published `dist/`, and `pnpm run build:fixture`

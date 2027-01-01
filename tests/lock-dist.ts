@@ -16,10 +16,14 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { lockDist } from '../scripts/dist-lock.ts';
+import { LOCK_HELD_VARIABLE, lockDist } from '../scripts/dist-lock.ts';
 
 export default async function setup(): Promise<() => void> {
-  const release = await lockDist('the test suite');
+  // The runner holds the lock from before its build until this suite exits.
+  // Deleted either way, so no worker inherits a claim to a lock it does not hold.
+  const held = process.env[LOCK_HELD_VARIABLE] === '1';
+  delete process.env[LOCK_HELD_VARIABLE];
+  const release = held ? () => {} : await lockDist('the test suite');
   // Workers are spawned after this returns, so they inherit the variable.
   const stateRoot = mkdtempSync(join(tmpdir(), 'publish-suite-state-'));
   process.env['ANC_SUITE_STATE_ROOT'] = stateRoot;

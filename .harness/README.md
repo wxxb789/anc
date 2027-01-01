@@ -85,8 +85,10 @@ edit reruns that test; a product source edit still reruns most of the suite.
 
 ## Checks
 
-Reported in table order. Only `test` declares a need (`scan-secrets`); if that
-fails, `test` is `FAIL` (`blocked by scan-secrets`).
+Reported in table order. Checks run concurrently; none declares a `needs` edge.
+`test` is `gatedBy` `scan-secrets`: it starts beside the build, and if that does
+not pass, `test` is `FAIL` (`blocked by scan-secrets; …`) whatever its own files
+did. See [Suite beside the build](#suite-beside-the-build).
 
 | id | What it proves |
 | --- | --- |
@@ -94,7 +96,7 @@ fails, `test` is `FAIL` (`blocked by scan-secrets`).
 | `check` | `astro check` type-checks `src/`, `scripts/`, and `.harness/` |
 | `harness-test` | `bun test --parallel ./.harness/tests` — runner & lib contracts |
 | `scan-secrets` | `node scripts/build-site.ts --scan-secrets` (`gitleaks 8.30.1` over `dist/`) |
-| `test` | `vitest run` — product suite (reads `dist/` built above), file-selected off CI |
+| `test` | `vitest run` — product suite (some files read the `dist/` built above), file-selected off CI |
 | `eol` | `git ls-files --eol` reports no `i/crlf` or `i/mixed` tracked file |
 | `lockfile-hygiene` | `pnpm-lock.yaml` has no corporate mirrors (`visualstudio.com`, `pkgs.dev.azure.com`, `dev.azure.com`, `packagefeedproxy`, `ms-feed`) or `sha1-` hashes |
 | `source-loc` | tracked hand-written source files stay `<= 1,000` LOC (excluding generated, vendored, fixture, and build outputs) |
@@ -105,6 +107,27 @@ Astro imported (`tests/support/warm-cli.ts`, started by Vitest's `globalSetup`);
 `tests/warm-cli.test.ts` requires their status, streams, and output bytes to
 match a cold spawn's. `ANC_TEST_COLD=1` spawns the binary for every invocation,
 which is the first thing to try when a gate fails only in the warm path.
+
+## Suite beside the build
+
+The build takes tens of seconds and most test files never read `dist/`, so the
+suite does not wait for it. Three pieces keep the ones that do honest:
+
+- **Which files wait.** `lib/dist-tests.ts`, the list `tests/verify.test.ts`
+  holds complete. The runner passes it, with a signal file, in the suite's
+  environment (`lib/dist-signal.ts`).
+- **How they wait.** `tests/support/dist-wait-setup.ts`, a Vitest setup file,
+  holds a listed file before it is imported, outside every test timeout, until
+  the runner publishes the signal. If the gate did not pass, the file errors
+  without running, so no test reads a stale or half-written `dist/`.
+- **Who holds `dist/`.** The runner takes the `scripts/dist-lock.ts` lock once,
+  before the build, and releases it after the suite exits; both children get
+  `PUBLISH_DIST_LOCK_HELD=1` and do not take it again.
+
+While the build runs, `WeightedSequencer` starts files that need no build first,
+so a waiting file does not idle a worker. There is still one Vitest process with
+the same `maxWorkers` (`cores - 2`, capped at 12), so from four cores up two stay
+free for what runs beside it. `pnpm test` on its own waits for nothing.
 
 ## Fixture build
 

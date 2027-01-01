@@ -81,7 +81,7 @@ see [`docs/adoption.md`](adoption.md) for hosting.
 `pnpm run verify` is a one-line pointer to `bun run .harness/check.ts`. The
 harness owns the check ids and report order (`lint`, `check`, `harness-test`,
 `scan-secrets`, `test`, `eol`, `lockfile-hygiene`, `source-loc`, `gitleaks`),
-their dependencies (`test` needs `scan-secrets`), the verdict rules, `--list`, and `--json`;
+their ordering (`test` is gated by `scan-secrets`, which it runs beside), the verdict rules, `--list`, and `--json`;
 [`.harness/README.md`](../.harness/README.md) documents its commands and Windows
 behavior. `scripts/` remains product runtime and build code because
 `package.json:files` publishes it and `bin/anc.mjs` imports it — only repository
