@@ -92,7 +92,7 @@ personal identity, or author-specific defaults (see
 
 ```bash
 pnpm run build          # Astro + Pagefind + output inventory + residue scan
-pnpm run verify         # full gate: bun run .harness/check.ts
+pnpm run verify         # fast local gate (cached); --full before a merge
 pnpm run build:fixture  # 32-note corpus un-skipping multi-entry gates
 pnpm run pack:tarball   # compile TS to JS and pack installable tarball
 pnpm run smoke:tarball  # end-to-end foreign-repo install + release build gate
@@ -112,13 +112,14 @@ pnpm run preview        # astro preview over this repo's dist/ (not shipped CLI)
 - **Secret scanner prerequisite:** `pnpm run verify`, `build:fixture`, and
   packaged `build --release` require the exact `GITLEAKS_VERSION` from
   `scripts/scan-secrets.ts` on `PATH` (ordinary preview builds do not).
-- **Single merge gate:** run `pnpm run verify` before proposing a merge and
-  report the pass count. Locally it reuses cached passes and reruns only the
-  test files whose inputs changed; `pnpm run verify --full` runs everything.
+- **Single merge gate:** run `pnpm run verify --full` before proposing a merge
+  and report its pass count. Plain `pnpm run verify` is the fast local loop: it
+  reuses cached passes and reruns only the test files whose inputs changed, so
+  its verdict is iteration feedback only.
   `.github/workflows/verify.yml` runs `pnpm run verify --shard=i/n` once per
-  matrix shard, and `tests/verify.test.ts` parses that workflow with `yaml` and fails if
-  a check is restated or a job/step can be disabled. Full gate matrix, manual
-  checks, and asserted properties live in
+  matrix shard and never reads the cache, and `tests/verify.test.ts` parses that
+  workflow with `yaml` and fails if a check is restated or a job/step can be
+  disabled. Full gate matrix, manual checks, and asserted properties live in
   [`docs/agent-reference.md`](docs/agent-reference.md).
 
 ## Documentation index
